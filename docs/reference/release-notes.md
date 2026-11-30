@@ -74,9 +74,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   be at least 0.8, and this rule replaces the 100× size-span rule. The 4 to 16
   case count and the 10 µs timing floor still apply.
 - `baseline_perf.yaml` and `optimized_perf.yaml` record each case's `weight`,
-  and `task_result.yaml` and held-out results record `case_weights`, so the
-  task value can be reproduced from the per-case results. A quality-loop repair
-  cannot change weights or their provenance.
+  and `task_result.yaml` and held-out results record `case_weights`.
+  `task_result.yaml` of a schema-v3 task also records `interleaved_rounds`,
+  the per-round case times whose per-case means are scored, so the task value
+  can be reproduced from the file alone. A quality-loop repair cannot change
+  weights or their provenance.
 - Nine tasks (11 scenarios) carry AgentX weights: `flydsl` `gemm_a16w16`
   `n5120_k2880` (GPT-OSS-120B), `gluon` `gemm_a8w8_blockscale` `n7168_k2048`
   and `triton` `fused_moe_fp8_blockscale` (DeepSeek-V3), `triton`

@@ -419,7 +419,9 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`; `baseline_perf.yaml` and
   `optimized_perf.yaml` record each case's `weight`, and `task_result.yaml`
   records `case_weights`. Any failed correctness case scores 0. The final
-  evaluation remeasures the baseline next to the candidate.
+  evaluation remeasures the baseline next to the candidate in alternating
+  runs and scores each case's mean; `task_result.yaml` records those runs'
+  case times as `interleaved_rounds`.
 
 ## Run configuration
 

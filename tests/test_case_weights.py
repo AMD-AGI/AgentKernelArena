@@ -332,10 +332,21 @@ def test_evaluation_scores_and_records_the_weighted_speedup(tmp_path):
     report = yaml.safe_load((workspace / "task_result.yaml").read_text())
     assert report["speedup_ratio"] == pytest.approx(0.4 * 4 + 0.6, rel=1e-12)
     assert report["case_weights"] == WEIGHTS
-    # Reproduce the task value from the per-case data a downstream consumer sees.
-    by_id = {case.test_case_id: case for case in saved}
-    reproduced = serving_weighted_speedup([(baseline_ms[k], by_id[k].execution_time_ms) for k in WEIGHTS],
-                                          [by_id[k].metadata["weight"] for k in WEIGHTS])
+    # Reproduce the task value from task_result.yaml alone: the scored times are the per-case means of the
+    # interleaved rounds (baseline_perf.yaml holds the initial validation's baseline, not these).
+    rounds = report["interleaved_rounds"]
+    assert [len(rounds["baseline"]), len(rounds["candidate"])] == [2, 2]
+
+    def mean_ms(role):
+        times = {}
+        for run in rounds[role]:
+            for row in run:
+                times.setdefault(row["id"], []).append(row["ms"])
+        return {case_id: sum(values) / len(values) for case_id, values in times.items()}
+
+    base, cand = mean_ms("baseline"), mean_ms("candidate")
+    reproduced = serving_weighted_speedup([(base[k], cand[k]) for k in WEIGHTS],
+                                          [report["case_weights"][k] for k in WEIGHTS])
     assert reproduced == pytest.approx(report["speedup_ratio"], rel=1e-12)
 
 

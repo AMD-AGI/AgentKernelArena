@@ -613,6 +613,8 @@ def write_task_result(
         'baseline_correctness', 'agent_execution', 'framework_error',
         'evaluated_candidate_sources', 'candidate_source_error', 'serving_measurement', 'measurement_kind',
         'process_sweep', 'candidate_verification', 'pass_verification', 'case_weights',
+        # Schema-v3 per-round case times: the task value is computed from their per-case means.
+        'interleaved_rounds',
     ):
         if field in evaluation_results:
             task_result[field] = evaluation_results[field]
