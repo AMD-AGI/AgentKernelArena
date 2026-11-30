@@ -24,7 +24,7 @@ the fixed cost of launching and timing a graph is subtracted instead of being
 charged to the call. There is no Event fallback for these tasks: a baseline that
 cannot be captured on the current stream fails the QA audit
 (`QA-TIMING-METHOD`), and each performance case must take the baseline at least
-5 us of amortized time (`QA-TIMING-FLOOR`). The performance cases span at least 100x in
+4 us of amortized time (`QA-TIMING-FLOOR`). The performance cases span at least 100x in
 var-axis size, except for model-specialized tasks with an evidenced
 [production-range span exemption](../how-to/add-task.md#production-range-span-exemption),
 whose cases cover the part of the observed production range above the floor at both
@@ -77,6 +77,35 @@ Each call has a graph of its own so that it must join any stream it forks before
 its capture ends: in one graph holding all calls, a call could fork its work to
 another stream and join it only at the last call, so that the work overlapped
 the next calls' preparation and eviction and was subtracted with them.
+
+### What the time includes
+
+The amortized time is a call's time from evicted caches until what it wrote has
+left the caches. It includes the write-back of the output lines that are still
+dirty when the kernel returns, which the following eviction forces. The
+evictions are inside both Event spans (`benchmark_cache_flush_in_timing: true`)
+and the reference group's are subtracted
+(`benchmark_cache_flush_subtracted: true`), so the sweep itself is not charged,
+only what the call adds to it.
+
+The single-call method ended its span when the kernel returned. It charged the
+write-back only as far as an output did not fit in the caches, and left out the
+lines still dirty at that point. Charging it is part of the metric:
+
+- The roofline floors count every output byte as written to HBM once where
+  rule G1 applies (`src/roofline/bytes_model.py`), so a time that leaves the
+  write-back out can fall below its own floor.
+- The cost is charged in the same way whether or not an output fits in the
+  caches, and whether an implementation writes with non-temporal stores or
+  leaves the lines to the caches.
+- Inputs are read cold because other work between two calls replaces the cache
+  contents. The same work evicts the call's outputs.
+
+An amortized time is therefore not the single-call time minus the fixed replay
+cost. A case that writes much, with an output that fits in the caches, can take
+longer than that difference, and the ratio of two implementations can change
+when their dirty footprints differ: an implementation that also writes
+intermediates is charged for them.
 
 ### Calls per sample
 
@@ -254,8 +283,9 @@ of two such spans, described above. Both are distinct from the legacy warm
 Cold-cache performance case rows must put the returned timing metadata under
 `metadata`, with `benchmark_method` and `execution_time_ms` on the case row.
 The protocol checks the cache policy, metric and eviction byte count, and one
-invocation per replay (single-call) or the graph layout, trailing eviction,
-alternating order and a positive call count (amortized); comparison rejects
+invocation per replay with the eviction outside the span (single-call) or the
+graph layout, trailing eviction, alternating order, evictions inside the spans
+and subtracted, and a positive call count (amortized); comparison rejects
 differing or missing cache identities.
 The reference's paired utility preserves raw samples and reports a geometric
 mean speedup with a paired-round 95% percentile-bootstrap interval. It is a

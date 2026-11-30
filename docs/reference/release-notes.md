@@ -69,8 +69,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   time far below the single-call time fails the case. It replaces one
   call per replay (`cuda_graph_cold_cache`), which charged about 7 us of Event
   and graph-launch cost to every call on MI355X; a 10-sample median of that is
-  still recorded as `single_call_cold_ms`. Short cases score lower than before,
-  `QA-TIMING-FLOOR` is 5 us of amortized time (was 10 us single-call), a new
+  still recorded as `single_call_cold_ms`. The amortized time also includes the
+  write-back of a call's outputs that are still in the caches when the kernel
+  returns, which the single-call time left out, so cases that write much change
+  by more than the fixed cost. Short cases score lower than before,
+  `QA-TIMING-FLOOR` is 4 us of amortized time (was 10 us single-call), a new
   `QA-TIMING-CONTROL` check requires the output checks to reject a call that did
   not run, and results of the two methods are not compared. The final
   evaluation runs four processes per arm and reports each case's spread and a
@@ -154,7 +157,7 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - A weighted task declares `weight_provenance` in `workloads.json`. Its
   `coverage` (the share of the recorded GPU time that the cases represent) must
   be at least 0.8, and this rule replaces the 100× size-span rule. The 4 to 16
-  case count and the 10 µs timing floor still apply.
+  case count and the timing floor (`QA-TIMING-FLOOR`) still apply.
 - `baseline_perf.yaml` and `optimized_perf.yaml` record each case's `weight`,
   and `task_result.yaml` and held-out results record `case_weights`.
   `task_result.yaml` of a schema-v3 task also records `interleaved_rounds`,
