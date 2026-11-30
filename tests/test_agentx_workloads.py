@@ -308,7 +308,7 @@ def test_ops_count_op_calls_and_unlinked_kernels_carry_the_step_size(tmp_path):
 def test_round_phase_attention_ops_carry_the_logged_kv_length(tmp_path):
     import datetime as dt
     t0 = dt.datetime(2026, 11, 22, 20, 0, 0)
-    base_ns = int(t0.timestamp() * 1e9)
+    base_ns = int(t0.replace(tzinfo=dt.timezone.utc).timestamp() * 1e9)
     events = [
         {"cat": "gpu_user_annotation", "name": "step[VERIFY bs=4]", "ts": 0, "dur": 100},
         {"cat": "cpu_op", "name": "pyhook::aiter.pa_decode_sparse", "ts": 1, "args": {
@@ -323,6 +323,31 @@ def test_round_phase_attention_ops_carry_the_logged_kv_length(tmp_path):
     census.census_window(path, acc, kv)
     row = next(r for r in census.finish(acc)["ops"] if r["op"] == "pyhook::aiter.pa_decode_sparse")
     assert row["kv_tokens_per_seq"] == 100_352 and row["phase"] == "verify"   # 512-token buckets
+
+
+@pytest.fixture
+def host_zone_west_of_utc(monkeypatch):
+    """The host's local zone eight hours west of UTC (a POSIX TZ string; needs no tz database)."""
+    import time
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is not available on this platform")
+    monkeypatch.setenv("TZ", "XST8")
+    time.tzset()
+    if time.timezone != 8 * 3600:
+        pytest.skip("the host did not apply the TZ setting")
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_decode_kv_lookup_reads_log_times_as_utc_on_any_host_zone(host_zone_west_of_utc):
+    # The server logs naive UTC times; the profiler's wall time is epoch based. Converting the log time with
+    # the host's zone shifted it by 8 h here, so no decode iteration matched and the KV length was dropped.
+    import datetime as dt
+    logged = dt.datetime(2026, 11, 22, 20, 0, 0)
+    kv = census.DecodeKV([{"ts": logged, "running": 4, "token": 4 * 100_100}])
+    wall = dt.datetime(2026, 11, 22, 20, 0, 1, tzinfo=dt.timezone.utc).timestamp()
+    assert kv.lookup(wall, 4) == 100_100
 
 
 def test_speculative_gemm_time_is_rebuilt_per_logged_round():
@@ -1036,6 +1061,35 @@ def test_capture_passes_shape_hooks_to_the_server(tmp_path):
     assert "PYTHONPATH" not in capture.server_script(a, tmp_path, [], "logs/server.log")
     with pytest.raises(SystemExit, match="--shape-hooks"):
         capture.main(parser.parse_args(base + ["--shape-hooks", "not-a-target"]))
+
+
+def test_capture_runs_the_server_in_utc_whatever_the_recipe_environment(tmp_path, monkeypatch):
+    # census reads the server log's naive times as UTC, so a recipe's --env TZ=... must not change them.
+    import subprocess
+    parser = argparse.ArgumentParser()
+    capture.add_arguments(parser)
+    model = tmp_path / "model"
+    model.mkdir()
+    a = parser.parse_args(["--model-path", str(model), "--model-name", "m", "--corpus", "c", "--image", "i",
+                           "--out", str(tmp_path / "out"), "--capture-id", "x", "--env", "TZ=America/Chicago",
+                           "--shape-hooks", "none"])
+    a.shape_hooks = shape_hooks.canonical(a.shape_hooks)
+    a.profile_set = set()
+    calls = []
+
+    def docker(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "run":
+            raise RuntimeError("server container started")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(capture, "docker", docker)
+    monkeypatch.setattr(capture, "port_answers", lambda url: False)
+    with pytest.raises(RuntimeError, match="server container started"):
+        capture.run_leg(a, "eager", tmp_path / "traces.jsonl")
+    run = next(c for c in calls if c[0] == "run")
+    zones = [run[i + 1] for i, flag in enumerate(run[:-1]) if flag == "-e" and run[i + 1].startswith("TZ=")]
+    assert zones == ["TZ=America/Chicago", "TZ=UTC"]   # docker applies the last value
 
 
 # --- Capture robustness ------------------------------------------------------------------------------

@@ -322,6 +322,8 @@ def run_leg(a: argparse.Namespace, leg: str, traces: Path) -> dict:
            "-e", f"HOST_UID={os.getuid()}", "-e", f"HOST_GID={os.getgid()}"]
     for item in a.env:  # the production recipe's server environment (kernel selection, backends)
         env += ["-e", item]
+    # Last, so a recipe cannot override it: census reads the server log's naive times as UTC.
+    env += ["-e", "TZ=UTC"]
     hooks = getattr(a, "shape_hooks", "")
     if hooks:
         env += ["-e", f"{shape_hooks.ENV}={hooks}"]

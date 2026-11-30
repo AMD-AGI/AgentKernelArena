@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import datetime as dt
 import gzip
 import json
 import re
@@ -173,7 +174,10 @@ class DecodeKV:
         self.by_bs = defaultdict(list)
         for d in decode_records:
             if d["running"]:
-                self.by_bs[d["running"]].append((d["ts"].timestamp(), d["token"] / d["running"]))
+                # Log times are naive UTC (servers run with TZ=UTC) and the profiler wall time is epoch
+                # based; a naive datetime's .timestamp() would use the host's zone instead.
+                wall = d["ts"].replace(tzinfo=dt.timezone.utc).timestamp()
+                self.by_bs[d["running"]].append((wall, d["token"] / d["running"]))
         for v in self.by_bs.values():
             v.sort()
 

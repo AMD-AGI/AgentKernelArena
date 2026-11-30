@@ -50,6 +50,7 @@ MAX_ROUND_RATIO = 32
 
 
 def parse_timestamp(text: str) -> dt.datetime:
+    """A naive UTC datetime: capture runs the server with TZ=UTC and writes window times in UTC."""
     for fmt in ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%SZ"):
         try:
             return dt.datetime.strptime(text.strip(), fmt)
