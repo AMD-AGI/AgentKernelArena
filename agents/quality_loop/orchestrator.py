@@ -51,6 +51,7 @@ from agents.quality_loop.state import (
 )
 from agents.quality_loop.runtime import InitialValidationRejected, create_session
 from agents.quality_loop.repair_policy import RepairPolicy, RepairRejected, blocking_findings
+from src.eval_tools.manager import BASELINE_ALSO_FOUND
 from src.harness_guard import snapshot_workspace_harness, verify_workspace_harness
 from src.preprocessing import _resolve_gfx_arch, setup_workspace
 from src.prompt_builder import prompt_builder
@@ -134,6 +135,67 @@ def _review_is_valid(review: Any) -> bool:
     )
 
 
+# Capability states in which a tool cannot check the candidate at all (its
+# language, launch path or GPU count), as opposed to a tool that failed to run.
+_TOOL_STATES_WITHOUT_COVERAGE = frozenset({"unsupported", "not_applicable", "adapter_required"})
+
+
+def tool_evidence_allows_promotion(result: dict[str, Any]) -> bool:
+    """Whether every gate tool that can check the candidate ran to completion without a new finding.
+
+    The candidate's own gate is ``pass_tool_gate``. Promotion asks more because
+    the candidate becomes the task's baseline: a gate tool that timed out,
+    failed or lacked its runtime blocks promotion even when the gated policy let
+    the candidate through, since that tool did not run at all. A completed but
+    inconclusive result does not block: several tools return it for many clean
+    baselines (an unattested rocJITsu dispatch, an unconfirmed TileLens report),
+    and an inconclusive baseline never excuses a later candidate's finding.
+    Tools that cannot check the candidate, signal-role tools and findings the
+    current baseline shares do not block either.
+    """
+    report = result.get("tool_evaluation")
+    if report is None:
+        return result.get("pass_tool_gate", True) is True
+    if not isinstance(report, dict):
+        return False
+    planned = (report.get("plan") or {}).get("tools") or []
+    roles = {str(item.get("tool")): str(item.get("role", "gate")) for item in planned if isinstance(item, dict)}
+    tools = report.get("tools")
+    if not isinstance(tools, dict) or set(tools) != set(roles):
+        return False
+    for name, evaluation in tools.items():
+        if roles[name] == "signal":
+            continue
+        if not isinstance(evaluation, dict):
+            return False
+        state = ((evaluation.get("capability") or {}).get("effective") or {}).get("state")
+        if state in _TOOL_STATES_WITHOUT_COVERAGE:
+            continue
+        run = evaluation.get("result")
+        if state != "ready" or not isinstance(run, dict) or run.get("execution") != "completed":
+            return False
+        if run.get("finding") == "found" and (run.get("metadata") or {}).get(BASELINE_ALSO_FOUND) is not True:
+            return False
+    return True
+
+
+def evaluator_accepted(result: dict[str, Any], config: QualityLoopConfig) -> bool:
+    """The framework's own acceptance of one candidate evaluation.
+
+    Evaluation tools count through ``pass_tool_gate``, the same flag that
+    scoring uses: under the gated policy an unverified tool result (a lane that
+    cannot check the candidate's language, a timeout) is recorded but does not
+    reject the candidate.
+    """
+    return bool(
+        result.get("pass_compilation") is True
+        and result.get("pass_correctness") is True
+        and result.get("benchmark_method_consistent") is True
+        and result.get("pass_tool_gate", not config.evaluation_tools) is True
+        and result.get("pass_verification", True) is True
+    )
+
+
 def difficulty_is_easy(
     *,
     speedups: list[float],
@@ -146,12 +208,8 @@ def difficulty_is_easy(
         len(speedups) == config.easy_confirmation_runs
         and all(math.isfinite(value) and value > 0 for value in speedups)
         and statistics.median(speedups) >= config.easy_speedup_threshold
-        and result.get("pass_compilation") is True
-        and result.get("pass_correctness") is True
-        and result.get("pass_tool_gate", not config.evaluation_tools) is True
-        and result.get("pass_verification", True) is True
-        and result.get("tool_policy_satisfied", not config.evaluation_tools) is True
-        and result.get("benchmark_method_consistent") is True
+        and evaluator_accepted(result, config)
+        and tool_evidence_allows_promotion(result)
         and int(result.get("valid_baseline_cases", 0)) > 0
         and result.get("valid_baseline_cases") == result.get("valid_optimized_cases")
         and review.get("accepted") is True
@@ -428,12 +486,7 @@ class QualityLoop:
             for _ in range(1, self.config.easy_confirmation_runs):
                 eval_result = self._evaluate_session(optimization_workspace)
                 repeated_valid = bool(
-                    eval_result.get("pass_compilation") is True
-                    and eval_result.get("pass_correctness") is True
-                    and eval_result.get("benchmark_method_consistent") is True
-                    and eval_result.get("pass_tool_gate", not self.config.evaluation_tools) is True
-                    and eval_result.get("pass_verification", True) is True
-                    and eval_result.get("tool_policy_satisfied", not self.config.evaluation_tools) is True
+                    evaluator_accepted(eval_result, self.config)
                     and int(eval_result.get("valid_baseline_cases", 0)) > 0
                     and eval_result.get("valid_baseline_cases")
                     == eval_result.get("valid_optimized_cases")
@@ -750,14 +803,7 @@ class QualityLoop:
         )
         if not _review_is_valid(review):
             raise RuntimeError(f"reviewer returned an invalid decision for {task_id}")
-        if not (
-            result.get("pass_compilation") is True
-            and result.get("pass_correctness") is True
-            and result.get("benchmark_method_consistent") is True
-            and result.get("pass_tool_gate", not self.config.evaluation_tools) is True
-            and result.get("pass_verification", True) is True
-            and result.get("tool_policy_satisfied", not self.config.evaluation_tools) is True
-        ):
+        if not evaluator_accepted(result, self.config):
             review["accepted"] = False
             review["evidence_sufficient"] = False
             review["summary"] = (

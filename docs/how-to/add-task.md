@@ -422,6 +422,14 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   evaluation remeasures the baseline next to the candidate in alternating
   runs and scores each case's mean; `task_result.yaml` records those runs'
   case times as `interleaved_rounds`.
+- **Sanitizers.** On MI355X the final evaluation also runs the default
+  sanitizers between correctness and performance (see
+  [Default sanitizers for schema-v3 tasks](use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).
+  A gate's definite finding stops performance, so the candidate scores 0,
+  unless the baseline shares it. Keep the baseline clean in every lane: a
+  finding the baseline shares leaves that lane unable to protect the task.
+  The framework runs `python3 -m _aka_eval.evaluate {baseline|candidate}
+  sanitize LANE` itself.
 
 ## Run configuration
 
