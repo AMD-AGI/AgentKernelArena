@@ -1,12 +1,14 @@
 """Default evaluation-tool selection: the single source of truth.
 
 A run configuration without an ``evaluation_tools`` section runs the default
-sanitizers. The Docker runner starts ``DEFAULT_ENABLED`` on a default
-architecture and publishes the started set as ``AKA_EVAL_TOOLS_SELECTED``;
-the scoring process then plans that set under ``DEFAULT_POLICY`` with each
-tool's default role. ``evaluation_tools: false`` (or ``enabled: []``) turns
-the stage off, and an explicit section keeps full control. A QA-auditor run
-starts no defaults: it never evaluates a candidate.
+sanitizers when it selects a schema-v3 kernel task. The Docker runner starts
+``DEFAULT_ENABLED`` on a default architecture and publishes the started set as
+``AKA_EVAL_TOOLS_SELECTED``; the scoring process then plans that set under
+``DEFAULT_POLICY`` with each tool's default role. ``evaluation_tools: false``
+(or ``enabled: []``) turns the stage off, and an explicit section keeps full
+control. A QA-auditor run starts no defaults: it never evaluates a candidate.
+A run of schema-v2 serving tasks starts no defaults either: the tools have no
+adapter for them, and serving tasks run on their own runtime image.
 
 GPU AddressSanitizer is supported but not a default: its runtime needs XNACK
 host-memory access, which virtualized GPU hosts do not provide. Enable it on
@@ -21,6 +23,7 @@ a script before any container starts::
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 # Every built-in tool, in the order the runner starts them.
 ALL_TOOLS = (
@@ -52,19 +55,55 @@ DEFAULT_ARCHITECTURES = frozenset({"gfx950"})
 # Agents whose tasks never reach the final candidate evaluation, where the
 # tools run; the defaults would only start idle sidecars for them.
 NO_CANDIDATE_EVALUATION_AGENTS = frozenset({"qa_auditor"})
+# Only a schema-v3 kernel task declares this file (src/task_contract.py
+# TASK_FILE); a schema-v2 serving task keeps config.yaml.
+V3_TASK_FILE = "task.yaml"
+TASKS_ROOT = Path(__file__).resolve().parents[2] / "tasks"
 
 
 def default_role(tool: str) -> str:
     return "signal" if tool in SIGNAL_TOOLS else "gate"
 
 
-def runner_selection(config: object, gpu_arch: str) -> tuple[str, ...]:
+def selects_v3_kernel_task(config: dict, tasks_root: Path = TASKS_ROOT) -> bool:
+    """Whether a run configuration selects at least one schema-v3 kernel task.
+
+    Selectors follow ``src/tasks.py`` ``get_task_config``: ``all``, or a path
+    prefix matched as a glob over whole components, optionally inside a
+    ``{path, target_language}`` entry. A quality-loop configuration without
+    ``tasks`` audits every task, as ``agents/quality_loop/config.py`` does.
+    """
+    selectors = config.get("tasks")
+    if selectors is None and "quality_loop" in config:
+        selectors = ["all"]
+    if isinstance(selectors, str):
+        selectors = [selectors]
+    if not isinstance(selectors, (list, tuple)):
+        return False
+    for selector in selectors:
+        if isinstance(selector, dict):
+            selector = selector.get("path")
+        if not isinstance(selector, str) or not selector or selector.startswith("/"):
+            continue
+        prefix = "" if selector == "all" else selector.rstrip("/") + "/"
+        if next(tasks_root.glob(f"{prefix}**/{V3_TASK_FILE}"), None) is not None:
+            return True
+    return False
+
+
+def runner_selection(
+    config: object, gpu_arch: str, tasks_root: Path = TASKS_ROOT
+) -> tuple[str, ...]:
     """The tools the runner starts for a parsed run configuration."""
     if not isinstance(config, dict) or "evaluation_tools" not in config:
-        agent = config.get("agent") if isinstance(config, dict) else None
+        if not isinstance(config, dict):
+            return ()
+        agent = config.get("agent")
         if isinstance(agent, dict) and agent.get("template") in NO_CANDIDATE_EVALUATION_AGENTS:
             return ()
-        return DEFAULT_ENABLED if gpu_arch in DEFAULT_ARCHITECTURES else ()
+        if gpu_arch not in DEFAULT_ARCHITECTURES:
+            return ()
+        return DEFAULT_ENABLED if selects_v3_kernel_task(config, tasks_root) else ()
     section = config["evaluation_tools"]
     if section in (None, False):
         return ()

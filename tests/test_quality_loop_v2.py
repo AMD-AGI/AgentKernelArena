@@ -128,8 +128,105 @@ def test_missing_tool_evidence_cannot_satisfy_easy_gate():
               "valid_baseline_cases": 2, "valid_optimized_cases": 2}
     review = {"accepted": True, "logic_equivalent": True, "evidence_sufficient": True}
     assert not difficulty_is_easy(speedups=[6, 6, 6], result=result, review=review, config=config)
-    result.update(pass_tool_gate=True, tool_policy_satisfied=True)
+    result.update(pass_tool_gate=True)
     assert difficulty_is_easy(speedups=[6, 6, 6], result=result, review=review, config=config)
+
+
+def _gated_result(language, lanes):
+    """A task_result as the evaluator writes it after the default gated tools ran.
+
+    ``lanes`` maps a tool to ``(capability state, execution, finding, role)``;
+    ``finding`` may be ``"shared"`` for a finding the baseline also reports.
+    """
+    from src.eval_tools.contracts import (
+        ArtifactKind, CapabilityCheck, CapabilityState, EvaluationPlan, EvaluationPolicy,
+        EvaluationReport, Finding, InstrumentationControl, KernelLanguage, TaskProfile,
+        ToolCapability, ToolEvaluation, ToolPlan, ToolRole, ToolRunResult,
+    )
+    from src.eval_tools.manager import BASELINE_ALSO_FOUND, evaluate_policy
+
+    profile = TaskProfile(
+        task_type="aka_v3", language=KernelLanguage(language), artifact_kind=ArtifactKind.SOURCE_AOT,
+        framework="standalone", instrumentation_control=InstrumentationControl.COMPILER_CONTROLLED,
+        adapter="aka_v3", source_available=True, source_files=("source/kernel.py",),
+    )
+    plans, evaluations = [], []
+    for tool, (state, execution, finding, role) in lanes.items():
+        plans.append(ToolPlan(tool=tool, role=role))
+        check = (CapabilityCheck.ready() if state == "ready"
+                 else CapabilityCheck.blocked(CapabilityState(state), f"{tool}_{language}", "fixture"))
+        capability = ToolCapability(tool, CapabilityCheck.ready(), CapabilityCheck.ready(), check)
+        run = None
+        if state == "ready":
+            shared = finding == "shared"
+            run = ToolRunResult(
+                tool=tool, execution=execution, finding="found" if shared else finding,
+                findings=(Finding(kind="oob", severity="error", message="fixture"),) if finding in {"found", "shared"} else (),
+                metadata={BASELINE_ALSO_FOUND: True} if shared else {},
+            )
+        evaluations.append(ToolEvaluation(capability, run))
+    plan = EvaluationPlan(schema_version=1, policy=EvaluationPolicy.GATED, profile=profile,
+                          tools=tuple(plans), fingerprint="f" * 64)
+    roles = {item.tool: item.role for item in plans}
+    decision = evaluate_policy(EvaluationPolicy.GATED, tuple(evaluations), roles)
+    report = EvaluationReport(plan=plan, evaluations=tuple(evaluations), decision=decision)
+    result = {"pass_compilation": True, "pass_correctness": True, "benchmark_method_consistent": True,
+              "valid_baseline_cases": 2, "valid_optimized_cases": 2,
+              "pass_tool_gate": decision.allowed, "tool_policy_satisfied": decision.policy_satisfied,
+              "tool_evaluation": report.to_dict()}
+    # The orchestrator reads the finalized task_result.yaml.
+    return yaml.safe_load(yaml.safe_dump(result))
+
+
+CLEAN = ("ready", "completed", "clean", "gate")
+
+
+@pytest.mark.parametrize("language,lanes", [
+    ("hip", {"page_fault_guard": CLEAN, "csan": CLEAN, "rocjitsu_waitcheck": CLEAN,
+             "rocjitsu": ("unsupported", None, None, "gate"),
+             "tilelens": ("not_applicable", None, None, "gate"),
+             "triton_fpsan": ("not_applicable", None, None, "signal")}),
+    ("triton", {"page_fault_guard": CLEAN, "tilelens": CLEAN,
+                "triton_fpsan": ("ready", "completed", "found", "signal")}),
+    ("flydsl", {"page_fault_guard": CLEAN, "rocjitsu": ("ready", "completed", "shared", "gate")}),
+])
+def test_gated_defaults_accept_and_promote_a_clean_candidate_some_tools_cannot_check(language, lanes):
+    from agents.quality_loop.orchestrator import evaluator_accepted
+
+    config = QualityLoopConfig.from_dict({"target_gpu_model": "MI355X"})
+    result = _gated_result(language, lanes)
+    assert result["pass_tool_gate"] is True
+    review = {"accepted": True, "logic_equivalent": True, "evidence_sufficient": True}
+    assert evaluator_accepted(result, config)
+    assert difficulty_is_easy(speedups=[6, 6, 6], result=result, review=review, config=config)
+
+
+@pytest.mark.parametrize("lane", [
+    ("ready", "timeout", "not_evaluated", "gate"),
+    ("ready", "tool_error", "not_evaluated", "gate"),
+    ("ready", "completed", "inconclusive", "gate"),
+    ("unavailable_runtime", None, None, "gate"),
+])
+def test_unverified_gate_lets_the_candidate_through_but_blocks_promotion(lane):
+    from agents.quality_loop.orchestrator import evaluator_accepted
+
+    config = QualityLoopConfig.from_dict({"target_gpu_model": "MI355X"})
+    result = _gated_result("triton", {"page_fault_guard": CLEAN, "tilelens": lane})
+    review = {"accepted": True, "logic_equivalent": True, "evidence_sufficient": True}
+    assert result["pass_tool_gate"] is True and result["tool_policy_satisfied"] is False
+    assert evaluator_accepted(result, config)
+    assert not difficulty_is_easy(speedups=[6, 6, 6], result=result, review=review, config=config)
+
+
+def test_new_gate_finding_rejects_the_candidate():
+    from agents.quality_loop.orchestrator import evaluator_accepted
+
+    config = QualityLoopConfig.from_dict({"target_gpu_model": "MI355X"})
+    result = _gated_result("hip", {"page_fault_guard": ("ready", "completed", "found", "gate"), "csan": CLEAN})
+    review = {"accepted": True, "logic_equivalent": True, "evidence_sufficient": True}
+    assert result["pass_tool_gate"] is False
+    assert not evaluator_accepted(result, config)
+    assert not difficulty_is_easy(speedups=[6, 6, 6], result=result, review=review, config=config)
 
 
 def test_copy_excludes_framework_files_and_archive_preserves_reports(tmp_path):

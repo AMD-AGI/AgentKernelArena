@@ -1387,9 +1387,11 @@ for eval_image in triton-fpsan gpu-asan rocjitsu hip-fpsan page-fault-guard csan
         || fail "$eval_dockerfile does not default imports to its baked framework"
 done
 # A config without an evaluation_tools section starts the default sanitizers on
-# gfx950 only; false or an explicit list keeps full control.
+# gfx950 only, and only when it selects a schema-v3 kernel task; false or an
+# explicit list keeps full control.
 EVAL_DEFAULT_CONFIG="$TEST_HOME/eval-defaults.yaml"
-printf 'tasks: []\n' > "$EVAL_DEFAULT_CONFIG"
+EVAL_V3_TASKS='tasks:\n  - triton/normalization/rms_norm/bf16_h8192\n'
+printf "$EVAL_V3_TASKS" > "$EVAL_DEFAULT_CONFIG"
 defaults_gfx950="$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950 | tr '\n' ' ')"
 [[ "$defaults_gfx950" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu " ]] \
     || fail "default evaluation tools on gfx950 were: $defaults_gfx950"
@@ -1401,9 +1403,23 @@ printf 'tasks: []\nevaluation_tools: false\n' > "$EVAL_DEFAULT_CONFIG"
 printf 'tasks: []\nevaluation_tools:\n  enabled: [gpu_asan, csan]\n' > "$EVAL_DEFAULT_CONFIG"
 [[ "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950 | tr '\n' ' ')" == "gpu_asan csan " ]] \
     || fail "an explicit evaluation_tools.enabled list must be used as given"
-printf 'tasks: []\nagent:\n  template: qa_auditor\n' > "$EVAL_DEFAULT_CONFIG"
+printf "${EVAL_V3_TASKS}agent:\n  template: qa_auditor\n" > "$EVAL_DEFAULT_CONFIG"
 [[ -z "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950)" ]] \
     || fail "a QA-auditor run must not start the default sanitizers"
+# Serving tasks keep schema v2 and run on their own runtime image, where the
+# pinned-scoring-image check would stop the run: their configs start no defaults.
+for serving_config in e2e_qwen3_codex_mi355x e2e_qwen3_next_80b_codex_mi355x e2e_qwen3_smoke_mi355x; do
+    serving_tools="$(bash "$RUNNER" _resolve_eval_tools "$ROOT/example_configs/$serving_config.yaml" gfx950)"
+    [[ -z "$serving_tools" ]] \
+        || fail "serving config $serving_config must not start default sanitizers: $serving_tools"
+done
+printf 'tasks: []\n' > "$EVAL_DEFAULT_CONFIG"
+[[ -z "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950)" ]] \
+    || fail "a config that selects no schema-v3 kernel task must not start the defaults"
+# A quality-loop config audits schema-v3 tasks and keeps the defaults.
+qloop_tools="$(bash "$RUNNER" _resolve_eval_tools "$ROOT/example_configs/quality_loop_mi355x.yaml" gfx950 | tr '\n' ' ')"
+[[ "$qloop_tools" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu " ]] \
+    || fail "default evaluation tools for the quality loop were: $qloop_tools"
 
 # Each image runs its own copy of the tool sources: a default image whose
 # source label differs from this checkout is rebuilt, and an overridden one is

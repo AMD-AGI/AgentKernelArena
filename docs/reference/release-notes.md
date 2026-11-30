@@ -84,8 +84,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - The runner builds missing default sidecar images on first use and rebuilds
   one whose recorded tool sources differ from the checkout. The Waitcheck
   sidecar now gets the worker's GPU for capture.
-- The defaults do not start for a `qa_auditor` run, and every default tool
-  records a multi-GPU task as `unsupported`.
+- The defaults do not start for a `qa_auditor` run or for a run that selects
+  no schema-v3 kernel task (the schema-v2 serving tasks under `tasks/e2e/`),
+  and every default tool records a multi-GPU task as `unsupported`.
+- The quality loop gates a candidate on `pass_tool_gate`, not on
+  `tool_policy_satisfied`, so a clean candidate in a language that a default
+  tool does not support is no longer rejected. It promotes a candidate to
+  baseline only when every gate tool that can check that language completed
+  without a new finding.
 - `asm` candidates get the page-fault guard, CSAN and Waitcheck (on every code
   object `aka_asm` loaded); rocJITsu and GPU ASan report them unsupported.
 - A baseline recheck excuses a finding only when the baseline reports it in

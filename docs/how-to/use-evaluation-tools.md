@@ -72,8 +72,15 @@ network access (see below), or set `evaluation_tools: false`.
 Turn the stage off with `evaluation_tools: false` (or `enabled: []`). Any
 explicit `evaluation_tools` section is used exactly as written instead of the
 defaults. A `qa_auditor` run starts no default tools, because it never
-evaluates a candidate. The default tools do not run on a multi-GPU task (a
-contract with `world_size` above 1): each lane calls the operator in one
+evaluates a candidate. A run that selects no schema-v3 kernel task, such as a
+run of the schema-v2 end-to-end serving tasks under `tasks/e2e/`, starts no
+default tools either: the tools have no serving adapter, and serving tasks run
+on their own runtime image. The quality loop gates a candidate on
+`pass_tool_gate` like scoring does; it promotes a candidate to baseline only
+when every gate tool that can check the candidate's language completed without
+a finding the old baseline does not share, so a timeout, tool error, missing
+runtime or inconclusive result blocks promotion. The default tools do not run
+on a multi-GPU task (a contract with `world_size` above 1): each lane calls the operator in one
 process on one GPU, so every tool records the task as `unsupported`. To add
 GPU ASan on a bare-metal host, list the defaults plus `gpu_asan`:
 

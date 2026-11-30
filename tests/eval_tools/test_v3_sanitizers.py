@@ -72,18 +72,72 @@ def execution(stdout="", stderr="", returncode=0, timed_out=False) -> ExecutionR
 # ------------------------------------------------------------------ defaults
 
 
+V3_TASK = "triton/normalization/rms_norm/bf16_h8192"
+
+
 def test_runner_starts_defaults_only_without_a_section_on_a_default_architecture():
-    assert defaults.runner_selection({}, "gfx950") == defaults.DEFAULT_ENABLED
-    assert defaults.runner_selection({"agent": {}}, "gfx942") == ()
+    kernel = {"tasks": [V3_TASK]}
+    assert defaults.runner_selection(kernel, "gfx950") == defaults.DEFAULT_ENABLED
+    assert defaults.runner_selection({**kernel, "agent": {}}, "gfx942") == ()
     assert defaults.runner_selection({"evaluation_tools": False}, "gfx950") == ()
     assert defaults.runner_selection({"evaluation_tools": {"enabled": []}}, "gfx950") == ()
     assert defaults.runner_selection({"evaluation_tools": {"enabled": ["gpu_asan"]}}, "gfx950") == ("gpu_asan",)
     assert defaults.runner_selection({"evaluation_tools": {"enabled": True}}, "gfx950") == defaults.ALL_TOOLS
     assert "gpu_asan" not in defaults.DEFAULT_ENABLED
     # A QA audit never evaluates a candidate; an explicit section still applies.
-    qa = {"agent": {"template": "qa_auditor"}}
+    qa = {**kernel, "agent": {"template": "qa_auditor"}}
     assert defaults.runner_selection(qa, "gfx950") == ()
     assert defaults.runner_selection({**qa, "evaluation_tools": {"enabled": ["csan"]}}, "gfx950") == ("csan",)
+
+
+@pytest.mark.parametrize("tasks", [
+    ["all"],
+    "triton/normalization",
+    ["*/normalization/"],
+    [{"path": V3_TASK, "target_language": "hip"}],
+])
+def test_defaults_start_for_every_selector_that_reaches_a_v3_kernel_task(tasks):
+    assert defaults.runner_selection({"tasks": tasks}, "gfx950") == defaults.DEFAULT_ENABLED
+
+
+@pytest.mark.parametrize("config", [
+    {},
+    {"tasks": []},
+    {"tasks": ["e2e"]},
+    {"tasks": ["e2e/qwen3_0_6b_sglang"]},
+    {"tasks": [{"path": "e2e/magpie", "target_language": "triton"}]},
+    {"tasks": ["no/such/task"]},
+])
+def test_defaults_stay_off_without_a_v3_kernel_task(config):
+    # Serving tasks keep schema v2 and run on their own runtime image, where the
+    # pinned-scoring-image check would stop the run before any task starts.
+    assert defaults.runner_selection(config, "gfx950") == ()
+
+
+def test_serving_example_configs_start_no_default_tools():
+    import yaml
+
+    for name in ("e2e_qwen3_codex_mi355x", "e2e_qwen3_next_80b_codex_mi355x", "e2e_qwen3_smoke_mi355x"):
+        path = Path(__file__).resolve().parents[2] / "example_configs" / f"{name}.yaml"
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert "evaluation_tools" not in config
+        assert defaults.runner_selection(config, "gfx950") == (), name
+
+
+def test_quality_loop_config_without_tasks_audits_every_task():
+    assert defaults.runner_selection({"quality_loop": {}}, "gfx950") == defaults.DEFAULT_ENABLED
+    assert defaults.runner_selection({"quality_loop": {}, "tasks": ["e2e"]}, "gfx950") == ()
+
+
+def test_selection_reads_only_the_v3_task_file(tmp_path):
+    (tmp_path / "triton/op/case").mkdir(parents=True)
+    (tmp_path / "triton/op/case/task.yaml").write_text("schema_version: 3\n")
+    (tmp_path / "e2e/model").mkdir(parents=True)
+    (tmp_path / "e2e/model/config.yaml").write_text("schema_version: 2\n")
+    assert defaults.runner_selection({"tasks": ["all"]}, "gfx950", tmp_path) == defaults.DEFAULT_ENABLED
+    assert defaults.runner_selection({"tasks": ["triton"]}, "gfx950", tmp_path) == defaults.DEFAULT_ENABLED
+    assert defaults.runner_selection({"tasks": ["e2e"]}, "gfx950", tmp_path) == ()
+    assert defaults.runner_selection({"tasks": ["triton/op/cas"]}, "gfx950", tmp_path) == ()
 
 
 def test_defaults_name_every_registered_tool():
