@@ -189,6 +189,9 @@ CLEAN = ("ready", "completed", "clean", "gate")
     ("triton", {"page_fault_guard": CLEAN, "tilelens": CLEAN,
                 "triton_fpsan": ("ready", "completed", "found", "signal")}),
     ("flydsl", {"page_fault_guard": CLEAN, "rocjitsu": ("ready", "completed", "shared", "gate")}),
+    # rocJITsu often cannot attest a dispatch of a clean Gluon or Triton kernel.
+    ("gluon", {"page_fault_guard": CLEAN, "tilelens": ("unsupported", None, None, "gate"),
+               "rocjitsu": ("ready", "completed", "inconclusive", "gate")}),
 ])
 def test_gated_defaults_accept_and_promote_a_clean_candidate_some_tools_cannot_check(language, lanes):
     from agents.quality_loop.orchestrator import evaluator_accepted
@@ -203,11 +206,10 @@ def test_gated_defaults_accept_and_promote_a_clean_candidate_some_tools_cannot_c
 
 @pytest.mark.parametrize("lane", [
     ("ready", "timeout", "not_evaluated", "gate"),
-    ("ready", "tool_error", "not_evaluated", "gate"),
-    ("ready", "completed", "inconclusive", "gate"),
+    ("ready", "tool_error", "inconclusive", "gate"),
     ("unavailable_runtime", None, None, "gate"),
 ])
-def test_unverified_gate_lets_the_candidate_through_but_blocks_promotion(lane):
+def test_gate_that_did_not_run_lets_the_candidate_through_but_blocks_promotion(lane):
     from agents.quality_loop.orchestrator import evaluator_accepted
 
     config = QualityLoopConfig.from_dict({"target_gpu_model": "MI355X"})

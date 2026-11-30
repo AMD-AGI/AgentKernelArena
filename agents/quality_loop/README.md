@@ -193,10 +193,10 @@ drain timeout is identified separately from the configured role deadline.
    baseline. The easy-task gate requires finite speedups, matching case counts,
    consistent methods and successful candidate/tool/reviewer gates. Evaluation
    tools gate a candidate through `pass_tool_gate`, as in scoring. Promotion also
-   requires every gate tool that can check the candidate's language to complete
-   without a finding the old baseline does not share: a tool timeout, error,
-   missing runtime or inconclusive result blocks promotion, while a tool that
-   does not support the language and a signal-role tool do not.
+   requires every gate tool that can check the candidate's language to run to
+   completion without a finding the old baseline does not share: a tool timeout,
+   error or missing runtime blocks promotion, while an inconclusive result, a
+   tool that does not support the language and a signal-role tool do not.
 7. Promote a baseline only for a same-language candidate (it started as a copy of
    the baseline). Its `solution/` tree replaces the vendored sources in `baseline/`
    (license files and notes are kept) and `baseline.provenance` records the

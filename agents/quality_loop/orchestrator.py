@@ -141,15 +141,17 @@ _TOOL_STATES_WITHOUT_COVERAGE = frozenset({"unsupported", "not_applicable", "ada
 
 
 def tool_evidence_allows_promotion(result: dict[str, Any]) -> bool:
-    """Whether every gate tool that can check the candidate finished without a new finding.
+    """Whether every gate tool that can check the candidate ran to completion without a new finding.
 
     The candidate's own gate is ``pass_tool_gate``. Promotion asks more because
-    the candidate becomes the task's baseline, and a later candidate is excused
-    for a finding that the baseline shares: a gate tool that timed out, failed,
-    lacked its runtime or returned an inconclusive result blocks promotion even
-    when the gated policy let the candidate through. Tools that cannot check
-    the candidate, signal-role tools and findings the current baseline shares
-    do not block.
+    the candidate becomes the task's baseline: a gate tool that timed out,
+    failed or lacked its runtime blocks promotion even when the gated policy let
+    the candidate through, since that tool did not run at all. A completed but
+    inconclusive result does not block: several tools return it for many clean
+    baselines (an unattested rocJITsu dispatch, an unconfirmed TileLens report),
+    and an inconclusive baseline never excuses a later candidate's finding.
+    Tools that cannot check the candidate, signal-role tools and findings the
+    current baseline shares do not block either.
     """
     report = result.get("tool_evaluation")
     if report is None:
@@ -172,12 +174,8 @@ def tool_evidence_allows_promotion(result: dict[str, Any]) -> bool:
         run = evaluation.get("result")
         if state != "ready" or not isinstance(run, dict) or run.get("execution") != "completed":
             return False
-        finding = run.get("finding")
-        if finding == "clean":
-            continue
-        if finding == "found" and (run.get("metadata") or {}).get(BASELINE_ALSO_FOUND) is True:
-            continue
-        return False
+        if run.get("finding") == "found" and (run.get("metadata") or {}).get(BASELINE_ALSO_FOUND) is not True:
+            return False
     return True
 
 

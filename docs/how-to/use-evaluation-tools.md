@@ -77,11 +77,12 @@ run of the schema-v2 end-to-end serving tasks under `tasks/e2e/`, starts no
 default tools either: the tools have no serving adapter, and serving tasks run
 on their own runtime image. The quality loop gates a candidate on
 `pass_tool_gate` like scoring does; it promotes a candidate to baseline only
-when every gate tool that can check the candidate's language completed without
-a finding the old baseline does not share, so a timeout, tool error, missing
-runtime or inconclusive result blocks promotion. The default tools do not run
-on a multi-GPU task (a contract with `world_size` above 1): each lane calls the operator in one
-process on one GPU, so every tool records the task as `unsupported`. To add
+when every gate tool that can check the candidate's language ran to completion
+without a finding the old baseline does not share, so a timeout, tool error or
+missing runtime blocks promotion (an inconclusive result does not). The
+default tools do not run on a multi-GPU task (a contract with `world_size`
+above 1): each lane calls the operator in one process on one GPU, so every tool
+records the task as `unsupported`. To add
 GPU ASan on a bare-metal host, list the defaults plus `gpu_asan`:
 
 ```yaml

@@ -90,8 +90,9 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - The quality loop gates a candidate on `pass_tool_gate`, not on
   `tool_policy_satisfied`, so a clean candidate in a language that a default
   tool does not support is no longer rejected. It promotes a candidate to
-  baseline only when every gate tool that can check that language completed
-  without a new finding.
+  baseline only when every gate tool that can check that language ran to
+  completion (a timeout, tool error or missing runtime blocks promotion) without
+  a new finding.
 - `asm` candidates get the page-fault guard, CSAN and Waitcheck (on every code
   object `aka_asm` loaded); rocJITsu and GPU ASan report them unsupported.
 - A baseline recheck excuses a finding only when the baseline reports it in
