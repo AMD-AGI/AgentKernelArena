@@ -191,17 +191,13 @@ def trace_manifest_identity(turns: list[dict]) -> dict:
         trace_turn_count=len(turns))
 
 
-def geometric_mean(values: list[float], weights: list[float] | None = None) -> float:
-    """Geometric mean of positive ratios; with weights, ``exp(sum(w * log(v)) / sum(w))``.
+def geometric_mean(values: list[float]) -> float:
+    """Geometric mean of positive ratios: every value counts equally.
 
-    Without weights every value counts equally. Weights need not sum to one.
+    Weighted tasks do not use it; they score the ratio of total times
+    (``testcases.serving_weighted_speedup``).
     """
-    if weights is None:
-        return math.exp(sum(math.log(v) for v in values) / len(values))
-    if len(weights) != len(values) or any(
-            type(w) not in (int, float) or not math.isfinite(w) or w <= 0 for w in weights):
-        raise ValueError("Weights must be positive and finite, one per value")
-    return math.exp(sum(w * math.log(v) for v, w in zip(values, weights)) / sum(weights))
+    return math.exp(sum(math.log(v) for v in values) / len(values))
 
 
 def paired_throughput(pairs: list[tuple[list, list]], *, minimum_speedup_ratio: float = 1.0) -> dict:
