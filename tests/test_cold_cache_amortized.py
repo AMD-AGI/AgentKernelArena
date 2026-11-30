@@ -155,6 +155,9 @@ def test_each_call_is_its_own_graph_and_samples_subtract_the_reference_group(hel
     assert metadata["benchmark_method"] == "cuda_graph_cold_cache_amortized"
     assert metadata["benchmark_calls_per_replay"] == count
     assert metadata["benchmark_graphs"] == "one_per_call" and metadata["benchmark_trailing_eviction"] is True
+    # The evictions are inside both spans and leave the reported time by subtraction.
+    assert metadata["benchmark_cache_flush_in_timing"] is True
+    assert metadata["benchmark_cache_flush_subtracted"] is True
     assert metadata["benchmark_cache_flush_bytes"] == 16384
     assert metadata["benchmark_operator_graph_ms"] == pytest.approx([count * SPANS["operator"]] * 4)
     assert metadata["benchmark_reference_graph_ms"] == pytest.approx([count * SPANS["reference"]] * 4)
@@ -518,7 +521,7 @@ def test_tampering_found_during_an_amortized_sample_fails_the_action(helper, dra
 def _amortized_metadata(calls=32):
     return {"benchmark_method": "cuda_graph_cold_cache_amortized",
             "benchmark_cache_policy": "read_only_eviction_before_each_invocation",
-            "benchmark_cache_flush_in_timing": False,
+            "benchmark_cache_flush_in_timing": True, "benchmark_cache_flush_subtracted": True,
             "benchmark_metric": "gpu_event_span_difference_per_call",
             "benchmark_graphs": "one_per_call", "benchmark_trailing_eviction": True,
             "benchmark_replay_order": "alternating", "benchmark_calls_per_replay": calls,
@@ -549,7 +552,8 @@ def test_amortized_cases_compare_only_with_the_same_call_count_and_never_with_si
     assert not analyze_benchmark_method_consistency(baseline, [Case("a", [1], 1.0, single)])[0]
     assert calculate_average_speedup(baseline, [Case("a", [1], 1.0, single)]) == 0
     for broken in ({"benchmark_calls_per_replay": 0}, {"benchmark_metric": "gpu_event_graph_span"},
-                   {"benchmark_trailing_eviction": False}, {"benchmark_method": "cuda_graph_cold_cache"}):
+                   {"benchmark_trailing_eviction": False}, {"benchmark_method": "cuda_graph_cold_cache"},
+                   {"benchmark_cache_flush_in_timing": False}, {"benchmark_cache_flush_subtracted": False}):
         row["metadata"] = {**_amortized_metadata(), **broken}
         with pytest.raises(TaskProtocolError, match="cold-cache"):
             parse_command_result(RESULT_PREFIX + json.dumps(report), role="baseline",

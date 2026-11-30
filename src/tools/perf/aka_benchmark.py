@@ -2049,7 +2049,9 @@ def benchmark_cuda_graph_cold_cache_amortized_samples(
         "benchmark_calls_per_replay": count,
         "benchmark_cache_policy": "read_only_eviction_before_each_invocation",
         "benchmark_cache_flush_bytes": cache_flush.nbytes,
-        "benchmark_cache_flush_in_timing": False,
+        # The evictions are inside both Event spans; the reference group's are subtracted.
+        "benchmark_cache_flush_in_timing": True,
+        "benchmark_cache_flush_subtracted": True,
         "benchmark_metric": "gpu_event_span_difference_per_call",
         "benchmark_graphs": "one_per_call",
         "benchmark_trailing_eviction": True,

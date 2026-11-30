@@ -14,15 +14,20 @@ SERVING_METHOD = "serving_wall_clock"
 
 _EVICTION_POLICY = {
     "benchmark_cache_policy": "read_only_eviction_before_each_invocation",
-    "benchmark_cache_flush_in_timing": False,
 }
+# Single-call: the eviction ends before the start Event.
 COLD_CACHE_POLICY = {
     **_EVICTION_POLICY,
+    "benchmark_cache_flush_in_timing": False,
     "benchmark_effective_repeats": 1,
     "benchmark_metric": "gpu_event_graph_span",
 }
+# Amortized: the evictions are inside the operator and the reference span alike,
+# and the reference span is subtracted, so the reported time excludes them.
 AMORTIZED_COLD_CACHE_POLICY = {
     **_EVICTION_POLICY,
+    "benchmark_cache_flush_in_timing": True,
+    "benchmark_cache_flush_subtracted": True,
     "benchmark_metric": "gpu_event_span_difference_per_call",
     "benchmark_graphs": "one_per_call",
     "benchmark_trailing_eviction": True,
