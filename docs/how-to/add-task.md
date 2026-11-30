@@ -318,10 +318,10 @@ it. The framework enforces, when it loads the task:
   domain.
 
 The QA auditor additionally requires every performance case to take the
-baseline **at least 5 µs** of amortized cold-cache time (the scored
+baseline **at least 4 µs** of amortized cold-cache time (the scored
 `execution_time_ms`): below that, the noise of a sample is a large share of the
 measurement. Real shapes that run faster stay correctness-only. A task whose
-production shapes are all below 5 µs is not a kernel task. Timing figures in
+production shapes are all below 4 µs is not a kernel task. Timing figures in
 older task READMEs are single-call cold-cache medians against the earlier
 10 µs floor; they include about 7 µs of graph-launch and Event cost.
 
@@ -462,8 +462,8 @@ The example is abbreviated; a task still needs 4 to 16 performance cases.
 - `coverage` is the share of the operator's recorded GPU time that the
   performance cases represent, from 0 to 1. It must be at least **0.8**
   (`MIN_WEIGHT_COVERAGE` in `src/task_contract.py`). This rule replaces the 100×
-  span rule for a weighted task. The 4 to 16 case count and the 10 µs floor
-  still apply.
+  span rule for a weighted task. The 4 to 16 case count and the 4 µs floor of
+  amortized time still apply.
 - Use weights only with a recorded workload. Do not choose weights by hand.
   [Derive task workloads from AgentX traces](agentx-workloads.md) produces
   them from a serving capture.

@@ -336,8 +336,8 @@ A proposal changes a task's workloads, so it needs the full task workflow:
 2. Update the task README's workload section (model, capture, coverage, what
    became correctness-only).
 3. Run `python3 -m src.tools.check_task tasks/<...>/<scenario>`.
-4. Run the [QA auditor](qa-auditor.md) on MI355X. It enforces the 10 µs floor
-   with the baseline's cold-cache timing; a case below it must become
+4. Run the [QA auditor](qa-auditor.md) on MI355X. It enforces `QA-TIMING-FLOOR`
+   (4 µs of the baseline's amortized cold-cache time); a case below it must become
    correctness-only and the proposal must be regenerated with `--baseline-us`.
 
 Keep captures outside the repository; record the capture ID and its location
