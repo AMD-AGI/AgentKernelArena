@@ -77,15 +77,22 @@ This topic summarizes the features available in each AgentKernelArena release. F
   and `task_result.yaml` and held-out results record `case_weights`, so the
   task value can be reproduced from the per-case results. A quality-loop repair
   cannot change weights or their provenance.
-- Eight tasks carry AgentX weights: `flydsl` `gemm_a16w16` `n5120_k2880`
-  (GPT-OSS-120B), `gluon` `gemm_a8w8_blockscale` `n7168_k2048` and `triton`
-  `fused_moe_fp8_blockscale` (DeepSeek-V3), `triton` `fused_moe_mxfp4`
-  (GLM-5.2-MXFP4), `flydsl` `causal_conv1d_fwd`, `gdn_chunk_fwd_h` and
-  `gdn_fused_recurrent_decode` (Qwen3-Next-80B-A3B) and `flydsl`
-  `paged_attention_decode` `fp8kv_pertensor_q8_kv1_d128_p1024`
-  (Qwen3-235B-A22B), whose `max_seq_len` axis now reaches 262144. Their earlier
-  performance cases are correctness-only, and correctness cases found by the QA
-  audit were added; each README describes the capture.
+- Nine tasks (11 scenarios) carry AgentX weights: `flydsl` `gemm_a16w16`
+  `n5120_k2880` (GPT-OSS-120B), `gluon` `gemm_a8w8_blockscale` `n7168_k2048`
+  and `triton` `fused_moe_fp8_blockscale` (DeepSeek-V3), `triton`
+  `fused_moe_mxfp4` (GLM-5.2-MXFP4), `flydsl` `causal_conv1d_fwd`,
+  `gdn_chunk_fwd_h` and `gdn_fused_recurrent_decode` (Qwen3-Next-80B-A3B),
+  `flydsl` `paged_attention_decode` `fp8kv_pertensor_q8_kv1_d128_p1024`
+  (Qwen3-235B-A22B), whose `max_seq_len` axis now reaches 262144, and the three
+  `triton` `flash_mla_sparse_decode_fp8` scenarios (DeepSeek-V4-Flash). Their
+  earlier performance cases are correctness-only, and correctness cases found
+  by the QA audit were added; each README describes the capture.
+- `flash_mla_sparse_decode_fp8` no longer takes `sm_scale`: the softmax scale
+  is fixed at DeepSeek-V4's `512 ** -0.5`, the former default, in the
+  reference and the baseline. Candidates written for the old interface must
+  drop the argument.
+- The weighted scenarios have new workloads and a new aggregate, so their
+  scores are not comparable with results from earlier releases.
 
 ### AgentX workload tool
 
@@ -107,6 +114,8 @@ This topic summarizes the features available in each AgentKernelArena release. F
   (default 0.80), and restarts a crashed server, resuming the replay and
   skipping only the affected profiler windows; crashes and restarts are
   recorded in `capture.json` and `census.md`.
+- `capture` runs the server with `TZ=UTC`, and `census` reads the server
+  log's times as UTC, so a census gives the same result on any host.
 - Speculative decoding (MTP, EAGLE, DSpark) is recorded as its own phases
   (`verify`, `draft`, `draft_prefill`). Shape hooks give kernels that Python
   wrappers launch (Triton, Gluon, FlyDSL) the wrapper's input shapes. Requests

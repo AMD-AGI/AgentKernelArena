@@ -176,6 +176,35 @@ The serving image also ships `rocprofv3`, which has an attach mode for a
 running server. Its kernel records carry no CPU-op shapes or step boundaries,
 so it is not used for the census.
 
+### Security, reproducibility and storage
+
+`capture` runs third-party serving software on the GPU node. Review what it
+starts before you use it:
+
+- **Server container.** It runs the image you pass to `--image`, as the
+  image's default user, with the node's GPUs (`/dev/kfd`, `/dev/dri`, group
+  `video`), host networking and IPC, a 32 GB shared-memory size,
+  `seccomp=unconfined` and `SYS_PTRACE`, as usual for ROCm serving and
+  profiling. These settings give the container broad access to the node, so
+  run captures only with an image you trust and on a node reserved for the
+  job. The model directories are mounted read-only and the capture root
+  read-write; `--mount` adds host paths as given.
+- **Replay client.** It runs in the same image as your user, with the
+  repository and the corpus mounted read-only and the capture root writable,
+  and sends requests only to the local server port.
+- **No downloads or credentials.** The server runs with `HF_HUB_OFFLINE=1`,
+  and the corpus is read from a local file, snapshot or dataset cache. The
+  serving image, the model snapshot and the corpus must already be on the
+  node. No credentials are passed to either container; do not add any through
+  `--env`. `capture.json` records the `--env` settings (`server_env`).
+- **Time zone.** The server runs with `TZ=UTC`, set after `--env`, and the
+  census reads the server log's times as UTC, so a census gives the same
+  result on any host.
+- **Storage.** Captures are large and are not versioned. Keep the capture root
+  outside the repository, and record the capture ID in the task's
+  `weight_provenance.capture` so a task's weights can be traced to the capture
+  they came from.
+
 ## Census
 
 ```bash
