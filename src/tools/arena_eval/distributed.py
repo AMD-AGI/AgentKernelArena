@@ -228,17 +228,22 @@ class SharedFilePeerMemory:
 # and the stores and loads are system-scope, so they cross the GPUs without cache maintenance.
 # ``world_size == 0`` only holds the stream: the host calibrates the device clock with it.
 _START_BARRIER_SOURCE = r"""
+#ifdef AKA_CLOCK_BUILTIN
+#define AKA_CLOCK() __builtin_amdgcn_s_memrealtime()
+#else
+#define AKA_CLOCK() wall_clock64()
+#endif
 extern "C" __global__ void aka_start_barrier(const unsigned long long* flag_addresses, int rank,
                                              int world_size, unsigned int epoch,
                                              unsigned long long delay_ticks,
                                              unsigned long long timeout_ticks,
                                              unsigned long long* report) {
   if (threadIdx.x != 0 || blockIdx.x != 0) return;
-  const unsigned long long begin = wall_clock64();
-  while (wall_clock64() - begin < delay_ticks) {
+  const unsigned long long begin = AKA_CLOCK();
+  while (AKA_CLOCK() - begin < delay_ticks) {
     __builtin_amdgcn_s_sleep(1);
   }
-  const unsigned long long arrived = wall_clock64();
+  const unsigned long long arrived = AKA_CLOCK();
   for (int peer = 0; peer < world_size; ++peer) {
     unsigned int* flags = reinterpret_cast<unsigned int*>(flag_addresses[peer]);
     __hip_atomic_store(flags + rank, epoch, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
@@ -249,7 +254,7 @@ extern "C" __global__ void aka_start_barrier(const unsigned long long* flag_addr
     for (int peer = 0; peer < world_size && !timed_out; ++peer) {
       while (static_cast<int>(__hip_atomic_load(mine + peer, __ATOMIC_ACQUIRE,
                                                 __HIP_MEMORY_SCOPE_SYSTEM) - epoch) < 0) {
-        if (wall_clock64() - arrived > timeout_ticks) {
+        if (AKA_CLOCK() - arrived > timeout_ticks) {
           timed_out = 1;
           break;
         }
@@ -257,7 +262,7 @@ extern "C" __global__ void aka_start_barrier(const unsigned long long* flag_addr
     }
   }
   report[0] = arrived - begin;
-  report[1] = wall_clock64() - arrived;
+  report[1] = AKA_CLOCK() - arrived;
   report[2] = timed_out;
 }
 """
@@ -312,15 +317,31 @@ def _hiprtc():
 
 
 def _compile_start_barrier(arch: str) -> bytes:
-    """The barrier's code object for ``arch`` (for example ``gfx950:sramecc+:xnack-``)."""
+    """The barrier's code object for ``arch`` (for example ``gfx950:sramecc+:xnack-``).
+
+    The device clock is HIP's ``wall_clock64``; a runtime compiler whose built-in headers lack it gets
+    the gfx9 ``s_memrealtime`` builtin instead (the same constant-rate counter).
+    """
+    first = None
+    for target in dict.fromkeys((arch, arch.split(":")[0])):  # the full target, then without its features
+        for extra in ([], [b"-DAKA_CLOCK_BUILTIN"]):
+            try:
+                return _compile_start_barrier_once(target, extra)
+            except RuntimeError as exc:
+                first = first or exc
+    raise first
+
+
+def _compile_start_barrier_once(arch: str, extra: list) -> bytes:
     rtc = _hiprtc()
     program = ctypes.c_void_p()
     if rtc.hiprtcCreateProgram(ctypes.byref(program), _START_BARRIER_SOURCE.encode(), b"aka_start_barrier.hip",
                                0, None, None):
         raise RuntimeError("hiprtcCreateProgram failed for the device start barrier")
     try:
-        options = (ctypes.c_char_p * 2)(f"--offload-arch={arch}".encode(), b"-O3")
-        failed = rtc.hiprtcCompileProgram(program, 2, options)
+        flags = [f"--offload-arch={arch}".encode(), b"-O3", *extra]
+        options = (ctypes.c_char_p * len(flags))(*flags)
+        failed = rtc.hiprtcCompileProgram(program, len(flags), options)
         if failed:
             size = ctypes.c_size_t()
             rtc.hiprtcGetProgramLogSize(program, ctypes.byref(size))
