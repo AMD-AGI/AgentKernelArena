@@ -26,18 +26,16 @@ This topic summarizes the features available in each AgentKernelArena release. F
   half of one case's frequency penalties exactly representable in bfloat16,
   which the QA auditor's input check rejects. Its scores are not comparable
   with 1.0.0.
-- Known issue: on MI355X, `flydsl/attention/paged_attention_decode_swa/fp8kv_q16_kv1_d128_p1024_w256`
-  sometimes fails a performance action with NaN or wrong rows in one call. The
-  baseline and an exact copy of it fail alike: in 1 to 2% of repeated
-  performance actions on a GPU of their own, in 2 of 4 QA runs, and in most
-  actions when another process runs on the same GPU. Alone on a GPU, 1.6
-  million standalone calls (eager and graph replay, with constant or alternating
-  inputs) gave bitwise-identical results. Waiting for the staged input copies,
-  disabling SDMA copies, giving each graph its own memory pool and serializing
-  kernel launches did not remove the failures. The kernel pair appears to
-  depend on how its work is scheduled; the cause is not known yet. Until it is
-  fixed, a QA run of this task under rubric `2026-12-01.2` passes or fails by
-  chance, so a `PASS` does not qualify it.
+- The baseline of `flydsl/attention/paged_attention_decode_swa/fp8kv_q16_kv1_d128_p1024_w256`
+  adds a workgroup barrier to its partition kernel. The kernel stores the
+  per-head query scales and then the warps' QK maxima in the same LDS floats,
+  and a warp that ran ahead could overwrite scales that a slower warp had not
+  read yet. Four heads of a tile then got wrong or NaN results. On MI355X this
+  failed the baseline and exact-copy candidates alike in 1 to 2% of performance
+  actions on a GPU of their own, in 2 of 4 QA runs, and in about one in five
+  actions with another process on the same GPU; with the barrier, none of 390
+  actions sharing a GPU had a wrong result. Its scores are not comparable with
+  1.0.0.
 
 ## AgentKernelArena 1.0.0
 

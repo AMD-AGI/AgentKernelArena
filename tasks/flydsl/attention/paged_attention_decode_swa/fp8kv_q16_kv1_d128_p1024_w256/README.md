@@ -79,6 +79,17 @@ and launches both kernels on the current stream. `buffer_ops.py`, `vector.py` an
 FlyDSL helper modules the kernel was written against, bundled because the runtime's FlyDSL no longer
 ships `flydsl.expr.buffer_ops`; `dpp_utils.py` holds the kernel's DPP lane-exchange helpers.
 
+**Revision (2026-12-01).** `_finish_q_fragments` has one more workgroup barrier, after every warp
+has read its query scale and Q fragments from LDS. The per-head query scales sit in the first 16
+floats of the softmax statistics area, where each warp stores its QK maximum next (float
+`lane16id * 4 + warp_id`). FlyDSL's non-sliding FP8 decode kernel (`kernels/pa_decode_fp8.py`)
+has a barrier between the two; this kernel went straight to the QK product, which upstream still
+does. A warp that ran ahead then overwrote the scales of the four heads `h % 4 == warp_id` before a
+slower warp had read them, and those heads got wrong or NaN results for the tile. On MI355X 1 to 2%
+of performance actions on a GPU of their own and about one in five (51 of 263) with another process
+on the same GPU produced such a result; with the barrier, none of 390 actions sharing a GPU did.
+Results from earlier revisions of this task are not comparable.
+
 The FP8 query and probabilities are the baseline's own approximation: on CPU emulation of its
 numerics against this task's inputs its output has an SQNR of about 29 dB against the float64
 reference (about 27 dB even if the hardware flushed FP8-subnormal probabilities to zero), above
