@@ -1,0 +1,226 @@
+{
+ "description": "DeepSeek-V4.1-Flash DSpark verify steps of 1-8 requests x 6 rows over SGLang's FP4 index plane (64-row pages): ragged contexts (the longest is ctx columns, the others between ctx/2 and ctx), scored by one FULL index-source launch with the step's walk plan. Derived from AgentX corpus statistics (decode-step-weighted context, in-flight requests per session); not yet confirmed by a live capture. The baseline takes more than 10 us at every shape of the domain (its three launches dominate short contexts), so the performance cases cover the production range, 1 request at 4K to 8 requests at 512K (1024x in requests x ctx).",
+ "cases": [
+  {
+   "id": "r1_c518",
+   "axes": {
+    "num_requests": 1,
+    "ctx": 518
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "axis minima: one request at the shortest context whose six rows are all scored (its first row sees 513 columns, one into its fifth 128-column chunk)"
+  },
+  {
+   "id": "r3_c1000",
+   "axes": {
+    "num_requests": 3,
+    "ctx": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-power-of-two request count; context not a multiple of 16 (the other requests see 513..1000 columns)"
+  },
+  {
+   "id": "r5_c4097",
+   "axes": {
+    "num_requests": 5,
+    "ctx": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "short context (AgentX's <=4K decode bucket, 4.4% of steps), one past a 4096 boundary"
+  },
+  {
+   "id": "r8_c8191",
+   "axes": {
+    "num_requests": 8,
+    "ctx": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "the widest step (48 rows) at a short context"
+  },
+  {
+   "id": "r7_c33333",
+   "axes": {
+    "num_requests": 7,
+    "ctx": 33333
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd request count at a 32K context (32K bucket, 1.0% of AgentX decode steps)"
+  },
+  {
+   "id": "r1_c458752",
+   "axes": {
+    "num_requests": 1,
+    "ctx": 458752
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "448K, inside the 256K-512K bucket (26.9% of AgentX decode steps); 1 request x 6 DSpark verify rows"
+  },
+  {
+   "id": "r2_c524288",
+   "axes": {
+    "num_requests": 2,
+    "ctx": 524288
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "512K cap: the 256K-512K bucket's top and every AgentX step above 512K (16.7%), clipped; 2 requests x 6 DSpark verify rows"
+  },
+  {
+   "id": "r1_c4096",
+   "axes": {
+    "num_requests": 1,
+    "ctx": 4096
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "AgentX's <=4K decode bucket (4.3% of decode steps); 1 request(s) x 6 DSpark verify rows (R weight 0.226 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r2_c65536",
+   "axes": {
+    "num_requests": 2,
+    "ctx": 65536
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "64K bucket (32K-64K], 7.4% of AgentX decode steps; 2 request(s) x 6 DSpark verify rows (R weight 0.217 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r8_c65536",
+   "axes": {
+    "num_requests": 8,
+    "ctx": 65536
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "64K bucket (32K-64K], 7.4% of AgentX decode steps; 8 request(s) x 6 DSpark verify rows (R weight 0.258 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r1_c131072",
+   "axes": {
+    "num_requests": 1,
+    "ctx": 131072
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "128K bucket (64K-128K], 17.0% of AgentX decode steps; 1 request(s) x 6 DSpark verify rows (R weight 0.226 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r4_c131072",
+   "axes": {
+    "num_requests": 4,
+    "ctx": 131072
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "128K bucket (64K-128K], 17.0% of AgentX decode steps; 4 request(s) x 6 DSpark verify rows (R weight 0.185 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r8_c131072",
+   "axes": {
+    "num_requests": 8,
+    "ctx": 131072
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "128K bucket (64K-128K], 17.0% of AgentX decode steps; 8 request(s) x 6 DSpark verify rows (R weight 0.258 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r3_c220000",
+   "axes": {
+    "num_requests": 3,
+    "ctx": 220000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "AgentX decode-step-weighted median context (220K; 128K-256K bucket, 25.9%); 3 request(s) x 6 DSpark verify rows (R weight 0.030 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r2_c262144",
+   "axes": {
+    "num_requests": 2,
+    "ctx": 262144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "256K bucket (128K-256K], 25.9% of AgentX decode steps; 2 request(s) x 6 DSpark verify rows (R weight 0.217 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r8_c262144",
+   "axes": {
+    "num_requests": 8,
+    "ctx": 262144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "256K bucket (128K-256K], 25.9% of AgentX decode steps; 8 request(s) x 6 DSpark verify rows (R weight 0.258 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r4_c327680",
+   "axes": {
+    "num_requests": 4,
+    "ctx": 327680
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "320K, inside the 256K-512K bucket (26.9% of AgentX decode steps); 4 request(s) x 6 DSpark verify rows (R weight 0.185 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r1_c524288",
+   "axes": {
+    "num_requests": 1,
+    "ctx": 524288
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "512K cap: the 256K-512K bucket's top and every AgentX step above 512K (16.7%), clipped; 1 request(s) x 6 DSpark verify rows (R weight 0.226 at AgentX concurrency 1/2/4/8)"
+  },
+  {
+   "id": "r8_c524288",
+   "axes": {
+    "num_requests": 8,
+    "ctx": 524288
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "512K cap: the 256K-512K bucket's top and every AgentX step above 512K (16.7%), clipped; 8 request(s) x 6 DSpark verify rows (R weight 0.258 at AgentX concurrency 1/2/4/8)"
+  }
+ ]
+}

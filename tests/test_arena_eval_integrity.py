@@ -1,6 +1,7 @@
 """The evaluator detects candidate code that rebinds its timing and judging objects."""
 import gc
 import sys
+import types
 
 import pytest
 
@@ -99,7 +100,7 @@ def test_a_tamper_error_fails_the_whole_action_as_harness_tampering(monkeypatch)
     def tamper(contract, role):
         raise integrity.TamperError("Harness tampering detected after a candidate call: [...]")
 
-    monkeypatch.setattr(evaluate, "load_contract", lambda: object())
+    monkeypatch.setattr(evaluate, "load_contract", lambda: types.SimpleNamespace(distributed=None))
     monkeypatch.setattr(evaluate, "performance_action", tamper)
     report, code = evaluate.run(["candidate", "performance"])
     assert code == 1
@@ -155,7 +156,7 @@ def test_tampering_found_during_a_timing_sample_survives_the_timing_helper(monke
             raise integrity.TamperError(f"Harness tampering detected after {stage}: [...]")
 
     case = types.SimpleNamespace(checks=("correctness", "performance"), identity=lambda: {"test_case_id": "c0"})
-    contract = types.SimpleNamespace(cases=[case], timing={})
+    contract = types.SimpleNamespace(cases=[case], timing={}, distributed=None)
     data = types.SimpleNamespace(inputs=[types.SimpleNamespace(kernel={})] * 2, references=[{}] * 2,
                                  baselines=None)
     monkeypatch.setattr(evaluate, "load_contract", lambda: contract)

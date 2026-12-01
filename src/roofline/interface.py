@@ -101,7 +101,7 @@ class CaseShapes:
 
 def case_shapes(contract: TaskContract, case: dict) -> CaseShapes:
     interface = contract.interface
-    symbols = case_symbols(interface, case["axes"])
+    symbols = case_symbols(interface, case["axes"], contract.world_size if contract.distributed else None)
     mutable = set(interface.get("mutable", []))
     rounded: set[str] = set()
     for name, expression in interface.get("derived_axes", {}).items():  # declaration order resolves chains

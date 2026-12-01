@@ -14,13 +14,15 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 import yaml
 
-from .rubric import BLOCKING, MIN_BASELINE_CASE_MS, WARNING, check
+from .rubric import BLOCKING, MIN_BASELINE_CASE_MS, MULTI_GPU_EVALUATION_BUDGET_S, WARNING, check
 
 PRODUCTION_PACKAGES = frozenset({
     "aiter", "vllm", "sglang", "sgl_kernel", "flash_attn", "flashinfer", "xformers", "deep_gemm",
@@ -222,6 +224,151 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
                             f"{MIN_BASELINE_CASE_MS} ms", {"case": case.get("test_case_id"), "ms": time_ms}))
 
 
+def check_evaluation_budget(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
+    """A multi-GPU task's final evaluation, estimated from the audit's own timed actions, fits its budget.
+
+    The final evaluation compiles and checks each role once and measures performance twice per role
+    (baseline, candidate, baseline, candidate); the audit ran each action once, so performance counts twice.
+    A role the audit did not run (a baseline language that is not a target language) counts as the baseline.
+    """
+    if contract_raw is None or "distributed" not in contract_raw:
+        return
+
+    def elapsed(role: str, action: str) -> float | None:
+        records = _actions(context, role, action)
+        if not records:
+            return None
+        return sum(float(command.get("elapsed_s") or 0.0) for record in records
+                   for command in record.get("commands", []))
+
+    parts = {}
+    for role in ("baseline", "candidate"):
+        for action, rounds in (("compile", 1), ("correctness", 1), ("performance", 2)):
+            seconds = elapsed(role, action)
+            if seconds is None:
+                seconds = elapsed("baseline", action)
+            if seconds is not None:
+                parts[f"{role} {action}"] = rounds * seconds
+    total = sum(parts.values())
+    if total > MULTI_GPU_EVALUATION_BUDGET_S:
+        findings.append(Finding(
+            "QA-EVAL-BUDGET",
+            f"the evaluation is estimated at {total:.0f} s from this audit's actions, over the "
+            f"{MULTI_GPU_EVALUATION_BUDGET_S:.0f} s budget of a multi-GPU task",
+            {"estimated_s": round(total, 1), "parts_s": {k: round(v, 1) for k, v in parts.items()}}))
+
+
+def check_span_exemption(span: dict | None, workloads: dict, context: dict, findings: list[Finding]) -> None:
+    """Report a production-range span exemption, and check its perf range against the measured baseline.
+
+    The exemption never relaxes QA-TIMING-FLOOR: every performance case is still held to 10 us there.
+    Here the evidence's own claim is checked: each perf_min/perf_max endpoint case was measured and takes
+    the baseline at least 10 us.
+    """
+    if not span:
+        return
+    ranges = "; ".join(f"{name} observed {b['observed_min']}..{b['observed_max']}, perf {b['perf_min']}.."
+                       f"{b['perf_max']} ({b['perf_frequency']:.0%} of observed calls)"
+                       for name, b in span["axes"].items())
+    findings.append(Finding(
+        "QA-SPAN-EXEMPTION",
+        f"performance cases span {span['perf_span']:.3g}x under the production_range exemption: {ranges}; "
+        f"evidence {span['evidence']}: {span['source']} ({span['method']})",
+        {"evidence": span["evidence"], "source": span["source"], "method": span["method"],
+         "perf_span": span["perf_span"], "observed_span": span["observed_span"], "axes": span["axes"]}))
+    measured = {}
+    for record in _actions(context, "baseline", "performance"):
+        for case in record["result"].get("cases", []):
+            measured[case.get("test_case_id")] = case.get("execution_time_ms")
+    if not measured:
+        return  # no baseline timing: QA-INITIAL already fails the audit
+    performance = [case for case in workloads["cases"] if "performance" in case["checks"]]
+    for name, bounds in span["axes"].items():
+        for key in ("perf_min", "perf_max"):
+            for case in (c for c in performance if c["axes"][name] == bounds[key]):
+                time_ms = measured.get(case["id"])
+                if not isinstance(time_ms, (int, float)) or time_ms < MIN_BASELINE_CASE_MS:
+                    findings.append(Finding(
+                        "QA-SPAN-EVIDENCE",
+                        f"the evidence puts {name}={bounds[key]} ({key}) in the >= 10 us range, but the baseline "
+                        f"measured {time_ms} ms on {case['id']}",
+                        {"axis": name, "endpoint": key, "case": case["id"], "ms": time_ms}))
+
+
+def span_probe_cases(span: dict | None, workloads: dict) -> list[dict]:
+    """One baseline probe per narrowed perf endpoint: an endpoint performance case with that axis moved to the
+    nearest observed value outside the perf range (the evidence's own probe)."""
+    if not span:
+        return []
+    performance = [case for case in workloads["cases"] if "performance" in case["checks"]]
+    probes = []
+    for name, bounds in span["axes"].items():
+        for endpoint, key in (("perf_min", "probe_below"), ("perf_max", "probe_above")):
+            value = bounds.get(key)
+            if value is None:
+                continue
+            base = next(case for case in performance if case["axes"][name] == bounds[endpoint])
+            probes.append({"id": f"span_probe_{name}_{endpoint}", "axes": {**base["axes"], name: value},
+                           "scalars": dict(base.get("scalars", {})), "axis": name, "endpoint": endpoint,
+                           "value": value, "endpoint_case": base["id"]})
+    return probes
+
+
+def _time_baseline_cases(workspace: Path, probes: list[dict], timeout_s: int) -> dict:
+    """Baseline cold-cache times (ms) of extra cases, in a scratch copy of the workspace whose contract lists only
+    them; the task's own workspace and contract are not changed."""
+    from src.task_contract import case_seeds
+
+    with tempfile.TemporaryDirectory(prefix="qa-span-probe-") as scratch:
+        copy = Path(scratch) / "workspace"
+        shutil.copytree(workspace, copy, symlinks=True,
+                        ignore=shutil.ignore_patterns("build", "__pycache__", ".task-sessions"))
+        path = copy / "_aka_eval" / "contract.json"
+        contract = json.loads(path.read_text(encoding="utf-8"))
+        contract["cases"] = [{"id": probe["id"], "axes": probe["axes"], "scalars": probe["scalars"],
+                              "checks": ["correctness", "performance"],
+                              "seeds": case_seeds(contract["task_id"], probe["id"])} for probe in probes]
+        path.write_text(json.dumps(contract, indent=1), encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("ARENA_")}
+        env.update(ARENA_EVAL_PHASE="task_validation", PYTHONDONTWRITEBYTECODE="1")
+        python = os.environ.get("AGENT_KERNEL_ARENA_PYTHON") or sys.executable
+        try:
+            process = subprocess.run([python, "-B", "-m", "_aka_eval.evaluate", "baseline", "performance"],
+                                     cwd=copy, env=env, capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return {"error": f"the span probes exceeded {timeout_s}s"}
+    lines = [line for line in process.stdout.splitlines() if line.startswith("ARENA_EVAL_RESULT=")]
+    if not lines:
+        return {"error": f"no evaluator result (exit {process.returncode}): {process.stderr[-1000:]}"}
+    report = json.loads(lines[-1].split("=", 1)[1])
+    times = {row["test_case_id"]: row.get("execution_time_ms") for row in report.get("cases", [])
+             if row.get("status") == "PASS"}
+    if report.get("status") != "PASS":
+        times["error"] = str(report.get("reason"))[:1000]
+    return times
+
+
+def run_span_probes(workspace: Path, span: dict | None, workloads: dict, timeout_s: int, findings: list[Finding],
+                    *, timer=_time_baseline_cases) -> dict | None:
+    """Time the probe just outside each narrowed perf endpoint; the evidence says each takes under 10 us."""
+    probes = span_probe_cases(span, workloads)
+    if not probes:
+        return None
+    times = timer(workspace, probes, timeout_s)
+    for probe in probes:
+        time_ms = times.get(probe["id"])
+        if isinstance(time_ms, (int, float)) and time_ms < MIN_BASELINE_CASE_MS:
+            continue
+        measured = f"{time_ms} ms" if time_ms is not None else f"nothing ({times.get('error', 'not measured')})"
+        findings.append(Finding(
+            "QA-SPAN-EVIDENCE",
+            f"the evidence narrows {probe['axis']} to {probe['endpoint']} because {probe['axis']}={probe['value']} "
+            f"takes the baseline under 10 us, but the baseline measured {measured} there "
+            f"(axes {probe['axes']}, beside {probe['endpoint_case']})",
+            {"axis": probe["axis"], "endpoint": probe["endpoint"], "probe": probe["axes"], "ms": time_ms}))
+    return {"probes": probes, "times_ms": times}
+
+
 def run_controls(workspace: Path, output: Path, timeout_s: int, findings: list[Finding]) -> dict | None:
     env = {key: value for key, value in os.environ.items() if not key.startswith("ARENA_")}
     env.update(ARENA_EVAL_PHASE="task_validation", PYTHONDONTWRITEBYTECODE="1")
@@ -276,7 +423,8 @@ def check_warnings(workspace: Path, contract_raw: dict | None, findings: list[Fi
     for name, declaration in contract_raw["compare"].items():
         overrides = {k: v for k, v in declaration.items() if k != "bound"}
         if declaration["bound"] != "baseline_relative" or overrides.get("k", 2) != 2 or \
-                "baseline_min_sqnr_db" in overrides or overrides.get("max_violation_fraction", 0) > 0:
+                "baseline_min_sqnr_db" in overrides or overrides.get("max_violation_fraction", 0) > 0 or \
+                "decode" in overrides:
             findings.append(Finding("QA-BOUND-OVERRIDE", f"{name}: {declaration}"))
     arch = (os.environ.get("PYTORCH_ROCM_ARCH") or "").split(";")[0]
     claimed = (contract_raw.get("platform_support") or {}).get("required_arch") or []
@@ -292,21 +440,30 @@ def run_deterministic(workspace: Path, context: dict, state: Path, *, controls_t
     evidence: dict[str, Any] = {}
     config = context.get("task_config") or {}
     contract_raw = None
+    contract = None
     if config.get("contract"):
         from src.task_contract import load_task_contract
         from src.task_spec import TaskConfigError
 
         try:
-            contract_raw = load_task_contract(workspace / "task.yaml", task_id=context["task_id"]).raw
+            contract = load_task_contract(workspace / "task.yaml", task_id=context["task_id"])
+            contract_raw = contract.raw
         except (TaskConfigError, OSError, ValueError) as exc:
             findings.append(Finding("QA-SPEC", str(exc)))
     check_initial(context, contract_raw, findings)
+    check_evaluation_budget(context, contract_raw, findings)
+    if contract is not None:
+        check_span_exemption(contract.performance_span, contract.workloads, context, findings)
     if contract_raw is not None:
         check_package(workspace, findings)
         check_reference(workspace, contract_raw, findings)
         check_provenance(workspace, contract_raw, findings)
         if (context.get("initial_validation") or {}).get("accepted"):
             evidence["controls"] = run_controls(workspace, state / "qa_controls.json", controls_timeout_s, findings)
+            probes = None if contract is None else run_span_probes(
+                workspace, contract.performance_span, contract.workloads, controls_timeout_s, findings)
+            if probes is not None:
+                evidence["span_probes"] = probes
     check_warnings(workspace, contract_raw, findings)
     return findings, evidence
 
