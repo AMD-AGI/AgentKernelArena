@@ -664,6 +664,35 @@ def test_the_detail_ignores_case_order_and_unknown_kinds_are_not_copied():
     assert odd.evidence["failed"][0]["failure_kind"] == "other_failure" and "secret" not in odd.detail
 
 
+def test_a_rejected_multi_command_action_keeps_invalid_evidence_when_its_commands_do_not_merge():
+    passing = "ARENA_EVAL_RESULT=" + json.dumps({"protocol": "arena-eval-v1", "role": "candidate",
+                                                 "action": "correctness", "status": "PASS",
+                                                 "cases": [{"test_case_id": "c0", "status": "PASS"}]})
+    failing = "ARENA_EVAL_RESULT=" + json.dumps({"protocol": "arena-eval-v1", "role": "candidate",
+                                                 "action": "correctness", "status": "FAIL", "reason": "x",
+                                                 "failure_kind": "execution_error",
+                                                 "cases": [{"test_case_id": "c0", "status": "FAIL"}]})
+    record = {"role": "candidate", "action": "correctness", "phase": "task_validation",
+              "execution_error": "Invalid candidate.correctness evidence: Duplicate case across commands: c0",
+              "commands": [{"returncode": 0, "stdout": passing}, {"returncode": 1, "stdout": failing}]}
+    context = _context(accepted=False, errors=["x"]) | {"actions": [record]}
+    assert deterministic.initial_failures(context)[0]["failure_kind"] == "invalid_evidence"
+
+
+def test_the_task_builder_feedback_gets_the_prompt_view_of_qa_findings():
+    from agents.sikl_task_builder.validation import _findings
+
+    secret = "free-form-secret-from-a-mounted-file"
+    for context in (_context(accepted=False, errors=[f"Baseline compile: {secret}"]) | {"actions": []},
+                    _context(accepted=False, errors=[f"Baseline performance: {secret}"])
+                    | {"actions": [_failed("performance", [{"test_case_id": "c0", "status": "FAIL",
+                                                            "failure_kind": "execution_error"}])]}):
+        findings: list = []
+        deterministic.check_initial(context, None, findings)
+        report = report_for([item.to_mapping() for item in findings])
+        assert secret in json.dumps(report) and secret not in json.dumps(_findings(report))
+
+
 def test_long_case_ids_that_share_a_prefix_keep_distinct_repair_keys():
     from agents.quality_loop.repair_policy import finding_key
 

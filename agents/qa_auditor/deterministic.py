@@ -381,16 +381,19 @@ def _reported_result(record: dict, context: dict) -> dict | None:
     case row existed). The command's output must still pass the framework's own parser for this role,
     action and exit code; otherwise there is no result to attribute."""
     from src.measurement import measurement_kind
-    from src.task_protocol import TaskProtocolError, parse_command_result
+    from src.task_protocol import TaskProtocolError, merge_command_results, parse_command_result
 
     commands = _records(record.get("commands"))
     if not commands:
         return None
-    command = commands[-1]
     try:
-        result = parse_command_result(str(command.get("stdout") or ""), role=record.get("role"),
-                                      action=record.get("action"), returncode=int(command.get("returncode")),
-                                      measurement=measurement_kind(context.get("task_config") or {}))
+        # Every command, merged as the framework merges them: a merge failure (a duplicate case across
+        # commands) is a protocol error, not the manifest check, and keeps invalid_evidence.
+        result = merge_command_results([
+            parse_command_result(str(command.get("stdout") or ""), role=record.get("role"),
+                                 action=record.get("action"), returncode=int(command.get("returncode")),
+                                 measurement=measurement_kind(context.get("task_config") or {}))
+            for command in commands])
     except (TaskProtocolError, TypeError, ValueError):
         return None
     return result.to_mapping() if not result.passed else None
