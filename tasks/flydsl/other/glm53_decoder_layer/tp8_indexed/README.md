@@ -83,10 +83,14 @@ Derived from corpus statistics; not yet confirmed by a live capture. Contexts ar
 quantiles (semianalysisai/cc-traces-weka-062126; p5 11K, p10 52K, p25 108K, p50 220K, p75 426K, p90 632K, p99
 890K), clipped to GLM-5.3's 1M-position context (no AgentX request exceeds it). Rows are SGLang's widths 2
 (two decode requests), 4 (one 4-token MTP chain) and 8 (two chains); only those three widths compile.
-Other requests of a step hold ctx/2 .. ctx (at least 2048, so every row selects exactly 2048 keys). Ten
-performance cases span 224x in rows x ctx; correctness adds the minimum (2 x 2048), a non-power-of-two
-(4 x 3072), an unaligned (8 x 5000) and the cap (8 x 1048000) case. Prefill does not apply: the monokernel
-serves decode and verify steps only.
+Other requests of a step hold ctx/2 .. ctx (at least 2048, so every row selects exactly 2048 keys). Seven
+performance cases cover p5 to p90 at the three widths and span 112x in rows x ctx: 2 rows at 11K and 108K,
+4 rows at 52K, 220K and 632K, 8 rows at 108K and 220K. Every timed sample checks the whole mutated KV and
+index caches on every rank, which costs time in proportion to the cached tokens, so the longer shapes are
+correctness-only to keep the evaluation within the 10-minute budget of a multi-GPU task (with ten
+performance cases up to 8 x 632K it took about 14 minutes): 2 x 426K (p75), 8 x 632K (p90, two requests)
+and the cap (4 x 1048000). Correctness also adds the minimum (2 x 2048), a non-power-of-two (4 x 3072) and
+an unaligned (8 x 5000) case. Prefill does not apply: the monokernel serves decode and verify steps only.
 
 Estimated baseline time per perf case (bytes at ~5 TB/s, one rank; not measured): weights ~47 MB of attention +
 4.7 MB a distinct expert (17 / 33 / ~60 experts at 2 / 4 / 8 rows), the index cache scan (132 B a key per
