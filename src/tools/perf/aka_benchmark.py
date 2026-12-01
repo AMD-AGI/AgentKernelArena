@@ -1494,12 +1494,17 @@ def benchmark_cuda_graph_cold_cache_samples(
 
 # Multi-rank (multi-GPU) cold-cache timing. A collective operator finishes when its slowest rank
 # finishes, so one sample is the maximum over ranks of each rank's own GPU-event span around one graph
-# replay. All ranks are released together: a host barrier, then rank 0 broadcasts a CLOCK_MONOTONIC
-# deadline shortly ahead and every rank spins until it, which keeps launch skew to microseconds
-# instead of a barrier's tens. Communication is passed in (``comm``), so this module keeps depending
-# only on the standard library and PyTorch.
+# replay. The ranks' hosts are released together (a host barrier, then rank 0 broadcasts a
+# CLOCK_MONOTONIC deadline shortly ahead and every rank spins until it), but that aligns only the
+# host: the devices still start the replay tens of microseconds apart, and an early rank's span then
+# includes waiting inside the collective for its peers. On the GPU each rank therefore enqueues a
+# device start barrier (``start_gate``) right before its start Event: it holds the stream until the
+# rank's host has queued the timed work behind it, then until every rank's barrier has arrived, so the
+# start Events of all ranks fire together on the devices. Communication and the barrier are passed in
+# (``comm``, ``start_gate``), so this module keeps depending only on the standard library and PyTorch.
 RANK_AGGREGATION = "max_over_ranks"
 RELEASE_POLICY = "barrier_then_rank0_monotonic_deadline"
+START_ALIGNMENT = "device_barrier_before_start_event"
 DEFAULT_RELEASE_LEAD_MS = 2.0
 
 
@@ -1514,6 +1519,15 @@ def max_over_ranks(rank_samples: list[list[float]]) -> list[float]:
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0.0:
                 raise RuntimeError(f"invalid GPU event elapsed time on rank {rank}: {value!r}")
     return [float(max(column)) for column in zip(*rank_samples)]
+
+
+def rank_spread_us(rank_samples: list[list[float]]) -> list[float]:
+    """Per-sample spread (slowest minus fastest) of the ranks' device spans, in microseconds.
+
+    With the device start barrier the ranks start together, so the spread is the ranks' own
+    imbalance; without it, the spread also holds the device start skew that inflates the maximum.
+    """
+    return [(max(column) - min(column)) * 1000.0 for column in zip(*rank_samples)]
 
 
 def release_skew_us(rank_release_ns: list[list[int]]) -> list[float]:
@@ -1542,10 +1556,14 @@ def summarize_rank_samples(
     slowest = [0] * len(rank_samples)
     for column in zip(*rank_samples):
         slowest[max(range(len(column)), key=column.__getitem__)] += 1
+    spread = rank_spread_us(rank_samples)
     metadata: dict[str, Any] = {
         "benchmark_rank_aggregation": RANK_AGGREGATION,
         "benchmark_world_size": len(rank_samples),
         "benchmark_rank_samples_ms": [[float(v) for v in samples_] for samples_ in rank_samples],
+        "benchmark_rank_spread_us": spread,
+        "benchmark_rank_spread_us_median": statistics.median(spread),
+        "benchmark_rank_spread_us_max": max(spread),
         "benchmark_release_skew_us": skew,
         "benchmark_release_skew_us_median": statistics.median(skew),
         "benchmark_release_skew_us_max": max(skew),
@@ -1615,6 +1633,33 @@ def synchronized_release_samples(
     return samples, metadata
 
 
+def summarize_start_alignment(rank_evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    """Metadata of the device start barriers of every rank, one entry per reported sample.
+
+    ``wait_us`` is how long a rank's barrier waited for the last rank to arrive, so its maximum over
+    ranks is the device start skew the barrier removed. ``delay_us`` is the barrier's hold before it
+    arrives, which must outlast the host's queueing of the timed replay behind it (``enqueue_us``):
+    a sample whose queueing took longer could include host time, and is counted as late.
+    """
+    if not rank_evidence:
+        raise ValueError("start alignment needs every rank's barrier evidence")
+    counts = {len(entry[key]) for entry in rank_evidence for key in ("delay_us", "wait_us", "enqueue_us")}
+    if len(counts) != 1:
+        raise ValueError("every rank must report one barrier per sample")
+    waits = [max(column) for column in zip(*(entry["wait_us"] for entry in rank_evidence))]
+    late = [sum(1 for queued, held in zip(entry["enqueue_us"], entry["delay_us"]) if queued >= held)
+            for entry in rank_evidence]
+    return {
+        "benchmark_start_alignment": START_ALIGNMENT,
+        "benchmark_start_barrier_delay_us": float(rank_evidence[0]["delay_us_target"]),
+        "benchmark_start_barrier_wait_us": waits,
+        "benchmark_start_barrier_wait_us_median": statistics.median(waits),
+        "benchmark_start_barrier_wait_us_max": max(waits),
+        "benchmark_host_enqueue_us_max": max(max(entry["enqueue_us"]) for entry in rank_evidence),
+        "benchmark_late_enqueue_samples": late,
+    }
+
+
 def _agree(comm: Any, error: str | None, what: str) -> None:
     """Fail on every rank together when ``what`` failed on any rank."""
     errors = comm.all_gather_object(error)
@@ -1634,6 +1679,7 @@ def benchmark_distributed_cold_cache_samples(
     prepare_fn: Callable[[], Any] | None = None,
     after_sample: Callable[[int], Any] | None = None,
     release_lead_ms: float = DEFAULT_RELEASE_LEAD_MS,
+    start_gate: Any = None,
 ) -> tuple[list[float], dict[str, Any]]:
     """Cold-cache timing of one collective operator call per rank and replay, max over ranks.
 
@@ -1643,10 +1689,17 @@ def benchmark_distributed_cold_cache_samples(
     fenced before and after each call. Each rank then captures one call into a CUDA graph; a capture
     failure on any rank fails every rank. One unreported synchronized replay primes the graph
     executables; each reported sample is then, per rank, prepare -> read-only eviction -> device
-    synchronize -> barrier -> shared-deadline release -> start Event -> replay -> end Event, and the
-    sample is the maximum of the ranks' event spans (:func:`synchronized_release_samples`).
-    ``after_sample(index)`` runs after every reported sample's end Event, to check its outputs.
-    Event-only timing and empty captures fail closed, as in the single-GPU protocol.
+    synchronize -> barrier -> shared-deadline release -> device start barrier -> start Event ->
+    replay -> end Event, and the sample is the maximum of the ranks' event spans
+    (:func:`synchronized_release_samples`). ``after_sample(index)`` runs after every reported
+    sample's end Event, to check its outputs. Event-only timing and empty captures fail closed, as in
+    the single-GPU protocol.
+
+    ``start_gate`` is the device start barrier, constructed collectively by the caller:
+    ``reserve(count)`` before ``count`` samples, ``arm(stream)`` to enqueue one barrier on the
+    sample's stream, ``evidence()`` for the barriers since ``reserve`` (``delay_us``, ``wait_us`` and
+    ``timeouts`` per barrier, and its ``delay_us_target``). Without it the device start skew enters
+    the maximum, so the GPU protocol requires it.
     """
     _require_gpu_timing()
     if type(warmup) is not int or warmup < 0 or type(repetition) is not int or repetition < 1:
@@ -1657,6 +1710,8 @@ def benchmark_distributed_cold_cache_samples(
         raise TypeError("cache_flush must be a ReadOnlyCacheFlush instance")
     if cache_flush.device.index != torch.cuda.current_device():
         raise ValueError("cache eviction and graph replay must use the same current device")
+    if start_gate is None:
+        raise ValueError("multi-rank GPU timing requires a device start barrier (start_gate)")
 
     def prepare_cold() -> None:
         if prepare_fn is not None:
@@ -1691,25 +1746,43 @@ def benchmark_distributed_cold_cache_samples(
         with torch.cuda.stream(stream):
             prepare_cold()
 
+    enqueue_us: list[float] = []
+
     def replay_span() -> float:
         start_event = torch.cuda.Event(enable_timing=True)
         end_event = torch.cuda.Event(enable_timing=True)
+        queued = time.perf_counter_ns()
         with torch.cuda.stream(stream):
+            # The barrier holds this stream until the host has queued the replay behind it and every
+            # rank's barrier arrived, so the start Events of all ranks fire together on the devices.
+            start_gate.arm(stream)
             start_event.record(stream)
             graph.replay()
             end_event.record(stream)
+        enqueue_us.append((time.perf_counter_ns() - queued) / 1000.0)
         _wait_for_event(end_event)
         # Validated after the ranks' samples are gathered, so every rank fails together.
         return float(start_event.elapsed_time(end_event))
 
+    def gated(count: int, **kwargs: Any) -> tuple[list[float], dict[str, Any], dict[str, Any]]:
+        start_gate.reserve(count)
+        enqueue_us.clear()
+        values, run_metadata = synchronized_release_samples(replay_span, repetition=count, **kwargs)
+        evidence = dict(start_gate.evidence())
+        evidence["enqueue_us"] = list(enqueue_us)
+        timeouts = int(sum(evidence["timeouts"]))
+        _agree(comm, f"{timeouts} of {count} device start barrier(s) timed out" if timeouts else None,
+               "Device start barrier")
+        return values, run_metadata, evidence
+
     common: dict[str, Any] = {"comm": comm, "prepare": prepare_sample, "synchronize": torch.cuda.synchronize,
                               "release_lead_ms": release_lead_ms}
-    # Prime every rank's graph executable outside the reported samples.
-    synchronized_release_samples(replay_span, repetition=1, **common)
-    samples, metadata = synchronized_release_samples(replay_span, repetition=repetition,
-                                                     after_sample=after_sample, **common)
+    # Prime every rank's graph executable (and barrier) outside the reported samples.
+    gated(1, **common)
+    samples, metadata, evidence = gated(repetition, after_sample=after_sample, **common)
     if any(value < _EMPTY_GRAPH_FLOOR_MS for row in metadata["benchmark_rank_samples_ms"] for value in row):
         raise RuntimeError("cold-cache measurement saw an empty or invalid CUDA-graph replay on some rank")
+    metadata.update(summarize_start_alignment(comm.all_gather_object(evidence)))
     metadata.update(
         benchmark_method=COLD_CACHE_METHOD,
         benchmark_samples=repetition,

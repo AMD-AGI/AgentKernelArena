@@ -359,9 +359,10 @@ def check_cases(contract: Contract, role: str, call, baseline_call, need_baselin
         except Exception as exc:  # A crash in one case is that case's failure; a TamperError is not an Exception.
             if rank is not None:
                 raise  # a peer may be waiting on the device for this rank's call: fail every rank
-            row.update(status="FAIL", failure_kind="policy_violation" if "PyTorch operation" in str(exc)
-                       or "kernel launch" in str(exc) or "launched kernels" in str(exc) else "execution_error",
-                       metadata={"error": f"{type(exc).__name__}: {exc}"[:2000]})
+            from .audit import LaunchPolicyError
+
+            row.update(status="FAIL", failure_kind="policy_violation" if isinstance(exc, LaunchPolicyError)
+                       else "execution_error", metadata={"error": f"{type(exc).__name__}: {exc}"[:2000]})
         if row["status"] == "FAIL":
             failures.append(row["test_case_id"])
             kinds.add(row["failure_kind"])

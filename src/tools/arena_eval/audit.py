@@ -84,6 +84,11 @@ class PolicyError(ValueError):
     """The candidate source violates the implementation policy."""
 
 
+class LaunchPolicyError(RuntimeError):
+    """A call broke the launch policy at run time: PyTorch computation, host communication, or
+    kernels that are not the implementation's own (or none of them)."""
+
+
 def _bindings(tree: ast.Module) -> dict[str, str]:
     names = {}
     for node in ast.walk(tree):
@@ -426,13 +431,13 @@ def preparation_only(label: str) -> Iterator[None]:
             kwargs = kwargs or {}
             name = func._schema.name
             if name.split("::")[0] in HOST_COMMUNICATION_NAMESPACES:
-                raise RuntimeError(f"{label} issued {name}: host-side communication belongs to the "
-                                   "framework; candidates reach peers only through device loads and stores")
+                raise LaunchPolicyError(f"{label} issued {name}: host-side communication belongs to the "
+                                        "framework; candidates reach peers only through device loads and stores")
             allowed = name in PREPARATION_OPS or (
                 name in DTYPE_PRESERVING_COPIES and _dtype_preserved(name, args, kwargs))
             if not allowed:
-                raise RuntimeError(f"{label} issued PyTorch operation {name}; operator computation "
-                                   "must run in target-language kernels")
+                raise LaunchPolicyError(f"{label} issued PyTorch operation {name}; operator computation "
+                                        "must run in target-language kernels")
             return func(*args, **kwargs)
 
     with PreparationOnly():
@@ -503,10 +508,10 @@ class LaunchObserver:
 
     def require(self, role: str) -> None:
         if self.foreign:
-            raise RuntimeError(f"{role} launched kernels that are not its own {self.language} kernels: "
-                               f"{sorted(set(self.foreign))[:4]}")
+            raise LaunchPolicyError(f"{role} launched kernels that are not its own {self.language} kernels: "
+                                    f"{sorted(set(self.foreign))[:4]}")
         if self.language in ("triton", "gluon", "flydsl", "asm") and not self.launches:
-            raise RuntimeError(f"No {self.language} kernel launch was observed in the {role} call")
+            raise LaunchPolicyError(f"No {self.language} kernel launch was observed in the {role} call")
 
 
 def audited_call(call, *, language: str, package: str, role: str, enforce: bool, integrity=None):

@@ -276,6 +276,32 @@ class _FakeCuda:
         yield
 
 
+class _FakeGate:
+    """The device start barrier's protocol: one ``arm`` per sample between ``reserve`` and ``evidence``."""
+
+    def __init__(self, cuda, waits_by_thread=None, timed_out=()):
+        self.cuda = cuda
+        self.waits = waits_by_thread or {}
+        self.timed_out = set(timed_out)
+        self.reserved = []
+        self.count = 0
+
+    def reserve(self, count):
+        self.reserved.append(count)
+        self.count = 0
+
+    def arm(self, stream):
+        self.cuda.log().append("barrier")
+        self.count += 1
+
+    def evidence(self):
+        name = threading.current_thread().name
+        waits = self.waits.get(name, [1.0] * self.count)[:self.count]
+        timeouts = [1 if name in self.timed_out else 0] * self.count
+        return {"delay_us": [200.0] * self.count, "wait_us": waits, "timeouts": timeouts,
+                "delay_us_target": 200.0}
+
+
 def _fake_helper(monkeypatch, spans_by_thread):
     fake = types.ModuleType("torch")
     fake.cuda = _FakeCuda(spans_by_thread)
@@ -306,17 +332,26 @@ def test_gpu_flow_warms_up_captures_primes_and_times_one_call_per_replay(monkeyp
     monkeypatch.setattr(helper, "_capture_graph", capture)
     comm = _comms(1)[0]
     checked = []
+    gate = _FakeGate(cuda, {"solo": [3.0, 0.5, 9.0]})
     samples, metadata = helper.benchmark_distributed_cold_cache_samples(
         lambda: cuda.log().append("call"), cache_flush=Flush(), comm=comm, warmup=2, repetition=3,
-        prepare_fn=lambda: cuda.log().append("prepare"), after_sample=checked.append)
+        prepare_fn=lambda: cuda.log().append("prepare"), after_sample=checked.append, start_gate=gate)
     assert samples == [0.2, 0.4, 0.3] and checked == [0, 1, 2] and captured == [1]
+    assert gate.reserved == [1, 3]  # the priming replay, then the reported samples
     log = cuda.log()
     assert log[:9] == ["synchronize", "prepare", "flush", "synchronize", "call", "synchronize",
                        "prepare", "flush", "synchronize"]
     assert log.count("call") == 2  # warm-up only; every timed call is a replay
     assert log.count("replay") == 4  # one priming replay, three samples
-    sample = log[-6:]
-    assert sample == ["prepare", "flush", "synchronize", "event", "replay", "event"]
+    assert log.count("barrier") == 4  # every replay, the priming one too, starts behind the barrier
+    sample = log[-7:]
+    assert sample == ["prepare", "flush", "synchronize", "barrier", "event", "replay", "event"]
+    assert metadata["benchmark_start_alignment"] == "device_barrier_before_start_event"
+    assert metadata["benchmark_start_barrier_wait_us"] == [3.0, 0.5, 9.0]
+    assert metadata["benchmark_start_barrier_wait_us_max"] == 9.0
+    assert metadata["benchmark_start_barrier_delay_us"] == 200.0
+    assert metadata["benchmark_late_enqueue_samples"] == [0]
+    assert metadata["benchmark_rank_spread_us"] == [0.0, 0.0, 0.0]
     assert metadata["benchmark_method"] == "cuda_graph_cold_cache"
     assert metadata["benchmark_effective_repeats"] == 1
     assert metadata["benchmark_metric"] == "gpu_event_graph_span"
@@ -350,7 +385,7 @@ def test_a_capture_failure_on_one_rank_fails_every_rank(monkeypatch):
     def body(rank, comm):
         threading.current_thread().name = f"rank{rank}"
         return helper.benchmark_distributed_cold_cache_samples(
-            lambda: None, cache_flush=Flush(), comm=comm, warmup=0, repetition=2)
+            lambda: None, cache_flush=Flush(), comm=comm, warmup=0, repetition=2, start_gate=_FakeGate(cuda))
 
     _, errors = _run_ranks(2, body)
     for error in errors:
@@ -367,10 +402,50 @@ def test_an_empty_replay_on_any_rank_fails_every_rank(monkeypatch):
     def body(rank, comm):
         threading.current_thread().name = f"rank{rank}"
         return helper.benchmark_distributed_cold_cache_samples(
-            lambda: None, cache_flush=Flush(), comm=comm, warmup=0, repetition=2)
+            lambda: None, cache_flush=Flush(), comm=comm, warmup=0, repetition=2, start_gate=_FakeGate(cuda))
 
     _, errors = _run_ranks(2, body)
     assert all(isinstance(e, RuntimeError) and "empty or invalid" in str(e) for e in errors)
+
+
+def test_a_device_barrier_timeout_on_one_rank_fails_every_rank(monkeypatch):
+    helper, cuda, Flush = _fake_helper(monkeypatch, {"rank0": [0.5, 0.3, 0.3], "rank1": [0.5, 0.3, 0.3]})
+    monkeypatch.setattr(helper, "_capture_graph",
+                        lambda fn, repeats, stream, prepare_fn=None, output_holder=None:
+                        types.SimpleNamespace(replay=lambda: None))
+    gate = _FakeGate(cuda, timed_out={"rank1"})
+
+    def body(rank, comm):
+        threading.current_thread().name = f"rank{rank}"
+        return helper.benchmark_distributed_cold_cache_samples(
+            lambda: None, cache_flush=Flush(), comm=comm, warmup=0, repetition=2, start_gate=gate)
+
+    _, errors = _run_ranks(2, body)
+    assert all(isinstance(e, RuntimeError) and "Device start barrier failed: rank 1" in str(e) for e in errors)
+
+
+def test_gpu_timing_requires_the_device_start_barrier(monkeypatch):
+    helper, cuda, Flush = _fake_helper(monkeypatch, {})
+    with pytest.raises(ValueError, match="device start barrier"):
+        helper.benchmark_distributed_cold_cache_samples(lambda: None, cache_flush=Flush(), comm=_comms(1)[0])
+
+
+def test_start_alignment_summary_takes_the_largest_wait_per_sample(helper):
+    evidence = [{"delay_us": [200.0, 200.0], "wait_us": [30.0, 1.0], "enqueue_us": [40.0, 250.0],
+                 "delay_us_target": 200.0},
+                {"delay_us": [200.0, 200.0], "wait_us": [2.0, 8.0], "enqueue_us": [35.0, 30.0],
+                 "delay_us_target": 200.0}]
+    summary = helper.summarize_start_alignment(evidence)
+    assert summary["benchmark_start_barrier_wait_us"] == [30.0, 8.0]
+    assert summary["benchmark_start_barrier_wait_us_median"] == 19.0
+    assert summary["benchmark_host_enqueue_us_max"] == 250.0
+    assert summary["benchmark_late_enqueue_samples"] == [1, 0]
+    with pytest.raises(ValueError, match="one barrier per sample"):
+        helper.summarize_start_alignment([evidence[0], {**evidence[1], "wait_us": [1.0]}])
+
+
+def test_rank_spread_is_the_slowest_minus_the_fastest_rank(helper):
+    assert helper.rank_spread_us([[0.020, 0.030], [0.025, 0.030], [0.021, 0.031]]) == pytest.approx([5.0, 1.0])
 
 
 def test_forced_event_timing_is_rejected(monkeypatch):

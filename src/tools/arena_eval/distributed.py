@@ -20,6 +20,7 @@ from __future__ import annotations
 import ctypes
 import functools
 import json
+import math
 import multiprocessing
 import multiprocessing.connection
 import os
@@ -219,6 +220,228 @@ class SharedFilePeerMemory:
 
 
 # --------------------------------------------------------------------------------------------------
+# The device start barrier of multi-rank timing.
+
+# One thread: hold the stream for ``delay_ticks`` (so the host has queued the timed replay behind
+# this kernel), then store ``epoch`` into this rank's slot of every rank's flag array and spin until
+# every slot of its own array holds it. The flags are uncached device memory mapped into every peer,
+# and the stores and loads are system-scope, so they cross the GPUs without cache maintenance.
+# ``world_size == 0`` only holds the stream: the host calibrates the device clock with it.
+_START_BARRIER_SOURCE = r"""
+extern "C" __global__ void aka_start_barrier(const unsigned long long* flag_addresses, int rank,
+                                             int world_size, unsigned int epoch,
+                                             unsigned long long delay_ticks,
+                                             unsigned long long timeout_ticks,
+                                             unsigned long long* report) {
+  if (threadIdx.x != 0 || blockIdx.x != 0) return;
+  const unsigned long long begin = wall_clock64();
+  while (wall_clock64() - begin < delay_ticks) {
+    __builtin_amdgcn_s_sleep(1);
+  }
+  const unsigned long long arrived = wall_clock64();
+  for (int peer = 0; peer < world_size; ++peer) {
+    unsigned int* flags = reinterpret_cast<unsigned int*>(flag_addresses[peer]);
+    __hip_atomic_store(flags + rank, epoch, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_SYSTEM);
+  }
+  unsigned long long timed_out = 0;
+  if (world_size > 0) {
+    unsigned int* mine = reinterpret_cast<unsigned int*>(flag_addresses[rank]);
+    for (int peer = 0; peer < world_size && !timed_out; ++peer) {
+      while (static_cast<int>(__hip_atomic_load(mine + peer, __ATOMIC_ACQUIRE,
+                                                __HIP_MEMORY_SCOPE_SYSTEM) - epoch) < 0) {
+        if (wall_clock64() - arrived > timeout_ticks) {
+          timed_out = 1;
+          break;
+        }
+      }
+    }
+  }
+  report[0] = arrived - begin;
+  report[1] = wall_clock64() - arrived;
+  report[2] = timed_out;
+}
+"""
+_START_BARRIER_KERNEL = b"aka_start_barrier"
+# The hold must outlast the host's queueing of the start Event, the graph replay and the end Event
+# behind the barrier (tens of microseconds); the samples record that queueing time to show it did.
+START_BARRIER_DELAY_US = 200.0
+START_BARRIER_TIMEOUT_S = 5.0
+_CALIBRATION_TICKS = 200_000
+
+
+@functools.cache
+def _hiprtc():
+    """The HIP runtime compiler next to the HIP runtime PyTorch loaded."""
+    import glob
+
+    candidates = []
+    try:
+        with open("/proc/self/maps", encoding="utf-8") as maps:
+            for line in maps:
+                if "libamdhip64" in line:
+                    candidates += sorted(glob.glob(str(Path(line.split()[-1]).parent / "libhiprtc.so*")))
+                    break
+    except OSError:
+        pass
+    candidates += ["libhiprtc.so", *sorted(glob.glob("/opt/rocm/lib/libhiprtc.so*"))]
+    library, errors = None, []
+    for candidate in candidates:
+        try:
+            library = ctypes.CDLL(candidate)
+            break
+        except OSError as exc:
+            errors.append(str(exc))
+    if library is None:
+        raise EnvironmentFailure(f"multi-GPU timing needs the HIP runtime compiler (libhiprtc): {errors[:3]}")
+    pointer, size = ctypes.c_void_p, ctypes.c_size_t
+    signatures = {
+        "hiprtcCreateProgram": [ctypes.POINTER(pointer), ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int,
+                                ctypes.c_void_p, ctypes.c_void_p],
+        "hiprtcCompileProgram": [pointer, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)],
+        "hiprtcGetProgramLogSize": [pointer, ctypes.POINTER(size)],
+        "hiprtcGetProgramLog": [pointer, ctypes.c_void_p],
+        "hiprtcGetCodeSize": [pointer, ctypes.POINTER(size)],
+        "hiprtcGetCode": [pointer, ctypes.c_void_p],
+        "hiprtcDestroyProgram": [ctypes.POINTER(pointer)],
+    }
+    for name, arguments in signatures.items():
+        function = getattr(library, name)
+        function.argtypes = arguments
+        function.restype = ctypes.c_int
+    return library
+
+
+def _compile_start_barrier(arch: str) -> bytes:
+    """The barrier's code object for ``arch`` (for example ``gfx950:sramecc+:xnack-``)."""
+    rtc = _hiprtc()
+    program = ctypes.c_void_p()
+    if rtc.hiprtcCreateProgram(ctypes.byref(program), _START_BARRIER_SOURCE.encode(), b"aka_start_barrier.hip",
+                               0, None, None):
+        raise RuntimeError("hiprtcCreateProgram failed for the device start barrier")
+    try:
+        options = (ctypes.c_char_p * 2)(f"--offload-arch={arch}".encode(), b"-O3")
+        failed = rtc.hiprtcCompileProgram(program, 2, options)
+        if failed:
+            size = ctypes.c_size_t()
+            rtc.hiprtcGetProgramLogSize(program, ctypes.byref(size))
+            log = ctypes.create_string_buffer(max(1, size.value))
+            rtc.hiprtcGetProgramLog(program, ctypes.cast(log, ctypes.c_void_p))
+            raise RuntimeError(f"compiling the device start barrier for {arch} failed: "
+                               f"{log.value.decode(errors='replace')[:1000]}")
+        size = ctypes.c_size_t()
+        rtc.hiprtcGetCodeSize(program, ctypes.byref(size))
+        code = ctypes.create_string_buffer(size.value)
+        rtc.hiprtcGetCode(program, ctypes.cast(code, ctypes.c_void_p))
+        return code.raw
+    finally:
+        rtc.hiprtcDestroyProgram(ctypes.byref(program))
+
+
+class DeviceStartBarrier:
+    """The ``start_gate`` of multi-rank GPU timing: one device barrier before every start Event.
+
+    Construction is collective (it maps a small flag buffer into every peer). Each ``arm(stream)``
+    enqueues one barrier with the next epoch; every rank arms the same number of times, one per
+    sample, between host barriers, so a rank's flags only ever hold the current or previous epoch.
+    """
+
+    def __init__(self, comm: Any, device: Any, *, delay_us: float = START_BARRIER_DELAY_US,
+                 timeout_s: float = START_BARRIER_TIMEOUT_S):
+        import torch
+
+        hip = _hip_runtime()
+        for name, arguments in {
+            "hipModuleLoadData": [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p],
+            "hipModuleGetFunction": [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.c_char_p],
+            "hipModuleLaunchKernel": [ctypes.c_void_p] + [ctypes.c_uint] * 7
+                                     + [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p],
+        }.items():
+            function = getattr(hip, name)
+            function.argtypes = arguments
+            function.restype = ctypes.c_int
+        self._hip = hip
+        self.rank, self.world_size, self.device = comm.rank, comm.world_size, device
+        error = None
+        try:
+            code = _compile_start_barrier(torch.cuda.get_device_properties(device).gcnArchName)
+            self._code = ctypes.create_string_buffer(code, len(code))  # the module keeps a pointer to it
+            module, function = ctypes.c_void_p(), ctypes.c_void_p()
+            _hip_check(hip.hipModuleLoadData(ctypes.byref(module), ctypes.cast(self._code, ctypes.c_void_p)),
+                       "hipModuleLoadData")
+            _hip_check(hip.hipModuleGetFunction(ctypes.byref(function), module, _START_BARRIER_KERNEL),
+                       "hipModuleGetFunction")
+            self._function = function
+        except (RuntimeError, OSError, EnvironmentFailure) as exc:
+            error = f"{type(exc).__name__}: {exc}"[:600]
+        failures = [(rank, message) for rank, message in enumerate(comm.all_gather_object(error)) if message]
+        if failures:
+            raise RuntimeError(f"device start barrier setup failed: {failures[:4]}")
+        self._flags = HipPeerMemory(4 * 8, comm, device)  # one uint32 slot per rank, in one granule
+        self._epoch = 0
+        self._reports = torch.zeros((1, 3), dtype=torch.int64, device=device)
+        self._used = 0
+        self.ticks_per_us = self._calibrate()
+        self.delay_us = float(delay_us)
+        self._delay_ticks = max(1, int(self.delay_us * self.ticks_per_us))
+        self._timeout_ticks = int(float(timeout_s) * 1.0e6 * self.ticks_per_us)
+
+    def _launch(self, stream: Any, world_size: int, epoch: int, delay_ticks: int, timeout_ticks: int) -> None:
+        if self._used >= self._reports.shape[0]:
+            raise RuntimeError("device start barrier armed more often than reserved")
+        report = self._reports[self._used].data_ptr()
+        self._used += 1
+        arguments = [ctypes.c_uint64(self._flags.peers.data_ptr()), ctypes.c_int(self.rank),
+                     ctypes.c_int(world_size), ctypes.c_uint32(epoch & 0xFFFFFFFF),
+                     ctypes.c_uint64(delay_ticks), ctypes.c_uint64(timeout_ticks), ctypes.c_uint64(report)]
+        parameters = (ctypes.c_void_p * len(arguments))(*[ctypes.addressof(a) for a in arguments])
+        _hip_check(self._hip.hipModuleLaunchKernel(self._function, 1, 1, 1, 64, 1, 1, 0,
+                                                   ctypes.c_void_p(stream.cuda_stream), parameters, None),
+                   "hipModuleLaunchKernel (device start barrier)")
+
+    def _calibrate(self) -> float:
+        """Device wall-clock ticks per microsecond, from a hold timed by GPU events."""
+        import torch
+
+        stream = torch.cuda.current_stream(self.device)
+        rates = []
+        for _ in range(3):
+            self.reserve(1)
+            start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            start.record(stream)
+            self._launch(stream, 0, 0, _CALIBRATION_TICKS, 0)
+            end.record(stream)
+            end.synchronize()
+            held = int(self._reports[0, 0].item())
+            rates.append(held / (start.elapsed_time(end) * 1000.0))
+        rate = max(rates)  # launch overhead only lowers an estimate
+        if not math.isfinite(rate) or rate <= 0:
+            raise RuntimeError(f"device start barrier: cannot calibrate the device clock ({rates})")
+        return rate
+
+    def reserve(self, count: int) -> None:
+        import torch
+
+        if self._reports.shape[0] < count:
+            self._reports = torch.zeros((count, 3), dtype=torch.int64, device=self.device)
+        else:
+            self._reports.zero_()
+        self._used = 0
+
+    def arm(self, stream: Any) -> None:
+        self._epoch += 1
+        self._launch(stream, self.world_size, self._epoch, self._delay_ticks, self._timeout_ticks)
+
+    def evidence(self) -> dict:
+        import torch
+
+        torch.cuda.synchronize(self.device)
+        rows = self._reports[:self._used].cpu().tolist()
+        return {"delay_us": [row[0] / self.ticks_per_us for row in rows],
+                "wait_us": [row[1] / self.ticks_per_us for row in rows],
+                "timeouts": [int(row[2]) for row in rows], "delay_us_target": self.delay_us}
+
+
+# --------------------------------------------------------------------------------------------------
 # Platforms: the real GPU path, and a CPU seam that only framework tests select.
 
 
@@ -227,6 +450,7 @@ class GpuPlatform:
 
     def __init__(self):
         self._flush = None
+        self._gate = None
 
     def bind(self, rank: int, world_size: int):
         import torch
@@ -256,9 +480,12 @@ class GpuPlatform:
         return self._flush
 
     def benchmark(self, fn, **kwargs):
+        import torch
         from ._aka_benchmark import benchmark_distributed_cold_cache_samples
 
-        return benchmark_distributed_cold_cache_samples(fn, **kwargs)
+        if self._gate is None:  # collective: every rank's first performance case builds it
+            self._gate = DeviceStartBarrier(kwargs["comm"], torch.device("cuda", torch.cuda.current_device()))
+        return benchmark_distributed_cold_cache_samples(fn, start_gate=self._gate, **kwargs)
 
 
 class CpuTestPlatform:
@@ -373,6 +600,19 @@ class RankContext:
 # Merging the ranks' results (rank 0).
 
 
+# When ranks fail a case differently, the case reports the most serious kind.
+_KIND_PRECEDENCE = ("harness_tampering", "policy_violation", "input_mutation", "execution_error",
+                    "performance_error", "numerical_mismatch")
+
+
+def _merged_kind(kinds) -> str:
+    kinds = {kind or "execution_error" for kind in kinds}
+    for kind in _KIND_PRECEDENCE:
+        if kind in kinds:
+            return kind
+    return sorted(kinds)[0]
+
+
 def _merge_correctness_row(rows: list[dict], contract: Contract) -> dict:
     merged = {key: rows[0][key] for key in ("test_case_id", "params") if key in rows[0]}
     per_rank = [row.get("metrics", {}) for row in rows]
@@ -387,9 +627,8 @@ def _merge_correctness_row(rows: list[dict], contract: Contract) -> dict:
                 disagree.append({"output": name, "seed": calls[0][index].get("seed"),
                                  "ranks_matching_rank0": [r for r, d in enumerate(digests) if d == digests[0]]})
     if failed:
-        kinds = {rows[rank].get("failure_kind") for rank in failed}
-        merged.update(status="FAIL", failure_kind="input_mutation" if "input_mutation" in kinds
-                      else "numerical_mismatch", metadata={"failed_ranks": failed})
+        merged.update(status="FAIL", failure_kind=_merged_kind(rows[rank].get("failure_kind") for rank in failed),
+                      metadata={"failed_ranks": failed})
         if disagree:
             merged["metadata"]["ranks_disagree"] = disagree
     elif disagree:
@@ -411,7 +650,7 @@ def _merge_performance_row(rows: list[dict]) -> dict:
         merged["metadata"] = metadata
         return merged
     merged = {key: rows[0][key] for key in ("test_case_id", "params") if key in rows[0]}
-    merged.update(status="FAIL", failure_kind="numerical_mismatch",
+    merged.update(status="FAIL", failure_kind=_merged_kind(rows[rank].get("failure_kind") for rank in failed),
                   metadata={"failed_ranks": failed,
                             "measured_output_failures": {str(rank): rows[rank].get("metadata", {}).get(
                                 "measured_output_failures") for rank in failed}})
@@ -486,25 +725,21 @@ def _die_with_parent() -> None:
 
 
 def _failure_kind(exc: BaseException) -> str:
-    from .audit import PolicyError
+    from .audit import LaunchPolicyError, PolicyError
+    from .integrity import TamperError
+    from .loader import BuildError
 
     kind = getattr(exc, "kind", None)
     if isinstance(kind, str):
         return kind
-    from .integrity import TamperError
-
     if isinstance(exc, TamperError):
         return "harness_tampering"
     if isinstance(exc, ContractError):
         return "task_error"
-    if isinstance(exc, PolicyError):
+    if isinstance(exc, (PolicyError, LaunchPolicyError)):
         return "policy_violation"
-    if type(exc).__name__ == "BuildError":
+    if isinstance(exc, BuildError):
         return "compile_error"
-    text = str(exc)
-    if "PyTorch operation" in text or "kernel launch" in text or "launched kernels" in text \
-            or "host-side communication" in text:
-        return "policy_violation"
     return "execution_error"
 
 

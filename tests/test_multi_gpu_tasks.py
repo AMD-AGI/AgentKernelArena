@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import time
+import types
 
 import pytest
 import yaml
@@ -725,3 +726,59 @@ def test_the_qa_control_suite_runs_in_lockstep_on_every_rank(tmp_path):
     assert report["survived"] == []
     assert all(control["rejected"] for control in report["controls"].values())
     assert {item.get("rank") for item in report["calibration_probe"] if "rank" in item} == {0, 1}
+
+
+def test_a_crashing_control_on_one_rank_fails_the_suite_at_once(tmp_path):
+    # Its peer is spinning for rank 1's partial sums: the suite must stop now, not at a deadline.
+    workspace = _workspace(tmp_path)
+    path = workspace / "baseline" / "kernel.py"
+    source = path.read_text().replace("HEADER = 64\n", "HEADER = 64\n_CALLS = [0]\n").replace(
+        '    partial = (x.double()',
+        '    _CALLS[0] += 1\n'
+        '    if rank == 1 and _CALLS[0] == 12:\n'
+        '        raise RuntimeError("control crash on rank 1")\n'
+        '    partial = (x.double()')
+    path.write_text(source)
+    started = time.monotonic()
+    failure = _launch(workspace, "task", "controls", job="controls")["failure"]
+    assert failure is not None and "rank 1 of 2 failed" in failure["reason"]
+    assert "control crash on rank 1" in failure["reason"]
+    assert time.monotonic() - started < 45  # the toy's own peer wait gives up only after 60 s
+
+
+def test_a_launch_policy_violation_on_one_rank_is_reported_as_one(tmp_path):
+    workspace = _workspace(tmp_path, hook=(
+        "    if rank == 1:\n"
+        "        from _aka_eval.audit import LaunchPolicyError\n"
+        "        raise LaunchPolicyError('candidate issued PyTorch operation aten::mm')\n"))
+    failure = _launch(workspace, "baseline", "correctness")["failure"]
+    assert failure is not None and failure["kind"] == "policy_violation"
+
+
+def test_rank_failures_are_classified_by_exception_type():
+    from src.tools.arena_eval import distributed
+    from src.tools.arena_eval.audit import LaunchPolicyError, PolicyError
+    from src.tools.arena_eval.loader import BuildError
+
+    assert distributed._failure_kind(LaunchPolicyError("x")) == "policy_violation"
+    assert distributed._failure_kind(PolicyError("x")) == "policy_violation"
+    assert distributed._failure_kind(BuildError("x")) == "compile_error"
+    # The message alone no longer decides: only the launch audit raises LaunchPolicyError.
+    assert distributed._failure_kind(RuntimeError("issued PyTorch operation aten::mm")) == "execution_error"
+
+
+@pytest.mark.parametrize("kinds, merged", [
+    (["numerical_mismatch", "execution_error"], "execution_error"),
+    (["numerical_mismatch", "input_mutation"], "input_mutation"),
+    (["policy_violation", "input_mutation"], "policy_violation"),
+    (["numerical_mismatch", "numerical_mismatch"], "numerical_mismatch"),
+    ([None, "numerical_mismatch"], "execution_error"),
+])
+def test_a_case_failed_on_several_ranks_reports_the_most_serious_kind(kinds, merged):
+    from src.tools.arena_eval import distributed
+
+    contract = types.SimpleNamespace(ranks_agree=[])
+    rows = [{"test_case_id": "c", "status": "FAIL", "failure_kind": kind, "metrics": {}} for kind in kinds]
+    assert distributed._merge_correctness_row(rows, contract)["failure_kind"] == merged
+    performance = [{"test_case_id": "c", "status": "FAIL", "failure_kind": kind, "metadata": {}} for kind in kinds]
+    assert distributed._merge_performance_row(performance)["failure_kind"] == merged

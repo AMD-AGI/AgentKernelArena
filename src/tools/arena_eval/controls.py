@@ -238,6 +238,10 @@ def run_controls(rank=None) -> dict:
                 if not result["passed"]:
                     outcome = case.case_id
             except Exception as exc:  # A crash also rejects the control.
+                if rank is not None:
+                    # A peer may be spinning on the device for this rank's call, or waiting in the next
+                    # fence: fail every rank now (the launcher stops them) instead of at the deadline.
+                    raise
                 outcome = f"{case.case_id}:{type(exc).__name__}"
             if rank is not None:
                 # Every rank must make the same next call: a control rejected on any rank is rejected.

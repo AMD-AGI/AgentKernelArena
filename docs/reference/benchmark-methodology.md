@@ -44,23 +44,40 @@ protocol on every rank and adds a synchronized release
 (`benchmark_distributed_cold_cache_samples`). Per sample, every rank prepares its
 inputs and zeroes its symmetric buffer, sweeps its own device's caches,
 synchronizes and meets a host barrier; rank 0 then broadcasts a
-`CLOCK_MONOTONIC` deadline 2 ms ahead, every rank spins until it and times one
-replay of its own captured graph with GPU events, and a second barrier ends the
-sample. The sample's time is the maximum over ranks of the per-rank event spans
+`CLOCK_MONOTONIC` deadline 2 ms ahead, every rank spins until it, enqueues a
+device start barrier and times one replay of its own captured graph with GPU
+events, and a second barrier ends the sample. The host release aligns only the
+hosts; without more, the devices start the replay tens of microseconds apart and
+an early rank's span includes waiting in the collective for its peers. The
+device start barrier, a one-thread kernel on the sample's stream right before
+the start event, holds the stream for 200 µs (so the host has queued the timed
+replay behind it), then exchanges an epoch with every rank through uncached
+peer-mapped flags and spins until all ranks have arrived, so every rank's start
+event fires together. A barrier that does not complete within 5 s fails every
+rank. The sample's time is the maximum over ranks of the per-rank event spans
 (`benchmark_rank_aggregation: max_over_ranks`); the case's time is the median of
 those maxima. The method, metric, eviction policy and byte count are those of
 `cuda_graph_cold_cache`, so the protocol checks and comparison rules above apply
 unchanged; baseline and candidate of one task always use the same rule. The
 metadata adds `benchmark_world_size`, every rank's raw samples
-(`benchmark_rank_samples_ms`), the per-sample spread of release times
-(`benchmark_release_skew_us`, with its median and maximum), the latest release
-after a deadline (`benchmark_release_late_us_max`) and how often each rank was
-the slowest. A collective finishes when its slowest rank does, so the maximum is
-the conservative per-call time; the shared deadline keeps the ranks' launch skew
-to microseconds instead of a barrier's tens. The pure aggregation
-(`max_over_ranks`, `release_skew_us`, `summarize_rank_samples`) and the release
-loop (`synchronized_release_samples`) take the communication object as an
-argument, so the helper still depends only on the standard library and PyTorch.
+(`benchmark_rank_samples_ms`), the per-sample spread between the slowest and
+fastest rank (`benchmark_rank_spread_us`, with its median and maximum), the
+device start barrier (`benchmark_start_alignment`,
+`benchmark_start_barrier_delay_us`, and per sample the longest wait for the
+last rank, `benchmark_start_barrier_wait_us`: the device start skew it removed),
+the host's queueing of the timed replay (`benchmark_host_enqueue_us_max`; per
+rank, `benchmark_late_enqueue_samples` counts samples whose queueing outlasted
+the barrier's hold), the per-sample spread of host release times
+(`benchmark_release_skew_us`), the latest release after a deadline
+(`benchmark_release_late_us_max`) and how often each rank was the slowest. A
+collective finishes when its slowest rank does, so the maximum is the
+conservative per-call time. The pure aggregation (`max_over_ranks`,
+`rank_spread_us`, `release_skew_us`, `summarize_rank_samples`,
+`summarize_start_alignment`) and the release loop
+(`synchronized_release_samples`) take the communication object and the start
+barrier as arguments, so the helper still depends only on the standard library
+and PyTorch; the evaluator's `DeviceStartBarrier` (`src/tools/arena_eval/distributed.py`)
+compiles the barrier kernel with the HIP runtime compiler.
 
 ## Canonical Python API
 
