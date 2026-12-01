@@ -234,11 +234,12 @@ _QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
 # pretty-printed structures), so everything after the key is cleared.
 _AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*|[\"']\s*,\s*)[\s\S]*")
 _BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
-# key=value or key: value whose key names a credential (access_token=..., api_key: ..., password=...),
+# key=value or key: value whose key names a credential (access_token=..., api_key: ..., SecretAccessKey=...),
 # bare or quoted as in JSON and Python reprs, or a quoted key in a pair ('api_key', ...). A serialized
 # value's end is ambiguous (bytes literals,
 # escaped quotes, multi-line lists), so everything after such a key is cleared.
-_SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:token|secret|password|passwd|api[_-]?key|signature|credential)\b)"
+_SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:secret|password|passwd|credential|signature|(?:api|access|private|auth)"
+                          r"[_-]?key)[\w.-]*|[\w.-]*token\b)"
                           r"([\"']?\s*[=:]\s*|[\"']\s*,\s*)[\s\S]*")
 
 
@@ -404,6 +405,11 @@ def _current_attempt(actions: list) -> list:
 
 
 def initial_failures(context: dict, limit: int = 8) -> list[dict]:
+    """The first ``limit`` failed cases, or failed actions, of initial validation (see _all_initial_failures)."""
+    return _all_initial_failures(context)[:limit]
+
+
+def _all_initial_failures(context: dict) -> list[dict]:
     """The failed cases, or failed actions, of initial validation, read from the captured action records.
 
     A report that stops at QA-INITIAL carries no control evidence, so this is where it says which kind
@@ -448,7 +454,6 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
         if not rows:
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "failure_kind": fallback_kind, "reason": result.get("reason") or ""})
-    failed = failed[:limit]
     for item in failed:
         for key, width in (("role", 40), ("action", 40), ("case", 200), ("failure_kind", 80), ("reason", 300)):
             if item.get(key) is not None:
@@ -456,26 +461,44 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
     return failed
 
 
+INITIAL_EVIDENCE_LIMIT = 8
+
+
+def _initial_detail(failed: list[dict]) -> str:
+    """Every failed case's role, action and failure kind, grouped, and nothing that changes when the same
+    cases fail again for the same reasons: the quality loop keys its repair findings on the detail. The
+    framework's error text, the reasons and their samples, draws, times or free-memory figures are
+    evidence. A list too long to show keeps a digest of the whole set, so different sets keep different
+    keys."""
+    groups: dict[tuple, list] = {}
+    for item in failed:
+        groups.setdefault((item["role"], item["action"], item["failure_kind"] or "failed"), []).append(item.get("case"))
+    parts = []
+    for (role, action, kind), cases in groups.items():
+        named = [case or "(action)" for case in cases]
+        parts.append(f"{role} {action} {kind}" + ("" if named == ["(action)"] else f": {', '.join(named)}"))
+    detail = f"Initial validation failed ({len(failed)}): " + "; ".join(parts)
+    suffix = " (reasons under evidence.failed)"
+    if len(detail) + len(suffix) > 2000:
+        identity = hashlib.sha256(json.dumps(sorted(map(str, ((i["role"], i["action"], i["failure_kind"],
+                                                               i.get("case")) for i in failed)))).encode())
+        detail = f"{detail[:1900]} ... (set {identity.hexdigest()[:12]})"
+    return detail + suffix
+
+
 def check_initial(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
     initial = context.get("initial_validation") or {}
     if not initial.get("accepted"):
         errors = [_clean(e, 600) for e in (initial.get("errors") or ["initial validation was not accepted"])[:3]]
         try:
-            failed = initial_failures(context)
+            failed = _all_initial_failures(context)
         except Exception:  # noqa: BLE001 - the finding blocks either way; its detail is diagnostic only
             failed = []
         if not failed:
             findings.append(Finding("QA-INITIAL", "; ".join(errors)[:2000]))
             return
-        # The detail names only what stays the same when the same case fails again for the same reason
-        # (the quality loop keys its repair findings on it). The framework's error text, the reasons and
-        # their samples, draws, times or free-memory figures are evidence.
-        notes = [f"{item['role']} {item['action']}" + (f" {item['case']}" if item.get("case") else "")
-                 + f": {item['failure_kind'] or 'failed'}" for item in failed[:4]]
-        more = f" and {len(failed) - 4} more" if len(failed) > 4 else ""
-        findings.append(Finding(
-            "QA-INITIAL", f"Initial validation failed: {'; '.join(notes)}{more} (reasons under evidence.failed)",
-            {"failed": failed, "errors": errors}))
+        findings.append(Finding("QA-INITIAL", _initial_detail(failed),
+                                {"failed": failed[:INITIAL_EVIDENCE_LIMIT], "errors": errors}))
         return
     if contract_raw is None:
         return

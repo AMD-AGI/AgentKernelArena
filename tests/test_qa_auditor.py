@@ -314,9 +314,9 @@ def test_an_initial_failure_names_each_failed_case_and_its_kind():
     assert failed[0]["reason"] == ("sample 7, call 2, draw 1: out (nonfinite_mismatches 2048, mismatched_elements 4096) failed "
                                    "(1 failure record(s) kept, from 1 sample(s))")
     assert failed[1]["reason"] == consistency and failed[2]["reason"] == "RuntimeError: invalid replay time"
-    assert detail == ("Initial validation failed: candidate performance a: numerical_mismatch; candidate performance "
-                      "b: unverifiable_measurement; candidate performance c: execution_error; candidate compile: "
-                      "action_error (reasons under evidence.failed)")
+    assert detail == ("Initial validation failed (4): candidate performance numerical_mismatch: a; candidate "
+                      "performance unverifiable_measurement: b; candidate performance execution_error: c; candidate "
+                      "compile action_error (reasons under evidence.failed)")
     assert findings[0].evidence["errors"] == ["Initial candidate performance: 3 case(s) failed: ['a', 'b', 'c']"]
 
     findings = []
@@ -373,7 +373,9 @@ def test_an_initial_failure_reads_every_report_shape():
     assert by_case["mutated"]["reason"] == "seed 6: modified inputs ['x']"
     assert by_case["ranked"]["reason"] == "rank 1 seed 7: modified inputs ['x']"
     assert by_case["odd"]["reason"] == "5 case(s) failed"
-    assert findings[0].detail.count("; baseline ") == 3  # the detail names the first four, the evidence eight
+    assert findings[0].detail.startswith("Initial validation failed (8): baseline performance numerical_mismatch: "
+                                         "tp8, burst; ")
+    assert len(findings[0].evidence["failed"]) == 8  # the detail names every failure, the evidence keeps eight
 
 
 def _rejected(action: str, error: str, report: dict, *, returncode: int = 1, lines: int = 1) -> dict:
@@ -423,7 +425,7 @@ def test_an_initial_failure_explains_bias_ranks_rejected_evidence_and_odd_shapes
     findings = []
     deterministic.check_initial(context, None, findings)
     assert [item["reason"] for item in findings[0].evidence["failed"][:3]] == ["3 case(s) failed"] * 3
-    monkeypatch.setattr(deterministic, "initial_failures", lambda context: broken(None))
+    monkeypatch.setattr(deterministic, "_all_initial_failures", lambda context: broken(None))
     findings = []
     deterministic.check_initial(context, None, findings)
     assert [item.check_id for item in findings] == ["QA-INITIAL"]
@@ -521,6 +523,10 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     ("""[["Authorization", "Basic abc"]]""", """[["Authorization", [REDACTED]"""),
     ("""pairs [('api_key', 'k1')]""", """pairs [('api_key', [REDACTED]"""),
     ("unexpected token, line 3; set cookie, retry", "unexpected token, line 3; set cookie, retry"),
+    ("""{'SecretAccessKey': 'wJalr/x', 'Region': 'us'}""", """{'SecretAccessKey': [REDACTED]"""),
+    ("""{'AccessKeyId': 'AKIA1', 'SecretAccessKey': 'wJalr/x'}""", """{'AccessKeyId': [REDACTED]"""),
+    ("private_key=-----BEGIN KEY-----\nabc\n-----END KEY-----", "private_key=[REDACTED]"),
+    ("aws_credentials: {k: v}", "aws_credentials: [REDACTED]"),
     ("""{"Authorization": "Basic abc", "x": 1}""", """{"Authorization": [REDACTED]"""),
     ("""{"hf_token": "a b c", "n": 1}""", """{"hf_token": [REDACTED]"""),
     ("""{'api_key': b'example-value', 'n': 2}""", """{'api_key': [REDACTED]"""),
@@ -553,6 +559,23 @@ def test_the_same_initial_failure_keeps_its_repair_key_across_measurements():
         assert str(sample) in json.dumps(findings[0].evidence)
     assert len(keys) == 1
 
+    # Different sets of failed cases keep different keys, however many there are; the count is the total.
+    def detail_for(cases):
+        context = _context(accepted=False, errors=["Baseline performance failed"])
+        context["actions"] = [_failed("performance", [
+            {"test_case_id": case, "status": "FAIL", "failure_kind": "numerical_mismatch"} for case in cases])]
+        findings = []
+        deterministic.check_initial(context, None, findings)
+        return findings[0]
+
+    first, second = detail_for(list("abcdx")), detail_for(list("abcdy"))
+    assert finding_key(first.to_mapping()) != finding_key(second.to_mapping())
+    many = detail_for([f"case_with_a_long_identifier_{i:03d}" for i in range(80)])
+    other = detail_for([f"case_with_a_long_identifier_{i:03d}" for i in range(79)] + ["case_with_a_long_identifier_999"])
+    assert many.detail.startswith("Initial validation failed (80): ") and len(many.detail) <= 2000
+    assert " ... (set " in many.detail and finding_key(many.to_mapping()) != finding_key(other.to_mapping())
+    assert len(many.evidence["failed"]) == 8
+
     # Free-form framework errors (an OOM's free memory) stay out of the key when the records explain it.
     keys = set()
     for free in (1021, 877):
@@ -581,7 +604,7 @@ def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     assert findings[0].evidence["failed"] == [{"role": "baseline", "action": "correctness", "case": "serve",
                                                "failure_kind": "model_numerical",
                                                "reason": "AssertionError: bad tokens"}]
-    assert findings[0].detail == ("Initial validation failed: baseline correctness serve: model_numerical "
+    assert findings[0].detail == ("Initial validation failed (1): baseline correctness model_numerical: serve "
                                   "(reasons under evidence.failed)")
 
 
