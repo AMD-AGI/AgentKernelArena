@@ -24,6 +24,7 @@ import os
 import statistics
 import sys
 import traceback
+import types
 from pathlib import Path
 
 from .contract import WORKSPACE, Case, Contract, ContractError, load_contract
@@ -525,8 +526,13 @@ def _secret_permutation(count: int) -> list[int]:
 
 
 def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _CaseData, working: dict,
-                    outputs: dict, flush, check, device, baseline_call) -> tuple[list[float], dict, list]:
+                    outputs: dict, flush, check, device, baseline_call, *,
+                    draw_baselines: bool | None = None) -> tuple[list[float], dict, list]:
     """Amortized cold-cache samples with every call's results checked.
+
+    ``data`` supplies the correctness draws' kernel inputs for the warm-up.
+    ``draw_baselines`` says whether the draws need baseline outputs (a candidate
+    under a baseline-relative bound); without it, ``data.baselines`` decides.
 
     The candidate's Python runs once per captured call, so it could count the
     calls: with one shared output buffer it could work on the last call only;
@@ -558,14 +564,22 @@ def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _Case
     per_call = (2 * values.nbytes(first_inputs) + values.nbytes(first_reference) + 3 * checked_bytes
                 + values.nbytes({name: tensor for name, tensor in outputs.items() if not values.nan_poisoned(tensor)}))
     count = amortized_calls_per_replay(per_call)
-    draws, references = [first_inputs], [first_reference]
+    # The references and baseline outputs of the draws wait in host memory and come to the
+    # device only for a full check: a high-precision reference is often the largest buffer
+    # of a call, and a full check needs room for its own float64 temporaries. (K still
+    # counts them as device memory above, so it stays a function of the case's sizes.)
+    draws, references = [first_inputs], [_to_host(first_reference)]
+    del first_reference
     for index in range(1, count):
         inputs, reference = _draw(contract, case, index, device)
         draws.append(inputs)
-        references.append(reference)
+        references.append(_to_host(reference))
+        del reference
     baselines = None
-    if data.baselines is not None:
-        baselines = [_baseline_outputs(contract, case, baseline_call, inputs, device) for inputs in draws]
+    if data.baselines is not None if draw_baselines is None else draw_baselines:
+        baselines = [_to_host(_baseline_outputs(contract, case, baseline_call, inputs, device)) for inputs in draws]
+    references = _OnDevice(references, device)
+    baselines = None if baselines is None else _OnDevice(baselines, device)
     # Distinct poison per call, precomputed: generators cannot be created under capture.
     patterns = [values.poison_pattern(outputs, 1000 + index) for index in range(count)]
     # Call i reads its read-only inputs from staged[i] and works on its own copy of the
@@ -646,7 +660,9 @@ def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _Case
         # for it: when the work depends on the inputs (ragged sequence splits, routing,
         # top-k), an honest operator takes different times on different draws. They run
         # after the amortized samples, so the timed draws stay unseen until those.
-        repetition = -(-SINGLE_CALL_SAMPLES // count) * count
+        # At least three samples of every draw: a per-draw median then ignores one slow sample,
+        # which a single sample per draw would carry into the mean.
+        repetition = -(-max(SINGLE_CALL_SAMPLES, TIMED_DRAW_SAMPLES_PER_DRAW * count) // count) * count
         same, same_metadata, same_failed = _single_call_cold(contract, role, call, draws, references, baselines,
                                                              working, outputs, flush, check, repetition=repetition,
                                                              warmup=2, salt=2000)
@@ -654,6 +670,28 @@ def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _Case
         metadata.update(single_call_timed_draws_ms=_per_draw_mean(same, same_metadata["sample_draws"]),
                         single_call_timed_draws_samples=len(same))
     return samples, metadata, failed
+
+
+TIMED_DRAW_SAMPLES_PER_DRAW = 3
+
+
+def _to_host(tensors: dict) -> dict:
+    return {name: value.to("cpu") if hasattr(value, "to") else value for name, value in tensors.items()}
+
+
+class _OnDevice:
+    """Host-held per-draw tensors, copied to the device on each access (for a full check only)."""
+
+    def __init__(self, items: list, device) -> None:
+        self._items = items
+        self._device = device
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __getitem__(self, index: int) -> dict:
+        return {name: value.to(self._device) if hasattr(value, "to") else value
+                for name, value in self._items[index].items()}
 
 
 def _release_device_memory() -> None:
@@ -790,8 +828,15 @@ def performance_action(contract: Contract, role: str, rank=None) -> dict:
                 contract, role, call, [item.kernel for item in data.inputs], data.references, data.baselines,
                 working, outputs, flush, check)
             if not failed:
+                # The correctness draws' references and baseline outputs are done with; the
+                # amortized stage warms up on their kernel inputs only.
+                draw_baselines = data.baselines is not None
+                data.references = data.baselines = None
+                data.inputs = [types.SimpleNamespace(kernel=item.kernel) for item in data.inputs]
+                _release_device_memory()
                 samples, metadata, failed = _amortized_cold(contract, role, call, case, data, working, outputs,
-                                                            flush, check, device, baseline_call)
+                                                            flush, check, device, baseline_call,
+                                                            draw_baselines=draw_baselines)
             if not failed:
                 same_ms = metadata["single_call_timed_draws_ms"]
                 if not _consistent(statistics.median(samples), same_ms):

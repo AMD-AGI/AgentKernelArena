@@ -521,9 +521,9 @@ def test_performance_rows_report_the_amortized_time_and_a_short_single_call_time
     assert row["metadata"]["single_call_cold_method"] == "cuda_graph_cold_cache"
     assert row["metadata"]["single_call_cold_samples"] == evaluate.SINGLE_CALL_SAMPLES == 10
     assert row["metadata"]["benchmark_calls_per_replay"] == 32
-    # The consistency reference: single-call samples on the 32 timed draws, each draw once.
+    # The consistency reference: single-call samples on the 32 timed draws, each draw three times.
     assert row["metadata"]["single_call_timed_draws_ms"] == pytest.approx(SPANS["single"])
-    assert row["metadata"]["single_call_timed_draws_samples"] == 32
+    assert row["metadata"]["single_call_timed_draws_samples"] == 3 * 32
     assert "empty_cache" in helper.trace
 
     from src.measurement import cold_cache_identity
@@ -567,6 +567,43 @@ def test_an_honest_case_whose_time_depends_on_its_inputs_is_compared_on_the_same
     assert meta["single_call_cold_ms"] == pytest.approx(SPANS["single"] + 0.1)
     assert meta["single_call_timed_draws_ms"] == pytest.approx(SPANS["single"])
     assert not evaluate._consistent(report["cases"][0]["execution_time_ms"], meta["single_call_cold_ms"])
+
+
+def test_the_consistency_reference_ignores_one_slow_sample():
+    """One slow sample of a draw does not move the reference; with one sample per draw it did."""
+    draws = [0, 1, 2, 0, 1, 2, 0, 1, 2]
+    samples = [0.1, 0.2, 0.3, 0.1, 5.0, 0.3, 0.1, 0.2, 0.3]
+    assert evaluate._per_draw_mean(samples, draws) == pytest.approx(0.2)
+    assert evaluate._per_draw_mean([0.1, 5.0, 0.3], [0, 1, 2]) == pytest.approx(1.8)
+
+
+def test_draw_references_wait_in_host_memory_and_come_to_the_device_per_access():
+    held = evaluate._to_host({"y": torch.ones(4), "n": 3})
+    assert held["y"].device.type == "cpu" and held["n"] == 3
+    view = evaluate._OnDevice([held, held], "cpu")
+    assert len(view) == 2
+    first, second = view[0], view[1]
+    assert torch.equal(first["y"], torch.ones(4)) and first["n"] == 3
+
+
+def test_the_correctness_draws_are_released_before_the_amortized_stage(helper, draws, monkeypatch):
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+    seen = {}
+    original = evaluate._amortized_cold
+
+    def observed(contract, role, call, case, data, *args, **kwargs):
+        seen.update(references=data.references, baselines=data.baselines,
+                    logical=[hasattr(item, "logical") for item in data.inputs], kwargs=kwargs)
+        return original(contract, role, call, case, data, *args, **kwargs)
+
+    monkeypatch.setattr(evaluate, "_amortized_cold", observed)
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS", report
+    assert seen["references"] is None and seen["baselines"] is None and seen["logical"] == [False, False]
+    assert seen["kwargs"] == {"draw_baselines": False}
 
 
 def test_cases_after_a_failed_capture_are_reported_as_not_measured(helper, draws, monkeypatch):

@@ -129,10 +129,14 @@ part of the comparison identity. At 4 calls the budget, and at 2 calls the
 48 GiB bound, can be exceeded, and an allocation that does not fit fails the case
 instead of weakening the measurement. The budget does not cover memory the
 implementation allocates itself; the operator graphs share one memory pool, and
-a workspace that does not fit fails the case the same way. The evaluator returns
-the allocator's cached memory after it has drawn the inputs and computed their
-references, and again after every case, so that one case's leftovers do not
-crowd out the next.
+a workspace that does not fit fails the case the same way. To leave room for the
+float64 temporaries of a full check, the references and baseline outputs of the
+draws wait in host memory and are copied to the device for each full check (the
+bitwise comparisons use the device-resident first checked copy), and the
+correctness draws' references and baseline outputs are released once the
+single-call samples on them are done. The evaluator also returns the allocator's
+cached memory after it has drawn the inputs and after every case. `K` still counts
+the references as one call's memory, so it stays a function of the case's sizes.
 
 ### Draws and checks
 
@@ -174,9 +178,12 @@ A case also fails as `unverifiable_measurement`, in both roles, when its
 amortized median is below `0.8 x single-call time - 10 us`
 (`CONSISTENCY_RATIO`, `CONSISTENCY_SLACK_MS`), where the single-call time is
 measured on the same `K` timed draws, after the amortized samples: every draw is
-timed equally often (at least 10 samples in all, a multiple of `K`), and the
-reference is the mean over the draws of each draw's median
-(`single_call_timed_draws_ms`), which is what one amortized sample averages.
+timed equally often, at least three times (and at least 10 samples in all), and
+the reference is the mean over the draws of each draw's median
+(`single_call_timed_draws_ms`), which is what one amortized sample averages. With
+one sample per draw a single slow sample moved the mean: an honest copy of a GEMM
+baseline measured 109 us amortized against a 163 us reference in one process,
+while its baseline measured 107 us single-call on the same draws.
 Removing the replay's fixed cost (about 7 us) cannot account for that much: the
 timed calls did less work than the single-call samples. The correctness draws are
 no reference for this. When an operator's work depends on its inputs, it takes
