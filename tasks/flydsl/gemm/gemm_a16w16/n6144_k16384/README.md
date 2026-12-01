@@ -48,6 +48,14 @@ failures on 11 of 13 sizes for N=512, K=4096); here each element is judged again
 reference is float64 `a.double() @ b.double().T`. Split-K kernels add partial sums into the bf16 output with
 atomic adds, so the baseline carries more rounding error than a single-pass kernel; that error sets the scale.
 
+`max_violation_fraction` is `1.0e-4`. The atomic adds make the summation order, and so each run's output,
+differ from run to run, and an occasional element lands just outside 8 times the baseline's error on the same
+draw. On MI355X an exact copy of the baseline, checked on every call of the amortized timing, failed 7 of 8
+performance actions on `m = 8` with one element out of 49152 at 1.01 to 1.32 times the bound (on 7 of its
+draws). A fraction of `1.0e-4` admits at most four such elements per output of `m = 8`, each still within
+16 times the bound; a wrong kernel moves far more elements than that. The same fraction is set for every
+gemm_a16w16 scenario of this kernel family.
+
 ## Risks for the GPU audit
 
 - The table is an untuned adaptation; K=16384 with split-K up to 8 means long accumulation chains, so the

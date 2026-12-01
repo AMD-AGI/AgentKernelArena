@@ -61,9 +61,27 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `max_violation_fraction` never admits an element more than 16× over the
   bound. Integer and packed outputs compare exactly, unless the task declares a
   `decode` hook that maps them to values for a numeric bound.
-- Timing is a cold-cache CUDA graph per call. The final evaluation remeasures
-  the baseline interleaved with the candidate, and a task's speedup is the
-  geometric mean over its performance cases.
+- Single-GPU kernel tasks are timed with amortized cold-cache CUDA-graph timing
+  (`cuda_graph_cold_cache_amortized`): up to 32 calls per sample, each in its
+  own graph after a 1 GiB cache flush, minus the same graphs without the calls,
+  with every call's outputs checked. The case's input draws are reassigned to
+  the calls by a secret random permutation before every sample, and a per-call
+  time far below the single-call time on the same draws fails the case. A case
+  whose four calls would hold more than 48 GiB uses fewer calls, down to two. It replaces one
+  call per replay (`cuda_graph_cold_cache`), which charged about 7 us of Event
+  and graph-launch cost to every call on MI355X; a 10-sample median of that is
+  still recorded as `single_call_cold_ms`. The amortized time also includes the
+  write-back of a call's outputs that are still in the caches when the kernel
+  returns, which the single-call time left out, so cases that write much change
+  by more than the fixed cost. Short cases score lower than before,
+  `QA-TIMING-FLOOR` is 4 us of amortized time (was 10 us single-call), a new
+  `QA-TIMING-CONTROL` check requires the output checks to reject a call that did
+  not run, and results of the two methods are not compared. The final
+  evaluation runs four processes per arm and reports each case's spread and a
+  paired 95% speedup interval. Multi-GPU tasks keep the synchronized single-call
+  timing, its 10 us floor and two processes per arm. The final evaluation
+  remeasures the baseline interleaved with the candidate, and a task's speedup
+  is the geometric mean over its performance cases.
 - The `qa_auditor` agent replaces `task_validator`. It reports itemized
   blocking and warning findings, makes a model-review finding blocking only
   through a counterexample the framework reproduces twice, and writes
@@ -141,7 +159,7 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - A weighted task declares `weight_provenance` in `workloads.json`. Its
   `coverage` (the share of the recorded GPU time that the cases represent) must
   be at least 0.8, and this rule replaces the 100× size-span rule. The 4 to 16
-  case count and the 10 µs timing floor still apply.
+  case count and the timing floor (`QA-TIMING-FLOOR`) still apply.
 - `baseline_perf.yaml` and `optimized_perf.yaml` record each case's `weight`,
   and `task_result.yaml` and held-out results record `case_weights`.
   `task_result.yaml` of a schema-v3 task also records `interleaved_rounds`,

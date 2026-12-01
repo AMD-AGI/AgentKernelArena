@@ -244,10 +244,18 @@ def test_qa_reports_the_exemption_and_checks_the_endpoints_against_the_floor(tmp
     evidence = [f for f in findings if f.check_id == "QA-SPAN-EVIDENCE"]
     assert {(f.evidence["case"], f.evidence["endpoint"]) for f in evidence} == {("t2048", "perf_min"),
                                                                                 ("t16384", "perf_max")}
-    # The exemption does not bypass the 10 us floor for any performance case.
+    # The exemption does not bypass QA-TIMING-FLOOR (4 us of amortized time) for any performance case,
+    # while its own evidence is checked in single-call time (single_call_cold_ms, 10 us floor).
+    amortized = _context({"t2048": 0.003, "t4096": 0.02, "t8192": 0.04, "t16384": 0.08})
+    for row in amortized["actions"][0]["result"]["cases"]:
+        row["benchmark_method"] = "cuda_graph_cold_cache_amortized"
+        row["metadata"] = {"single_call_cold_ms": row["execution_time_ms"] + 0.007}
     findings = []
-    check_initial(slow_floor, contract.raw, findings)
+    check_initial(amortized, contract.raw, findings)
     assert any(f.check_id == "QA-TIMING-FLOOR" and "t2048" in f.detail for f in findings)
+    findings = []
+    check_span_exemption(contract.performance_span, contract.workloads, amortized, findings)
+    assert [f.check_id for f in findings] == ["QA-SPAN-EXEMPTION"]
 
 
 def test_qa_times_the_probe_outside_each_narrowed_endpoint(tmp_path):

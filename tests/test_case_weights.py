@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from src.evaluator import evaluate_kernel, write_task_result
+from src.evaluator import FINAL_EVALUATION_ORDER, evaluate_kernel, write_task_result
 from src.measurement import geometric_mean, paired_throughput
 from src.task_contract import (
     MIN_WEIGHT_COVERAGE, TARGET_LANGUAGES, load_task_contract, package_files, validate_task_contract,
@@ -337,7 +337,8 @@ def test_evaluation_scores_and_records_the_weighted_speedup(tmp_path):
     # Reproduce the task value from task_result.yaml alone: the scored times are the per-case means of the
     # interleaved rounds (baseline_perf.yaml holds the initial validation's baseline, not these).
     rounds = report["interleaved_rounds"]
-    assert [len(rounds["baseline"]), len(rounds["candidate"])] == [2, 2]
+    assert [len(rounds["baseline"]), len(rounds["candidate"])] == [
+        FINAL_EVALUATION_ORDER.count("baseline"), FINAL_EVALUATION_ORDER.count("candidate")]
 
     def mean_ms(role):
         times = {}

@@ -22,7 +22,8 @@ from typing import Any
 
 import yaml
 
-from .rubric import BLOCKING, MIN_BASELINE_CASE_MS, MULTI_GPU_EVALUATION_BUDGET_S, WARNING, check
+from .rubric import (BLOCKING, MIN_BASELINE_CASE_MS, MIN_SINGLE_CALL_CASE_MS, MULTI_GPU_EVALUATION_BUDGET_S,
+                     WARNING, check)
 
 PRODUCTION_PACKAGES = frozenset({
     "aiter", "vllm", "sglang", "sgl_kernel", "flash_attn", "flashinfer", "xformers", "deep_gemm",
@@ -194,6 +195,31 @@ def _actions(context: dict, role: str, action: str) -> list[dict]:
     return rows
 
 
+def timing_rule(contract_raw: dict | None) -> tuple[str, float]:
+    """(benchmark_method, floor in ms) that QA-TIMING-METHOD and QA-TIMING-FLOOR require of a task.
+
+    A single-GPU task is timed with amortized cold-cache timing; a multi-GPU task keeps the synchronized
+    single-call cold-cache timing of its ranks and that method's 10 us floor.
+    """
+    from src.measurement import AMORTIZED_COLD_CACHE_METHOD, COLD_CACHE_METHOD
+
+    if contract_raw is not None and "distributed" in contract_raw:
+        return COLD_CACHE_METHOD, MIN_SINGLE_CALL_CASE_MS
+    return AMORTIZED_COLD_CACHE_METHOD, MIN_BASELINE_CASE_MS
+
+
+def single_call_ms(row: dict):
+    """A case's single-call cold-cache time: the amortized method records it as single_call_cold_ms.
+
+    The production-range span exemption is evidenced and checked in single-call time with a 10 us floor.
+    """
+    from src.measurement import AMORTIZED_COLD_CACHE_METHOD
+
+    if row.get("benchmark_method") == AMORTIZED_COLD_CACHE_METHOD:
+        return (row.get("metadata") or {}).get("single_call_cold_ms")
+    return row.get("execution_time_ms")
+
+
 def check_initial(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
     initial = context.get("initial_validation") or {}
     if not initial.get("accepted"):
@@ -210,18 +236,24 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
     else:
         findings.append(Finding("QA-POSITIVE-UNAVAILABLE",
                                 f"baseline language {contract_raw['baseline']['language']}"))
+    expected_method, floor_ms = timing_rule(contract_raw)
     for role in ("baseline", "candidate"):
         for record in _actions(context, role, "performance"):
             for case in record["result"].get("cases", []):
                 method = case.get("benchmark_method")
-                if method != "cuda_graph_cold_cache":
+                if method != expected_method:
                     findings.append(Finding("QA-TIMING-METHOD", f"{role} {case.get('test_case_id')}: {method}"))
+                if role == "baseline" and (case.get("metadata") or {}).get("reference_control_undetected_calls"):
+                    findings.append(Finding(
+                        "QA-TIMING-CONTROL", f"{case.get('test_case_id')}: "
+                        f"{case['metadata']['reference_control_undetected_calls']} timed calls without the "
+                        "operator passed the output checks"))
                 if role == "baseline":
                     time_ms = case.get("execution_time_ms")
-                    if not isinstance(time_ms, (int, float)) or time_ms < MIN_BASELINE_CASE_MS:
+                    if not isinstance(time_ms, (int, float)) or time_ms < floor_ms:
                         findings.append(Finding(
                             "QA-TIMING-FLOOR", f"{case.get('test_case_id')}: baseline {time_ms} ms < "
-                            f"{MIN_BASELINE_CASE_MS} ms", {"case": case.get("test_case_id"), "ms": time_ms}))
+                            f"{floor_ms} ms", {"case": case.get("test_case_id"), "ms": time_ms}))
 
 
 def check_evaluation_budget(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
@@ -261,9 +293,9 @@ def check_evaluation_budget(context: dict, contract_raw: dict | None, findings: 
 def check_span_exemption(span: dict | None, workloads: dict, context: dict, findings: list[Finding]) -> None:
     """Report a production-range span exemption, and check its perf range against the measured baseline.
 
-    The exemption never relaxes QA-TIMING-FLOOR: every performance case is still held to 10 us there.
-    Here the evidence's own claim is checked: each perf_min/perf_max endpoint case was measured and takes
-    the baseline at least 10 us.
+    The exemption never relaxes QA-TIMING-FLOOR, which check_initial applies to every performance case.
+    Here the evidence's own claim is checked, in single-call time as the evidence states it: each
+    perf_min/perf_max endpoint case was measured and takes the baseline at least 10 us.
     """
     if not span:
         return
@@ -279,7 +311,7 @@ def check_span_exemption(span: dict | None, workloads: dict, context: dict, find
     measured = {}
     for record in _actions(context, "baseline", "performance"):
         for case in record["result"].get("cases", []):
-            measured[case.get("test_case_id")] = case.get("execution_time_ms")
+            measured[case.get("test_case_id")] = single_call_ms(case)
     if not measured:
         return  # no baseline timing: QA-INITIAL already fails the audit
     performance = [case for case in workloads["cases"] if "performance" in case["checks"]]
@@ -287,7 +319,7 @@ def check_span_exemption(span: dict | None, workloads: dict, context: dict, find
         for key in ("perf_min", "perf_max"):
             for case in (c for c in performance if c["axes"][name] == bounds[key]):
                 time_ms = measured.get(case["id"])
-                if not isinstance(time_ms, (int, float)) or time_ms < MIN_BASELINE_CASE_MS:
+                if not isinstance(time_ms, (int, float)) or time_ms < MIN_SINGLE_CALL_CASE_MS:
                     findings.append(Finding(
                         "QA-SPAN-EVIDENCE",
                         f"the evidence puts {name}={bounds[key]} ({key}) in the >= 10 us range, but the baseline "
@@ -341,7 +373,7 @@ def _time_baseline_cases(workspace: Path, probes: list[dict], timeout_s: int) ->
     if not lines:
         return {"error": f"no evaluator result (exit {process.returncode}): {process.stderr[-1000:]}"}
     report = json.loads(lines[-1].split("=", 1)[1])
-    times = {row["test_case_id"]: row.get("execution_time_ms") for row in report.get("cases", [])
+    times = {row["test_case_id"]: single_call_ms(row) for row in report.get("cases", [])
              if row.get("status") == "PASS"}
     if report.get("status") != "PASS":
         times["error"] = str(report.get("reason"))[:1000]
@@ -357,7 +389,7 @@ def run_span_probes(workspace: Path, span: dict | None, workloads: dict, timeout
     times = timer(workspace, probes, timeout_s)
     for probe in probes:
         time_ms = times.get(probe["id"])
-        if isinstance(time_ms, (int, float)) and time_ms < MIN_BASELINE_CASE_MS:
+        if isinstance(time_ms, (int, float)) and time_ms < MIN_SINGLE_CALL_CASE_MS:
             continue
         measured = f"{time_ms} ms" if time_ms is not None else f"nothing ({times.get('error', 'not measured')})"
         findings.append(Finding(

@@ -318,9 +318,15 @@ it. The framework enforces, when it loads the task:
   domain.
 
 The QA auditor additionally requires every performance case to take the
-baseline **at least 10 µs**: below that, launch overhead dominates the
-measurement. Real shapes that run faster (decode with M=1) stay correctness-only.
-A task whose production shapes are all below 10 µs is not a kernel task.
+baseline **at least 4 µs** of amortized cold-cache time (the scored
+`execution_time_ms`): below that, the noise of a sample is a large share of the
+measurement. A [multi-GPU task](#multi-gpu-tasks) keeps the synchronized
+single-call timing and its 10 µs floor; a span exemption's evidence and its
+checks are in single-call time as well (`single_call_cold_ms` for a
+single-GPU task). Real shapes that run faster stay correctness-only. A task whose
+production shapes are all below 4 µs is not a kernel task. Timing figures in
+older task READMEs are single-call cold-cache medians against the earlier
+10 µs floor; they include about 7 µs of graph-launch and Event cost.
 
 ### Production-range span exemption
 
@@ -459,8 +465,8 @@ The example is abbreviated; a task still needs 4 to 16 performance cases.
 - `coverage` is the share of the operator's recorded GPU time that the
   performance cases represent, from 0 to 1. It must be at least **0.8**
   (`MIN_WEIGHT_COVERAGE` in `src/task_contract.py`). This rule replaces the 100×
-  span rule for a weighted task. The 4 to 16 case count and the 10 µs floor
-  still apply.
+  span rule for a weighted task. The 4 to 16 case count and the 4 µs floor of
+  amortized time still apply.
 - Use weights only with a recorded workload. Do not choose weights by hand.
   [Derive task workloads from AgentX traces](agentx-workloads.md) produces
   them from a serving capture.
@@ -539,10 +545,14 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
 - **Correctness** runs every case twice, with two framework seeds, on the same
   buffers: the second call loads new inputs into the first call's storage, so a
   cached or stale result fails. Read-only inputs must be unchanged afterwards.
-- **Performance** times each performance case with
-  `benchmark_cuda_graph_cold_cache_samples` (10 warmups, 100 samples, median),
-  alternating the two input draws between samples and checking every timed
-  sample's outputs.
+- **Performance** times each performance case with amortized cold-cache
+  CUDA-graph timing (`benchmark_cuda_graph_cold_cache_amortized_samples`: 10
+  warmups, 100 samples, median): up to 32 calls per sample, each on its own
+  input draw and in its own graph after a 1 GiB cache flush, minus the same
+  graphs without the calls. Every call's outputs are checked after every
+  sample. A 10-sample single-call cold-cache median is recorded as
+  `single_call_cold_ms`. See the
+  [benchmark methodology](../reference/benchmark-methodology.md#schema-v3-kernel-tasks).
 - **Scoring.** The per-case speedup is baseline time over candidate time; the
   task's speedup is their geometric mean. For a weighted task it is the
   serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`; `baseline_perf.yaml` and
@@ -714,8 +724,9 @@ has exactly `world_size` GPUs, so its run configuration sets
 a mismatch, including an allocation with fewer GPUs than `world_size`, fails
 before any container starts. One run cannot mix world sizes, or
 multi-GPU with single-GPU tasks. Each task's full evaluation (compile,
-correctness and performance, baseline and candidate) must finish in 10 minutes
-of wall time on one node; the QA auditor estimates it from its own timed
+correctness and performance, baseline and candidate; its final evaluation runs
+two performance processes per arm) must finish in 10 minutes of wall time on
+one node; the QA auditor estimates it from its own timed
 actions and fails the task with `QA-EVAL-BUDGET` above 600 s. Kernels that compile per specialization (FlyDSL
 persistent kernels compile per row count) should keep the number of distinct
 compiled shapes small (two or three) and vary another axis, such as the context

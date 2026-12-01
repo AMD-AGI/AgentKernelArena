@@ -79,7 +79,7 @@ baseline:
       the bias, residual and LayerNorm fused into its epilogue, storing channel-major. IEEE float32
       matrix products throughout. Parameters are explicit inputs; embed_dim fixed at 128 and 4 heads.
 compare:
-  out: {bound: sqnr, min_db: 125}
+  out: {bound: sqnr, min_db: 122.5}
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]

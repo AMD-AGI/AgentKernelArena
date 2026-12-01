@@ -65,9 +65,9 @@ maps).
 
 ## Comparison bound
 
-`out` uses `sqnr` with `min_db: 125` instead of the default `baseline_relative`: the signal-to-noise
-ratio of the whole output against the float64 reference must be at least 125 dB, an error RMS of at
-most 5.6e-7 of the output RMS (9.4 times the float32 unit roundoff 2^-24). The baseline itself must
+`out` uses `sqnr` with `min_db: 122.5` instead of the default `baseline_relative`: the signal-to-noise
+ratio of the whole output against the float64 reference must be at least 122.5 dB, an error RMS of at
+most 7.5e-7 of the output RMS (12.6 times the float32 unit roundoff 2^-24). The baseline itself must
 meet the same threshold.
 
 **Why not `baseline_relative`.** Besides its elementwise limit, that bound requires the mean error over
@@ -97,8 +97,12 @@ exponentials, correctly rounded q/k/v, a variant whose exponentials, reciprocals
 root all err by +1 ulp (the 129.6 dB minimum, at 64x64), and the tf32x3 and bf16x6 split products. The
 baseline emulations rise from about 130 dB at 7x7 to 136 dB at 128x128 with BLAS products and reach
 134 to 138 dB with MFMA-like accumulation. The 16-ulp relative shift control is at 120.0 to 120.3 dB in
-every shape. 125 dB lies midway: 4.6 dB below the noisiest valid implementation and 4.7 dB above the
-control.
+every shape. That study set the bound at 125 dB, midway between the two. On MI355X the baseline itself
+measured less than the CPU emulations on the largest maps: 124.8 to 125.3 dB at 2 x 128x128 and
+8 x 128x128 (129.1 to 131.1 dB on the other performance cases) over the 34 draws the evaluator checks a
+performance case on (the two correctness draws and the 32 timed draws of the amortized timing), so it
+failed its own 125 dB bound on some timed draws; the 16-ulp shift control measured at most 120.0 dB. The
+bound is now 122.5 dB, midway between the baseline's worst draw and the control.
 
 **What it rejects.** Single-pass TF32 products (67 to 74 dB), an epsilon of 1e-6 instead of 1e-5 (107
 to 110 dB), a 1e-4 relative error in the attention scale (85 to 87 dB) and the bf16x3 split in all four

@@ -24,6 +24,7 @@ import os
 import statistics
 import sys
 import traceback
+import types
 from pathlib import Path
 
 from .contract import WORKSPACE, Case, Contract, ContractError, load_contract
@@ -405,7 +406,321 @@ def _cache_flush(nbytes: int):
     return _FLUSH
 
 
-def performance_action(contract: Contract, role: str, rank=None) -> dict:
+# The single-call cold-cache median is kept as metadata for continuity with
+# earlier results; it is not scored, so a few samples suffice.
+SINGLE_CALL_SAMPLES = 10
+
+
+def _single_call_cold(contract: Contract, role: str, call, inputs: list, references: list, baselines: list | None,
+                      working: dict, outputs: dict, flush, check, *, repetition: int = SINGLE_CALL_SAMPLES,
+                      warmup: int | None = None, salt: int = 100) -> tuple[list[float], dict, list]:
+    """Single-call cold-cache samples over the given draws: one call per replay, checked after every sample.
+
+    Samples cycle through ``inputs`` (kernel inputs of each draw), so with a
+    repetition that is a multiple of their number every draw gets the same
+    number of samples; ``metadata["sample_draws"]`` records each sample's draw.
+    """
+    from . import values
+    from ._aka_benchmark import TimedRun, benchmark_cuda_graph_cold_cache_samples
+
+    timing = contract.timing
+    state = {"prepared": 0, "current": 0, "checked": 0, "failed": [], "draws": []}
+
+    def prepare() -> None:
+        index = state["prepared"] % len(inputs)
+        values.copy_into(working, inputs[index])
+        values.poison(outputs, salt + state["prepared"])
+        state["current"] = index
+        state["prepared"] += 1
+
+    def after_sample(_outputs) -> None:
+        # First, before the sample is used: candidate code ran while it was measured.
+        if check is not None:
+            check("a timing sample")
+        index = state["current"]
+        ok, metrics = _check(contract, role, values.checked_values(contract, working, outputs),
+                             references[index], None if baselines is None else baselines[index])
+        state["checked"] += 1
+        state["draws"].append(index)
+        if not ok and len(state["failed"]) < 3:
+            state["failed"].append({"sample": state["checked"], "draw": index, "outputs": metrics})
+
+    timed = TimedRun()
+    timed.after_sample = after_sample
+    samples, metadata = benchmark_cuda_graph_cold_cache_samples(
+        lambda: call(**working, **outputs), cache_flush=flush,
+        warmup=int(timing.get("warmup", 10)) if warmup is None else warmup, repetition=repetition,
+        prepare_fn=prepare, timed_run=timed)
+    if check is not None:
+        check("timing")
+    return samples, dict(metadata, checked_samples=state["checked"], sample_draws=state["draws"]), state["failed"]
+
+
+def _per_draw_mean(samples: list[float], draws: list[int]) -> float:
+    """The mean over draws of each draw's median sample: what one amortized sample averages."""
+    by_draw: dict[int, list[float]] = {}
+    for sample, draw in zip(samples, draws):
+        by_draw.setdefault(draw, []).append(sample)
+    return statistics.fmean(statistics.median(values) for values in by_draw.values())
+
+
+def draw_seed(case: Case, index: int) -> int:
+    """The seed of the amortized measurement's draw ``index``, derived from the case's framework seeds.
+
+    A SplitMix64 step in integer arithmetic only, so candidate code that runs in
+    this process has no library function to replace. The draws differ from the
+    two correctness seeds, which warm the operator up and time the single-call
+    samples, and from each other.
+    """
+    mask = (1 << 64) - 1
+    value = (case.seeds[0] << 32 | case.seeds[1]) + (index + 1) * 0x9E3779B97F4A7C15 & mask
+    value = (value ^ value >> 30) * 0xBF58476D1CE4E5B9 & mask
+    value = (value ^ value >> 27) * 0x94D049BB133111EB & mask
+    return (value ^ value >> 31) & 0x7FFFFFFF
+
+
+def _draw(contract: Contract, case: Case, index: int, device) -> tuple[dict, dict]:
+    """Kernel inputs and reference outputs of amortized draw ``index``."""
+    from . import values
+
+    drawn = values.make_inputs(contract, case, draw_seed(case, index), device)
+    return drawn.kernel, values.reference_outputs(contract, drawn.logical)
+
+
+def _baseline_outputs(contract: Contract, case: Case, baseline_call, inputs: dict, device) -> dict:
+    from . import values
+
+    kernel = values.clone_inputs(inputs)
+    outputs = values.allocate_outputs(contract, case, device)
+    values.poison(outputs, 7)
+    baseline_call(**kernel, **outputs)
+    _synchronize()
+    return {name: tensor.clone() for name, tensor in values.checked_values(contract, kernel, outputs).items()}
+
+
+def _same_bytes(first: dict, second: dict) -> bool:
+    import torch
+
+    from . import values
+
+    return all(torch.equal(values.tensor_bytes(first[name]), values.tensor_bytes(second[name])) for name in first)
+
+
+def _secret_permutation(count: int) -> list[int]:
+    """A fresh uniformly random order of ``range(count)`` from the operating system's entropy.
+
+    It is drawn after the candidate's last Python call of the measurement and is
+    held only in local variables, so candidate code can neither predict nor read it.
+    """
+    order = list(range(count))
+    for index in range(count - 1, 0, -1):
+        # Rejection sampling over 32-bit draws: no modulo bias.
+        limit = (1 << 32) - (1 << 32) % (index + 1)
+        while True:
+            value = int.from_bytes(os.urandom(4), "little")
+            if value < limit:
+                break
+        other = value % (index + 1)
+        order[index], order[other] = order[other], order[index]
+    return order
+
+
+def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _CaseData, working: dict,
+                    outputs: dict, flush, check, device, baseline_call, *,
+                    draw_baselines: bool | None = None) -> tuple[list[float], dict, list]:
+    """Amortized cold-cache samples with every call's results checked.
+
+    ``data`` supplies the correctness draws' kernel inputs for the warm-up.
+    ``draw_baselines`` says whether the draws need baseline outputs (a candidate
+    under a baseline-relative bound); without it, ``data.baselines`` decides.
+
+    The candidate's Python runs once per captured call, so it could count the
+    calls: with one shared output buffer it could work on the last call only;
+    with repeated inputs a call could copy an earlier call's result; and with a
+    fixed draw per graph a call could keep device state, compute in the first
+    sample and restore a stored result in every later one. So the case has K
+    distinct draws (each with its own reference and, where the bound needs it,
+    baseline outputs), every call writes its own outputs and mutable inputs,
+    and before every sample a secret random permutation assigns the draws to the
+    calls: the draws are copied into the calls' input buffers outside both Event
+    spans. Every call is checked after every sample against its draw of that
+    sample: fully the first time a draw is checked, then by bitwise equality
+    with that draw's first checked result (a difference is checked fully again).
+    """
+    import torch
+
+    from . import values
+    from ._aka_benchmark import (TimedRun, amortized_calls_per_replay,
+                                 benchmark_cuda_graph_cold_cache_amortized_samples)
+
+    timing = contract.timing
+    mutable = {name: working[name] for name in contract.mutable}
+    first_inputs, first_reference = _draw(contract, case, 0, device)
+    checked_bytes = values.nbytes(outputs) + values.nbytes(mutable)
+    # One call holds its draw, the copy of a draw staged into its input buffers, its
+    # reference, its output and mutable-input buffers, the first checked copy of its draw's
+    # results, the baseline's outputs and a poison pattern of each output that is not
+    # NaN-filled. Baseline outputs count in both roles, so K never depends on the role.
+    per_call = (2 * values.nbytes(first_inputs) + values.nbytes(first_reference) + 3 * checked_bytes
+                + values.nbytes({name: tensor for name, tensor in outputs.items() if not values.nan_poisoned(tensor)}))
+    count = amortized_calls_per_replay(per_call)
+    # The references and baseline outputs of the draws wait in host memory and come to the
+    # device only for a full check: a high-precision reference is often the largest buffer
+    # of a call, and a full check needs room for its own float64 temporaries. (K still
+    # counts them as device memory above, so it stays a function of the case's sizes.)
+    draws, references = [first_inputs], [_to_host(first_reference)]
+    del first_reference
+    for index in range(1, count):
+        inputs, reference = _draw(contract, case, index, device)
+        draws.append(inputs)
+        references.append(_to_host(reference))
+        del reference
+    baselines = None
+    if data.baselines is not None if draw_baselines is None else draw_baselines:
+        baselines = [_to_host(_baseline_outputs(contract, case, baseline_call, inputs, device)) for inputs in draws]
+    references = _OnDevice(references, device)
+    baselines = None if baselines is None else _OnDevice(baselines, device)
+    # Distinct poison per call, precomputed: generators cannot be created under capture.
+    patterns = [values.poison_pattern(outputs, 1000 + index) for index in range(count)]
+    # Call i reads its read-only inputs from staged[i] and works on its own copy of the
+    # mutable ones, which its preparation restores from staged[i].
+    staged = [values.clone_inputs(first_inputs) for _ in range(count)]
+    inputs = [{**staged[index], **{name: torch.empty_like(tensor) for name, tensor in mutable.items()}}
+              for index in range(count)]
+    written = [{name: torch.empty_like(tensor) for name, tensor in outputs.items()} for _ in range(count)]
+    # Return what drawing the inputs and computing the references and baseline outputs
+    # left cached, so that the graphs' pool does not have to fit beside it.
+    _release_device_memory()
+    assigned: list[int] = []        # the draw of each call in the current sample; empty until timing starts
+    verified: list[dict | None] = [None] * count
+    state = {"checked": 0, "full_checks": 0, "failed": []}
+
+    def stage() -> None:
+        assigned[:] = _secret_permutation(count)
+        for index, draw in enumerate(assigned):
+            values.copy_into(staged[index], draws[draw])
+
+    def prepare(index: int) -> None:
+        for name in mutable:
+            inputs[index][name].copy_(staged[index][name])
+        values.apply_poison(written[index], patterns[index])
+
+    def warm(index: int) -> None:
+        # Warm-up uses the correctness draws and the single-call buffers, never a timed draw.
+        values.copy_into(working, data.inputs[index % 2].kernel)
+        values.poison(outputs, 50 + index)
+        call(**working, **outputs)
+
+    def check_call(index: int, *, full: bool) -> tuple[bool, dict]:
+        draw = assigned[index]
+        result = values.checked_values(contract, inputs[index], written[index])
+        if not full and verified[draw] is not None and _same_bytes(verified[draw], result):
+            return True, {}
+        state["full_checks"] += 1
+        ok, metrics = _check(contract, role, result, references[draw],
+                             None if baselines is None else baselines[draw])
+        if ok and verified[draw] is None and not full:
+            verified[draw] = {name: tensor.clone() for name, tensor in result.items()}
+        return ok, metrics
+
+    def after_sample(_outputs) -> None:
+        if check is not None:
+            check("a timing sample")
+        state["checked"] += 1
+        for index in range(count):
+            ok, metrics = check_call(index, full=False)
+            if not ok and len(state["failed"]) < 3:
+                state["failed"].append({"sample": state["checked"], "call": index, "draw": assigned[index],
+                                        "outputs": metrics})
+
+    timed = TimedRun()
+    timed.after_sample = after_sample
+    samples, metadata = benchmark_cuda_graph_cold_cache_amortized_samples(
+        [lambda index=index: call(**inputs[index], **written[index]) for index in range(count)],
+        cache_flush=flush, prepare_fn=prepare, warmup_fn=warm, stage_fn=stage,
+        warmup=int(timing.get("warmup", 10)), repetition=int(timing.get("repetition", 100)),
+        timed_run=timed)
+    if check is not None:
+        check("timing")
+    # Control: the helper ended with a reference replay, which never runs the
+    # operator. Checks that accept those buffers cannot show that each call did
+    # its work, so a candidate is not scored on them.
+    undetected = sum(check_call(index, full=True)[0] for index in range(count))
+    metadata = dict(metadata, checked_samples=state["checked"], checked_calls=state["checked"] * count,
+                    full_checks=state["full_checks"], benchmark_call_buffer_bytes=per_call,
+                    benchmark_draw_assignment="secret_permutation_per_sample",
+                    reference_control_undetected_calls=undetected)
+    failed = state["failed"]
+    if undetected and role == "candidate":
+        failed = failed + [{"control": f"{undetected} of {count} calls without the operator passed the "
+                                       "output checks; per-call work cannot be verified"}]
+    if not failed:
+        # Single-call samples on these same draws, every draw equally often, for the
+        # consistency bound (performance_action). The correctness draws are no reference
+        # for it: when the work depends on the inputs (ragged sequence splits, routing,
+        # top-k), an honest operator takes different times on different draws. They run
+        # after the amortized samples, so the timed draws stay unseen until those.
+        # At least three samples of every draw: a per-draw median then ignores one slow sample,
+        # which a single sample per draw would carry into the mean.
+        repetition = -(-max(SINGLE_CALL_SAMPLES, TIMED_DRAW_SAMPLES_PER_DRAW * count) // count) * count
+        same, same_metadata, same_failed = _single_call_cold(contract, role, call, draws, references, baselines,
+                                                             working, outputs, flush, check, repetition=repetition,
+                                                             warmup=2, salt=2000)
+        failed = [dict(failure, stage="single-call samples on the timed draws") for failure in same_failed]
+        metadata.update(single_call_timed_draws_ms=_per_draw_mean(same, same_metadata["sample_draws"]),
+                        single_call_timed_draws_samples=len(same))
+    return samples, metadata, failed
+
+
+TIMED_DRAW_SAMPLES_PER_DRAW = 3
+
+
+def _to_host(tensors: dict) -> dict:
+    return {name: value.to("cpu") if hasattr(value, "to") else value for name, value in tensors.items()}
+
+
+class _OnDevice:
+    """Host-held per-draw tensors, copied to the device on each access (for a full check only)."""
+
+    def __init__(self, items: list, device) -> None:
+        self._items = items
+        self._device = device
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+    def __getitem__(self, index: int) -> dict:
+        return {name: value.to(self._device) if hasattr(value, "to") else value
+                for name, value in self._items[index].items()}
+
+
+def _release_device_memory() -> None:
+    """Free unreferenced tensors and return the allocator's cached blocks; never inside timing."""
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+# A per-call time far below the same operator's single-call time on the same
+# draws cannot come from removing the replay's fixed cost (about 7 us on
+# MI355X) and the noise of either measurement: it means the timed calls did
+# less than the single-call samples. Honest cases sit within a few us (short)
+# or a few percent (long) of that single-call time.
+CONSISTENCY_RATIO = 0.8
+CONSISTENCY_SLACK_MS = 0.010
+
+
+def _consistent(amortized_ms: float, single_ms: float) -> bool:
+    return amortized_ms >= CONSISTENCY_RATIO * single_ms - CONSISTENCY_SLACK_MS
+
+
+def _rank_performance_action(contract: Contract, role: str, rank) -> dict:
+    """One rank of a multi-GPU task: single-call cold-cache timing synchronized across the ranks
+    (``rank.platform.benchmark``). The amortized method is single-GPU only."""
     from . import values
     from ._aka_benchmark import TimedRun, benchmark_cuda_graph_cold_cache_samples
 
@@ -479,6 +794,80 @@ def performance_action(contract: Contract, role: str, rank=None) -> dict:
     return performance_report(role, rows)
 
 
+
+def performance_action(contract: Contract, role: str, rank=None) -> dict:
+    if rank is not None:
+        return _rank_performance_action(contract, role, rank)
+    from . import values
+
+    from ._aka_benchmark import failed_captures
+
+    device = _device()
+    call, baseline_call, need_baseline, check = _role_calls(contract, role)
+    flush = _cache_flush(int(contract.timing.get("cache_flush_bytes", 1 << 30)))
+    rows, failures = [], []
+    for case in contract.cases:
+        if "performance" not in case.checks:
+            continue
+        row = case.identity()
+        if failed_captures():
+            # A failed capture leaves the process's capture state unusable, so later
+            # cases cannot be measured here; say so instead of reporting their errors.
+            row.update(status="FAIL", failure_kind="execution_error",
+                       metadata={"error": "not measured: a CUDA-graph capture of an earlier case failed in "
+                                          "this process"})
+            failures.append(row["test_case_id"])
+            rows.append(row)
+            continue
+        data = working = outputs = None
+        try:
+            data = _CaseData(contract, case, device, baseline_call, need_baseline)
+            working = values.clone_inputs(data.inputs[0].kernel)
+            outputs = values.allocate_outputs(contract, case, device)
+            single, single_metadata, failed = _single_call_cold(
+                contract, role, call, [item.kernel for item in data.inputs], data.references, data.baselines,
+                working, outputs, flush, check)
+            if not failed:
+                # The correctness draws' references and baseline outputs are done with; the
+                # amortized stage warms up on their kernel inputs only.
+                draw_baselines = data.baselines is not None
+                data.references = data.baselines = None
+                data.inputs = [types.SimpleNamespace(kernel=item.kernel) for item in data.inputs]
+                _release_device_memory()
+                samples, metadata, failed = _amortized_cold(contract, role, call, case, data, working, outputs,
+                                                            flush, check, device, baseline_call,
+                                                            draw_baselines=draw_baselines)
+            if not failed:
+                same_ms = metadata["single_call_timed_draws_ms"]
+                if not _consistent(statistics.median(samples), same_ms):
+                    failed = [{"consistency": f"amortized median {statistics.median(samples) * 1e3:.2f} us is below "
+                                              f"{CONSISTENCY_RATIO} x the single-call time on the same draws "
+                                              f"{same_ms * 1e3:.2f} us - {CONSISTENCY_SLACK_MS * 1e3:.0f} us"}]
+            if failed:
+                control = any("control" in failure or "consistency" in failure for failure in failed)
+                row.update(status="FAIL",
+                           failure_kind="unverifiable_measurement" if control else "numerical_mismatch",
+                           metadata={"measured_output_failures": failed})
+            else:
+                metadata.update(samples_min_ms=min(samples), samples_max_ms=max(samples),
+                                samples_count=len(samples),
+                                single_call_cold_ms=statistics.median(single),
+                                single_call_cold_method=single_metadata["benchmark_method"],
+                                single_call_cold_samples=len(single))
+                row.update(status="PASS", execution_time_ms=statistics.median(samples),
+                           benchmark_method=metadata["benchmark_method"], metadata=metadata)
+        except Exception as exc:
+            row.update(status="FAIL", failure_kind="execution_error",
+                       metadata={"error": f"{type(exc).__name__}: {exc}"[:2000]})
+        # This case's tensors and graphs go before the next case allocates its own.
+        data = working = outputs = None
+        _release_device_memory()
+        if row["status"] == "FAIL":
+            failures.append(row["test_case_id"])
+        rows.append(row)
+    return performance_report(role, rows)
+
+
 def performance_report(role: str, rows: list) -> dict:
     failures = [row["test_case_id"] for row in rows if row["status"] == "FAIL"]
     if failures:
@@ -544,9 +933,24 @@ def main() -> int:
     return code
 
 
+def _failed_captures() -> int:
+    helper = sys.modules.get(f"{__package__}._aka_benchmark")
+    return helper.failed_captures() if helper is not None else 0
+
+
+def _exit(code: int) -> None:
+    if _failed_captures():
+        # PyTorch aborts while destroying a graph whose capture failed, which
+        # would replace the reported result's exit code with a signal.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(code)
+    sys.exit(code)
+
+
 if __name__ == "__main__":
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     # Containers often run as a uid absent from /etc/passwd; getpass-based
     # cache paths in PyTorch/Triton must not turn that into a task failure.
     os.environ.setdefault("USER", "aka")
-    sys.exit(main())
+    _exit(main())
