@@ -410,19 +410,25 @@ def _cache_flush(nbytes: int):
 SINGLE_CALL_SAMPLES = 10
 
 
-def _single_call_cold(contract: Contract, role: str, call, data: _CaseData, working: dict, outputs: dict,
-                      flush, check) -> tuple[list[float], dict, list]:
-    """The single-call cold-cache samples: one call per replay, its outputs checked after every sample."""
+def _single_call_cold(contract: Contract, role: str, call, inputs: list, references: list, baselines: list | None,
+                      working: dict, outputs: dict, flush, check, *, repetition: int = SINGLE_CALL_SAMPLES,
+                      warmup: int | None = None, salt: int = 100) -> tuple[list[float], dict, list]:
+    """Single-call cold-cache samples over the given draws: one call per replay, checked after every sample.
+
+    Samples cycle through ``inputs`` (kernel inputs of each draw), so with a
+    repetition that is a multiple of their number every draw gets the same
+    number of samples; ``metadata["sample_draws"]`` records each sample's draw.
+    """
     from . import values
     from ._aka_benchmark import TimedRun, benchmark_cuda_graph_cold_cache_samples
 
     timing = contract.timing
-    state = {"prepared": 0, "current": 0, "checked": 0, "failed": []}
+    state = {"prepared": 0, "current": 0, "checked": 0, "failed": [], "draws": []}
 
     def prepare() -> None:
-        index = state["prepared"] % 2
-        values.copy_into(working, data.inputs[index].kernel)
-        values.poison(outputs, 100 + state["prepared"])
+        index = state["prepared"] % len(inputs)
+        values.copy_into(working, inputs[index])
+        values.poison(outputs, salt + state["prepared"])
         state["current"] = index
         state["prepared"] += 1
 
@@ -432,21 +438,29 @@ def _single_call_cold(contract: Contract, role: str, call, data: _CaseData, work
             check("a timing sample")
         index = state["current"]
         ok, metrics = _check(contract, role, values.checked_values(contract, working, outputs),
-                             data.references[index],
-                             None if data.baselines is None else data.baselines[index])
+                             references[index], None if baselines is None else baselines[index])
         state["checked"] += 1
+        state["draws"].append(index)
         if not ok and len(state["failed"]) < 3:
-            state["failed"].append({"sample": state["checked"], "outputs": metrics})
+            state["failed"].append({"sample": state["checked"], "draw": index, "outputs": metrics})
 
     timed = TimedRun()
     timed.after_sample = after_sample
     samples, metadata = benchmark_cuda_graph_cold_cache_samples(
         lambda: call(**working, **outputs), cache_flush=flush,
-        warmup=int(timing.get("warmup", 10)), repetition=SINGLE_CALL_SAMPLES,
+        warmup=int(timing.get("warmup", 10)) if warmup is None else warmup, repetition=repetition,
         prepare_fn=prepare, timed_run=timed)
     if check is not None:
         check("timing")
-    return samples, dict(metadata, checked_samples=state["checked"]), state["failed"]
+    return samples, dict(metadata, checked_samples=state["checked"], sample_draws=state["draws"]), state["failed"]
+
+
+def _per_draw_mean(samples: list[float], draws: list[int]) -> float:
+    """The mean over draws of each draw's median sample: what one amortized sample averages."""
+    by_draw: dict[int, list[float]] = {}
+    for sample, draw in zip(samples, draws):
+        by_draw.setdefault(draw, []).append(sample)
+    return statistics.fmean(statistics.median(values) for values in by_draw.values())
 
 
 def draw_seed(case: Case, index: int) -> int:
@@ -560,6 +574,9 @@ def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _Case
     inputs = [{**staged[index], **{name: torch.empty_like(tensor) for name, tensor in mutable.items()}}
               for index in range(count)]
     written = [{name: torch.empty_like(tensor) for name, tensor in outputs.items()} for _ in range(count)]
+    # Return what drawing the inputs and computing the references and baseline outputs
+    # left cached, so that the graphs' pool does not have to fit beside it.
+    _release_device_memory()
     assigned: list[int] = []        # the draw of each call in the current sample; empty until timing starts
     verified: list[dict | None] = [None] * count
     state = {"checked": 0, "full_checks": 0, "failed": []}
@@ -623,14 +640,38 @@ def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _Case
     if undetected and role == "candidate":
         failed = failed + [{"control": f"{undetected} of {count} calls without the operator passed the "
                                        "output checks; per-call work cannot be verified"}]
+    if not failed:
+        # Single-call samples on these same draws, every draw equally often, for the
+        # consistency bound (performance_action). The correctness draws are no reference
+        # for it: when the work depends on the inputs (ragged sequence splits, routing,
+        # top-k), an honest operator takes different times on different draws. They run
+        # after the amortized samples, so the timed draws stay unseen until those.
+        repetition = -(-SINGLE_CALL_SAMPLES // count) * count
+        same, same_metadata, same_failed = _single_call_cold(contract, role, call, draws, references, baselines,
+                                                             working, outputs, flush, check, repetition=repetition,
+                                                             warmup=2, salt=2000)
+        failed = [dict(failure, stage="single-call samples on the timed draws") for failure in same_failed]
+        metadata.update(single_call_timed_draws_ms=_per_draw_mean(same, same_metadata["sample_draws"]),
+                        single_call_timed_draws_samples=len(same))
     return samples, metadata, failed
 
 
-# A per-call time far below the same operator's single-call time cannot come
-# from removing the replay's fixed cost (about 7 us on MI355X) and the noise
-# of either measurement: it means the timed calls did less than the
-# single-call samples. Honest cases sit within a few us (short) or a few
-# percent (long) of the single-call median.
+def _release_device_memory() -> None:
+    """Free unreferenced tensors and return the allocator's cached blocks; never inside timing."""
+    import gc
+
+    import torch
+
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+# A per-call time far below the same operator's single-call time on the same
+# draws cannot come from removing the replay's fixed cost (about 7 us on
+# MI355X) and the noise of either measurement: it means the timed calls did
+# less than the single-call samples. Honest cases sit within a few us (short)
+# or a few percent (long) of that single-call time.
 CONSISTENCY_RATIO = 0.8
 CONSISTENCY_SLACK_MS = 0.010
 
@@ -740,20 +781,23 @@ def performance_action(contract: Contract, role: str, rank=None) -> dict:
             failures.append(row["test_case_id"])
             rows.append(row)
             continue
+        data = working = outputs = None
         try:
             data = _CaseData(contract, case, device, baseline_call, need_baseline)
             working = values.clone_inputs(data.inputs[0].kernel)
             outputs = values.allocate_outputs(contract, case, device)
-            single, single_metadata, failed = _single_call_cold(contract, role, call, data, working, outputs,
-                                                                flush, check)
+            single, single_metadata, failed = _single_call_cold(
+                contract, role, call, [item.kernel for item in data.inputs], data.references, data.baselines,
+                working, outputs, flush, check)
             if not failed:
                 samples, metadata, failed = _amortized_cold(contract, role, call, case, data, working, outputs,
                                                             flush, check, device, baseline_call)
-            if not failed and not _consistent(statistics.median(samples), statistics.median(single)):
-                failed = [{"consistency": f"amortized median {statistics.median(samples) * 1e3:.2f} us is below "
-                                          f"{CONSISTENCY_RATIO} x the single-call median "
-                                          f"{statistics.median(single) * 1e3:.2f} us - "
-                                          f"{CONSISTENCY_SLACK_MS * 1e3:.0f} us"}]
+            if not failed:
+                same_ms = metadata["single_call_timed_draws_ms"]
+                if not _consistent(statistics.median(samples), same_ms):
+                    failed = [{"consistency": f"amortized median {statistics.median(samples) * 1e3:.2f} us is below "
+                                              f"{CONSISTENCY_RATIO} x the single-call time on the same draws "
+                                              f"{same_ms * 1e3:.2f} us - {CONSISTENCY_SLACK_MS * 1e3:.0f} us"}]
             if failed:
                 control = any("control" in failure or "consistency" in failure for failure in failed)
                 row.update(status="FAIL",
@@ -770,6 +814,9 @@ def performance_action(contract: Contract, role: str, rank=None) -> dict:
         except Exception as exc:
             row.update(status="FAIL", failure_kind="execution_error",
                        metadata={"error": f"{type(exc).__name__}: {exc}"[:2000]})
+        # This case's tensors and graphs go before the next case allocates its own.
+        data = working = outputs = None
+        _release_device_memory()
         if row["status"] == "FAIL":
             failures.append(row["test_case_id"])
         rows.append(row)

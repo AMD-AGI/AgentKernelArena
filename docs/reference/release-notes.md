@@ -66,7 +66,8 @@ This topic summarizes the features available in each AgentKernelArena release. F
   own graph after a 1 GiB cache flush, minus the same graphs without the calls,
   with every call's outputs checked. The case's input draws are reassigned to
   the calls by a secret random permutation before every sample, and a per-call
-  time far below the single-call time fails the case. It replaces one
+  time far below the single-call time on the same draws fails the case. A case
+  whose four calls would hold more than 48 GiB uses fewer calls, down to two. It replaces one
   call per replay (`cuda_graph_cold_cache`), which charged about 7 us of Event
   and graph-launch cost to every call on MI355X; a 10-sample median of that is
   still recorded as `single_call_cold_ms`. The amortized time also includes the

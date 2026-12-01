@@ -12,7 +12,8 @@ does not import `src`.
   when `src/task_contract.py::render_workspace` writes the evaluator; the
   evaluator times every performance case of a single-GPU task with
   `benchmark_cuda_graph_cold_cache_amortized_samples` (scored) and
-  `benchmark_cuda_graph_cold_cache_samples` (recorded as `single_call_cold_ms`),
+  `benchmark_cuda_graph_cold_cache_samples` (recorded as `single_call_cold_ms`, and on the
+  timed draws as the consistency reference `single_call_timed_draws_ms`),
   both with `ReadOnlyCacheFlush`, and every case of a multi-GPU task with
   `benchmark_distributed_cold_cache_samples` on each rank (synchronized release,
   maximum over ranks). The caller passes the ranks' communication object, so the

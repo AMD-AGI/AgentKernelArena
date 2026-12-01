@@ -110,7 +110,14 @@ intermediates is charged for them.
 ### Calls per sample
 
 `K` is `4 GiB / (memory of one call)`, clamped to 4..32
-(`amortized_calls_per_replay`). The memory of one call is its input draw (twice: stored
+(`amortized_calls_per_replay`). When 4 calls would hold more than 48 GiB (a call of
+more than 12 GiB), `K` is `48 GiB / (memory of one call)` instead, but at least 2. On
+MI355X four calls of the largest cases (22 to 28 GiB each) ran out of the device's
+288 GB, and a candidate, which also holds the baseline outputs of every draw, ran out
+where its baseline fit. The cases with such calls take hundreds of microseconds or
+more, so the larger noise of a two-call sample is a small share of their time, and
+with two calls the per-sample permutation still changes which draw a call gets.
+The memory of one call is its input draw (twice: stored
 and staged), its reference outputs, three copies of its checked values (its output and
 mutable-input buffers, their first checked copy and the baseline's outputs) and
 the poison patterns. It depends only on the case, never on a measured time or
@@ -118,11 +125,14 @@ on the role, so baseline and candidate always use the same `K`. More calls make
 a sample less noisy (about +-0.6 us p10 to p90 at 32 calls) and shrink any
 per-sample cost the reference does not cancel. The per-call median can still
 depend slightly on `K`, so `K` is recorded as `benchmark_calls_per_replay` and is
-part of the comparison identity. At 4 calls
-the budget can be exceeded, and an allocation that does not fit fails the case
+part of the comparison identity. At 4 calls the budget, and at 2 calls the
+48 GiB bound, can be exceeded, and an allocation that does not fit fails the case
 instead of weakening the measurement. The budget does not cover memory the
 implementation allocates itself; the operator graphs share one memory pool, and
-a workspace that does not fit fails the case the same way.
+a workspace that does not fit fails the case the same way. The evaluator returns
+the allocator's cached memory after it has drawn the inputs and computed their
+references, and again after every case, so that one case's leftovers do not
+crowd out the next.
 
 ### Draws and checks
 
@@ -161,12 +171,19 @@ recorded as `reference_control_undetected_calls` and fails the QA audit
 (`QA-TIMING-CONTROL`).
 
 A case also fails as `unverifiable_measurement`, in both roles, when its
-amortized median is below `0.8 x single-call median - 10 us`
-(`CONSISTENCY_RATIO`, `CONSISTENCY_SLACK_MS`). Removing the replay's fixed cost
-(about 7 us) cannot account for that much: the timed calls did less work than
-the single-call samples. Measured MI355X cases stay at least about 5 us above
-this bound (short cases) or within about 12% of their single-call time (long
-cases). The bound limits a cheat confined to the timed stage: a review of this
+amortized median is below `0.8 x single-call time - 10 us`
+(`CONSISTENCY_RATIO`, `CONSISTENCY_SLACK_MS`), where the single-call time is
+measured on the same `K` timed draws, after the amortized samples: every draw is
+timed equally often (at least 10 samples in all, a multiple of `K`), and the
+reference is the mean over the draws of each draw's median
+(`single_call_timed_draws_ms`), which is what one amortized sample averages.
+Removing the replay's fixed cost (about 7 us) cannot account for that much: the
+timed calls did less work than the single-call samples. The correctness draws are
+no reference for this. When an operator's work depends on its inputs, it takes
+different times on different draws: `ssd_state_passing` splits its chunks into
+sequences at random cut points and its time follows the longest sequence, and its
+baseline measured 343 us single-call on the correctness draws but 240 us amortized
+on the timed draws of the `c128_s4` case, which failed the bound although honest. The bound limits a cheat confined to the timed stage: a review of this
 method estimated that such a cheat can stay under it with at most about 1.3 to
 1.9x fake speedup. It does not stop an implementation that cheats the same way
 in both stages (below).
@@ -223,7 +240,9 @@ Before the amortized measurement each case is also timed with the single-call
 method on the two correctness draws (`benchmark_cuda_graph_cold_cache_samples`,
 10 samples, every sample checked). Its median is recorded as
 `single_call_cold_ms` in the case metadata for continuity with earlier results;
-it is not scored and does not choose `K`. Times, speedups and floor checks from
+it is not scored and does not choose `K`. The single-call samples on the timed
+draws, which the consistency bound uses, are recorded as
+`single_call_timed_draws_ms` and `single_call_timed_draws_samples`. Times, speedups and floor checks from
 the single-call method are not comparable with amortized ones: the method names
 differ, and the evaluator never pairs the two.
 

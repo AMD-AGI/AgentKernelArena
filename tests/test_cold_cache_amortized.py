@@ -49,6 +49,7 @@ def helper(monkeypatch):
         is_available=lambda: True, current_device=lambda: 0, Event=Event, synchronize=lambda: None,
         Stream=lambda: types.SimpleNamespace(wait_stream=lambda s: None, synchronize=lambda: None),
         current_stream=lambda: object(), stream=lambda s: nullcontext(), graph_pool_handle=lambda: "pool",
+        empty_cache=lambda: trace.append("empty_cache"),
     )
     fake = types.ModuleType("torch")
     fake.__getattr__ = lambda name: getattr(torch, name)
@@ -90,6 +91,7 @@ def helper(monkeypatch):
 
     monkeypatch.setattr(module, "_capture_graph", capture)
     module.trace = trace
+    module.clock = clock
     monkeypatch.delenv("AKA_BENCHMARK_FORCE_EVENT", raising=False)
     monkeypatch.setitem(sys.modules, HELPER_MODULE, module)
     return module
@@ -99,10 +101,26 @@ def helper(monkeypatch):
 
 
 @pytest.mark.parametrize("per_call_bytes, expected", [
-    (1, 32), (1 << 20, 32), (128 << 20, 32), (160 << 20, 25), (256 << 20, 16), (1 << 30, 4), (64 << 30, 4)])
+    (1, 32), (1 << 20, 32), (128 << 20, 32), (160 << 20, 25), (256 << 20, 16), (1 << 30, 4), (12 << 30, 4)])
 def test_calls_per_sample_follow_the_memory_of_one_call_between_four_and_thirty_two(
         helper, per_call_bytes, expected):
     assert helper.amortized_calls_per_replay(per_call_bytes) == expected
+
+
+@pytest.mark.parametrize("per_call_bytes, expected", [
+    ((12 << 30) + 1, 3), (16 << 30, 3), ((16 << 30) + 1, 2), (28 << 30, 2), (64 << 30, 2)])
+def test_cases_whose_four_calls_exceed_the_large_case_bound_use_fewer_calls_but_never_below_two(
+        helper, per_call_bytes, expected):
+    # Four calls of more than 12 GiB each would hold more than 48 GiB.
+    assert helper.amortized_calls_per_replay(per_call_bytes) == expected
+    assert expected * per_call_bytes <= helper.AMORTIZED_LARGE_CASE_BYTES or expected == 2
+
+
+def test_invalid_large_case_settings_are_rejected(helper):
+    for kwargs in ({"large_case_minimum": 0}, {"large_case_minimum": 5}, {"large_case_minimum": 2.0},
+                   {"large_case_bytes": 0}, {"large_case_bytes": 1.5}):
+        with pytest.raises(ValueError, match="large_case"):
+            helper.amortized_calls_per_replay(1 << 30, **kwargs)
 
 
 def test_invalid_call_memory_is_rejected(helper):
@@ -414,6 +432,49 @@ def test_the_memory_budget_reduces_calls_but_never_below_four(helper, draws, mon
     assert metadata["benchmark_calls_per_replay"] == 4
 
 
+def test_a_large_case_measures_with_two_calls_and_still_reassigns_the_draws(helper, draws, monkeypatch):
+    per_call = 2 * 256 + 3 * 256 * 2 + 256 * 2 + 256
+    monkeypatch.setattr(helper, "amortized_calls_per_replay", functools.partial(
+        helper.amortized_calls_per_replay, budget_bytes=per_call, large_case_bytes=2 * per_call))
+    orders = []
+    original = evaluate._secret_permutation
+    monkeypatch.setattr(evaluate, "_secret_permutation", lambda count: orders.append(original(count)) or orders[-1])
+    samples, metadata, failed = _amortized(helper, _honest)
+    assert failed == [] and metadata["benchmark_calls_per_replay"] == 2
+    assert samples == pytest.approx([PER_CALL] * 4)
+    assert all(sorted(order) == [0, 1] for order in orders)
+
+
+def test_the_stash_cheat_fails_with_two_calls_once_the_draws_swap(helper, draws, monkeypatch):
+    """With two calls a stored result is right only while its call keeps the same draw."""
+    per_call = 2 * 256 + 3 * 256 * 2 + 256 * 2 + 256
+    monkeypatch.setattr(helper, "amortized_calls_per_replay", functools.partial(
+        helper.amortized_calls_per_replay, budget_bytes=per_call, large_case_bytes=2 * per_call))
+    # Two priming stages, then samples; the first sample keeps the identity, the second swaps.
+    orders = iter([[0, 1], [0, 1], [0, 1], [1, 0], [0, 1], [1, 0]])
+    monkeypatch.setattr(evaluate, "_secret_permutation", lambda count: next(orders))
+    seen = {"calls": 0}
+    stash = {}
+
+    def stashing(x, y, idx):
+        # Honest through the 2 warm-ups, 2 captures and 2 priming groups; it keeps each graph's
+        # result of the first sample and restores it in every later one.
+        seen["calls"] += 1
+        if seen["calls"] <= 2 + 2 + 2 * 2:
+            _honest(x, y, idx)
+            return
+        graph = (seen["calls"] - 9) % 2
+        if graph in stash:
+            y.copy_(stash[graph][0])
+            idx.copy_(stash[graph][1])
+        else:
+            _honest(x, y, idx)
+            stash[graph] = (y.clone(), idx.clone())
+
+    _, _, failed = _amortized(helper, stashing)
+    assert failed and failed[0]["sample"] == 2
+
+
 def test_draw_seeds_are_distinct_and_fixed_by_the_case():
     case = types.SimpleNamespace(seeds=(1834521, 99172))
     seeds = [evaluate.draw_seed(case, index) for index in range(64)]
@@ -460,6 +521,10 @@ def test_performance_rows_report_the_amortized_time_and_a_short_single_call_time
     assert row["metadata"]["single_call_cold_method"] == "cuda_graph_cold_cache"
     assert row["metadata"]["single_call_cold_samples"] == evaluate.SINGLE_CALL_SAMPLES == 10
     assert row["metadata"]["benchmark_calls_per_replay"] == 32
+    # The consistency reference: single-call samples on the 32 timed draws, each draw once.
+    assert row["metadata"]["single_call_timed_draws_ms"] == pytest.approx(SPANS["single"])
+    assert row["metadata"]["single_call_timed_draws_samples"] == 32
+    assert "empty_cache" in helper.trace
 
     from src.measurement import cold_cache_identity
     cold_cache_identity(row["metadata"], row["benchmark_method"])
@@ -477,7 +542,31 @@ def test_an_amortized_time_far_below_the_single_call_time_fails_the_case(helper,
     report = evaluate.performance_action(contract, "baseline")
     row = report["cases"][0]
     assert report["status"] == "FAIL" and row["failure_kind"] == "unverifiable_measurement"
-    assert "single-call median" in row["metadata"]["measured_output_failures"][0]["consistency"]
+    assert "single-call time on the same draws" in row["metadata"]["measured_output_failures"][0]["consistency"]
+
+
+def test_an_honest_case_whose_time_depends_on_its_inputs_is_compared_on_the_same_draws(
+        helper, draws, monkeypatch):
+    """ssd_state_passing: random sequence splits make the work depend on the draw. Against the
+    correctness draws (here 0.1 ms slower) the honest amortized time looked like a cheat."""
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+    slow = [item.kernel["x"] for item in _data().inputs]
+
+    def input_dependent(x, y, idx):
+        _honest(x, y, idx)
+        if any(torch.equal(x, s) for s in slow):
+            helper.clock["now"] += 0.1
+
+    monkeypatch.setattr(evaluate, "_role_calls", lambda contract, role: (input_dependent, None, False, None))
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS", report
+    meta = report["cases"][0]["metadata"]
+    assert meta["single_call_cold_ms"] == pytest.approx(SPANS["single"] + 0.1)
+    assert meta["single_call_timed_draws_ms"] == pytest.approx(SPANS["single"])
+    assert not evaluate._consistent(report["cases"][0]["execution_time_ms"], meta["single_call_cold_ms"])
 
 
 def test_cases_after_a_failed_capture_are_reported_as_not_measured(helper, draws, monkeypatch):

@@ -1830,11 +1830,20 @@ AMORTIZED_COLD_CACHE_METHOD = "cuda_graph_cold_cache_amortized"
 # buffer sizes, never on a measured time, so baseline and candidate always use
 # the same count. More calls shrink the per-sample noise (about +-0.6 us p10-p90
 # at 32 calls on MI355X) and the share of any per-sample cost the reference does
-# not cancel; the per-call buffers bound it, and 4 is the minimum.
+# not cancel; the per-call buffers bound it, and 4 is the minimum of ordinary cases.
 AMORTIZED_MIN_CALLS = 4
 AMORTIZED_MAX_CALLS = 32
 # Bound on the per-call device memory (draws, buffers, references, checks).
 AMORTIZED_BUFFER_BUDGET_BYTES = 4 << 30
+# A case whose minimum of calls would hold more than this uses fewer calls, down
+# to two: four calls of the largest MI355X cases (22-28 GiB each) ran out of the
+# device's 288 GB, and a candidate, which also holds the baseline's outputs of
+# every draw, ran out where its baseline fit. Such cases take hundreds of us or
+# more, so the larger noise of a sample of two calls is a small share of their
+# time. Two is the fewest calls with which the per-sample permutation still
+# changes which draw a call gets.
+AMORTIZED_LARGE_CASE_BYTES = 48 << 30
+AMORTIZED_LARGE_CASE_MIN_CALLS = 2
 
 
 def amortized_calls_per_replay(
@@ -1843,20 +1852,31 @@ def amortized_calls_per_replay(
     budget_bytes: int = AMORTIZED_BUFFER_BUDGET_BYTES,
     minimum: int = AMORTIZED_MIN_CALLS,
     maximum: int = AMORTIZED_MAX_CALLS,
+    large_case_bytes: int = AMORTIZED_LARGE_CASE_BYTES,
+    large_case_minimum: int = AMORTIZED_LARGE_CASE_MIN_CALLS,
 ) -> int:
     """Calls per sample for the amortized method, from the memory one call needs.
 
-    ``budget_bytes // per_call_bytes`` clamped to ``[minimum, maximum]``. The
-    count is a function of the case alone (its input, output and reference
-    sizes), so both arms of a comparison use the same count. At the minimum the
-    budget can be exceeded; an allocation that does not fit fails the
-    measurement instead of weakening it.
+    ``budget_bytes // per_call_bytes`` clamped to ``[minimum, maximum]``. When
+    that many calls would hold more than ``large_case_bytes``, the count is
+    ``large_case_bytes // per_call_bytes``, but never below
+    ``large_case_minimum``. The count is a function of the case alone (its
+    input, output and reference sizes), so both arms of a comparison use the
+    same count. At the lower minimum the bound can still be exceeded; an
+    allocation that does not fit fails the measurement instead of weakening it.
     """
     if type(minimum) is not int or type(maximum) is not int or not 1 <= minimum <= maximum:
         raise ValueError("amortized timing needs integer 1 <= minimum <= maximum calls")
+    if type(large_case_minimum) is not int or not 1 <= large_case_minimum <= minimum:
+        raise ValueError("amortized timing needs an integer 1 <= large_case_minimum <= minimum calls")
     if type(per_call_bytes) is not int or per_call_bytes <= 0 or type(budget_bytes) is not int or budget_bytes <= 0:
         raise ValueError("amortized timing needs integer per_call_bytes > 0 and budget_bytes > 0")
-    return min(maximum, max(minimum, budget_bytes // per_call_bytes))
+    if type(large_case_bytes) is not int or large_case_bytes <= 0:
+        raise ValueError("amortized timing needs an integer large_case_bytes > 0")
+    count = min(maximum, max(minimum, budget_bytes // per_call_bytes))
+    if count * per_call_bytes > large_case_bytes:
+        count = max(large_case_minimum, min(count, large_case_bytes // per_call_bytes))
+    return count
 
 
 def _amortized_group_ms(graphs: list[Any], stream: Any, cache_flush: ReadOnlyCacheFlush) -> float:
