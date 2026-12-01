@@ -20,8 +20,8 @@ WORKSPACE = EVAL_ROOT.parent
 CONTRACT_PATH = EVAL_ROOT / "contract.json"
 CONTRACT_VERSION = 1
 
-PYTHON_LANGUAGES = frozenset({"triton", "gluon", "flydsl", "tilelang", "python"})
-TARGET_LANGUAGES = frozenset({"triton", "gluon", "hip", "flydsl"})
+PYTHON_LANGUAGES = frozenset({"triton", "gluon", "flydsl", "tilelang", "python", "asm"})
+TARGET_LANGUAGES = frozenset({"triton", "gluon", "hip", "flydsl", "asm"})
 # Keyword inputs the evaluator appends to every rank's call of a multi-GPU task.
 RESERVED_INPUTS = ("rank", "world_size", "peers", "symmetric")
 
@@ -109,6 +109,8 @@ class Contract:
         self.generator = raw.get("generator")
         self.layout = raw.get("layout")
         self.baseline = Implementation("baseline", **raw["baseline"])
+        # SHA256 -> baseline path of the asm baseline's vendored code objects.
+        self.code_objects = dict(raw.get("code_objects", {}))
         self.candidate = Implementation("candidate", **raw["candidate"])
         self.cases = tuple(Case(c["id"], dict(c["axes"]), dict(c.get("scalars", {})),
                                 tuple(c["checks"]), tuple(c["seeds"])) for c in raw["cases"])

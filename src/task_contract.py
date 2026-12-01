@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 from typing import Any, Mapping
 
@@ -25,9 +26,9 @@ from .task_spec import TaskConfigError, relative_path, required_gpu_arches
 
 TASK_FILE = "task.yaml"
 SCHEMA_VERSION = 3
-TARGET_LANGUAGES = ("triton", "gluon", "hip", "flydsl")
+TARGET_LANGUAGES = ("triton", "gluon", "hip", "flydsl", "asm")
 BASELINE_LANGUAGES = TARGET_LANGUAGES + ("tilelang",)
-PYTHON_LANGUAGES = ("triton", "gluon", "flydsl", "tilelang")
+PYTHON_LANGUAGES = ("triton", "gluon", "flydsl", "tilelang", "asm")
 CATEGORIES = (
     "activation", "attention", "convolution", "elementwise", "embedding", "gemm", "kv_cache",
     "moe", "normalization", "positional", "quantization", "reduction", "sampling", "sorting",
@@ -58,6 +59,14 @@ MIN_SIZE_SPAN = 100
 SPAN_POLICY = "production_range"
 SPAN_EVIDENCE_METHODS = ("corpus_statistics", "live_capture")
 SPAN_FREQUENCY_SUM = (0.9, 1.1)  # rounded production weights need not sum to exactly 1
+# A weighted task's performance cases must cover at least this share of the
+# operator's GPU time in the recorded workload (``weight_provenance.coverage``).
+MIN_WEIGHT_COVERAGE = 0.8
+WEIGHT_PROVENANCE_FIELDS = {"kind", "source", "capture", "coverage", "model", "description", "weight_unit",
+                            "deployment", "corpus"}
+# What a weighted performance case observed in the recorded workload (informational; not scored).
+OBSERVED_FIELDS = {"phases", "time_share", "members"}
+WEIGHT_PROVENANCE_REQUIRED = {"kind", "source", "capture", "coverage"}
 UNALIGNED_BLOCK = 16
 TIMING = {"warmup": 10, "repetition": 100, "cache_flush_bytes": 1 << 30}
 EVAL_DIR = "_aka_eval"
@@ -170,6 +179,27 @@ def _evaluate(expression: Any, symbols: dict[str, int]) -> int:
     return value
 
 
+def evaluate_dimension(expression: Any, symbols: Mapping[str, int]) -> int:
+    """Evaluate one declared shape entry (an int or an axis expression) over resolved axis values."""
+    return _evaluate(expression, dict(symbols))
+
+
+def case_symbols(interface: Mapping[str, Any], case_axes: Mapping[str, int],
+                 world_size: int | None = None) -> dict[str, int]:
+    """The value of every const, var and derived axis for one workload case.
+
+    A multi-GPU task (``world_size``) also binds the reserved ``world_size`` symbol, which its
+    shapes and derived axes may use.
+    """
+    symbols = {name: (axis["value"] if axis["kind"] == "const" else case_axes[name])
+               for name, axis in interface["axes"].items()}
+    if world_size is not None:
+        symbols[RESERVED_SYMBOL] = world_size
+    for name, expression in interface.get("derived_axes", {}).items():
+        symbols[name] = _evaluate(expression, symbols)
+    return symbols
+
+
 def _is_power_of_two(value: int) -> bool:
     return value > 0 and value & (value - 1) == 0
 
@@ -240,6 +270,17 @@ class TaskContract:
         names = list(self.interface["inputs"]) + list(self.interface["outputs"])
         return names + list(RESERVED_INPUTS) if self.distributed else names
 
+    @property
+    def case_weights(self) -> dict[str, float] | None:
+        """Performance case ID -> declared weight, or None for an unweighted task."""
+        weights = {case["id"]: float(case["weight"]) for case in self.workloads["cases"] if "weight" in case}
+        return weights or None
+
+    @property
+    def code_objects(self) -> dict[str, str]:
+        """Vendored code objects of an asm baseline: baseline path -> SHA256."""
+        return dict(self.raw["baseline"]["provenance"].get("code_objects", {}))
+
     def resolved_contract(self, target_language: str) -> dict:
         interface = self.interface
         cases = []
@@ -269,6 +310,8 @@ class TaskContract:
             "layout": deepcopy(interface.get("layout")),
             "baseline": {"language": self.baseline_language, "root": BASELINE_DIR,
                          "entry_file": baseline_entry, "symbol": "run"},
+            # SHA256 -> baseline path of every vendored code object; only these load.
+            "code_objects": {digest: path for path, digest in self.code_objects.items()},
             "candidate": {"language": target_language, "root": SOLUTION_DIR,
                           "entry_file": self.candidate_entry(target_language), "symbol": "run"},
             "cases": cases,
@@ -324,6 +367,9 @@ class TaskContract:
         if self.distributed:
             # The scheduler places a multi-GPU task only on a worker whose GPU group has this size.
             config["contract"]["world_size"] = self.world_size
+        if self.case_weights is not None:
+            # Only weighted tasks carry the key, so unweighted configs and their digests are unchanged.
+            config["contract"]["case_weights"] = self.case_weights
         if "platform_support" in self.raw:
             config["platform_support"] = deepcopy(self.raw["platform_support"])
         return config
@@ -623,7 +669,8 @@ def _validate_span_evidence(evidence: Any, declaration: dict, axes: dict, var: l
 def _validate_workloads(workloads: Any, axes: dict, var: list[str], inputs: dict,
                         evidence: Any = None) -> dict | None:
     """Validate the cases; returns the production-range exemption summary when one is declared."""
-    obj = _mapping(workloads, "workloads", {"cases", "description", "performance_span"}, {"cases"})
+    obj = _mapping(workloads, "workloads", {"cases", "description", "performance_span", "weight_provenance"},
+                   {"cases"})
     declaration = _span_declaration(obj)
     cases = obj["cases"]
     if not isinstance(cases, list) or not cases:
@@ -631,9 +678,10 @@ def _validate_workloads(workloads: Any, axes: dict, var: list[str], inputs: dict
     ids, performance, boundaries = set(), [], {"minimum": set(), "non_power_of_two": set(), "unaligned": set()}
     scalar_names = {n for n, d in inputs.items() if d.get("kind") == "scalar"}
     seen_identities = set()
+    weighted = 0
     for case in cases:
-        case = _mapping(case, "workload case", {"id", "axes", "scalars", "checks", "source", "description"},
-                        {"id", "axes", "checks"})
+        case = _mapping(case, "workload case", {"id", "axes", "scalars", "checks", "source", "description",
+                                                "weight", "observed"}, {"id", "axes", "checks"})
         case_id = _text(case["id"], "case id")
         if not all(c.isalnum() or c in "_-." for c in case_id) or case_id in ids:
             raise TaskConfigError(f"Case ids must be unique [A-Za-z0-9_.-]: {case_id!r}")
@@ -656,6 +704,16 @@ def _validate_workloads(workloads: Any, axes: dict, var: list[str], inputs: dict
         seen_identities.add(identity)
         if "performance" in checks:
             performance.append({"id": case_id, "axes": values, "size": math.prod(values.values())})
+            if "weight" in case:
+                weighted += 1
+                if _number(case["weight"], f"case {case_id}.weight") <= 0:
+                    raise TaskConfigError(f"case {case_id}.weight must be positive")
+                if "observed" in case:
+                    _validate_observed(case["observed"], case_id, var)
+            elif "observed" in case:
+                raise TaskConfigError(f"case {case_id}: only weighted performance cases carry observed")
+        elif "weight" in case or "observed" in case:
+            raise TaskConfigError(f"case {case_id}: only performance cases carry a weight or observed")
         for name, value in values.items():
             step = axes[name].get("multiple_of", 1)
             units = value // step
@@ -670,7 +728,17 @@ def _validate_workloads(workloads: Any, axes: dict, var: list[str], inputs: dict
                               f"cases; found {len(performance)}")
     sizes = [case["size"] for case in performance]
     span = None
-    if declaration is not None:
+    if weighted:
+        if weighted != len(performance):
+            raise TaskConfigError(f"Either every performance case has a weight or none does; "
+                                  f"{weighted} of {len(performance)} have one")
+        _validate_weight_provenance(obj.get("weight_provenance"))
+        if declaration is not None:
+            raise TaskConfigError("A weighted task takes its performance cases from a recorded workload; "
+                                  "it does not also declare workloads.performance_span")
+    elif "weight_provenance" in obj:
+        raise TaskConfigError("workloads.weight_provenance is only for weighted performance cases")
+    elif declaration is not None:
         span = _validate_span_evidence(evidence, declaration, axes, var, performance)
     elif max(sizes) < MIN_SIZE_SPAN * min(sizes):
         raise TaskConfigError(f"Performance cases must span at least {MIN_SIZE_SPAN}x in var-axis size; "
@@ -698,6 +766,60 @@ def _unaligned_reachable(axis: dict) -> bool:
     low, high = max(-(-axis["min"] // step), UNALIGNED_BLOCK + 1), axis["max"] // step
     return low < high or (low == high and low % UNALIGNED_BLOCK != 0)
 
+
+def _validate_weight_provenance(value: Any) -> None:
+    """Where a weighted task's case weights come from and how much of the operator's GPU time they cover."""
+    if value is None:
+        raise TaskConfigError("Weighted performance cases need workloads.weight_provenance")
+    provenance = _mapping(value, "workloads.weight_provenance", WEIGHT_PROVENANCE_FIELDS,
+                          WEIGHT_PROVENANCE_REQUIRED)
+    for key in sorted(WEIGHT_PROVENANCE_FIELDS - {"coverage", "deployment", "corpus"}):
+        if key in provenance:
+            _text(provenance[key], f"workloads.weight_provenance.{key}")
+    for key in ("deployment", "corpus"):
+        if key in provenance:
+            _scalar_record(provenance[key], f"workloads.weight_provenance.{key}")
+    coverage = _number(provenance["coverage"], "workloads.weight_provenance.coverage")
+    if not MIN_WEIGHT_COVERAGE <= coverage <= 1:
+        raise TaskConfigError(f"workloads.weight_provenance.coverage must be between {MIN_WEIGHT_COVERAGE} "
+                              f"and 1: the performance cases must cover at least {MIN_WEIGHT_COVERAGE:.0%} of "
+                              f"the operator's recorded GPU time; found {coverage}")
+
+
+
+def _scalar_record(value: Any, where: str) -> None:
+    """A flat record of settings or counts: string keys, JSON scalar values."""
+    if not isinstance(value, dict) or not value or any(not isinstance(k, str) or not k for k in value):
+        raise TaskConfigError(f"{where} must be a nonempty mapping with string keys")
+    for key, item in value.items():
+        if item is not None and type(item) not in (str, int, float, bool):
+            raise TaskConfigError(f"{where}.{key} must be a string, number, boolean or null")
+        if type(item) is float and not math.isfinite(item):
+            raise TaskConfigError(f"{where}.{key} must be finite")
+
+
+def _validate_observed(value: Any, case_id: str, var: list[str]) -> None:
+    """What a weighted case stands for in the recorded workload: its phases, share of the time, merged shapes."""
+    where = f"case {case_id}.observed"
+    observed = _mapping(value, where, OBSERVED_FIELDS)
+    if "phases" in observed:
+        phases = observed["phases"]
+        if not isinstance(phases, list) or not phases:
+            raise TaskConfigError(f"{where}.phases must be a nonempty list")
+        for phase in phases:
+            _text(phase, f"{where}.phases[]")
+    if "time_share" in observed:
+        share = _number(observed["time_share"], f"{where}.time_share")
+        if not 0 < share <= 1:
+            raise TaskConfigError(f"{where}.time_share must be in (0, 1]")
+    if "members" in observed:
+        members = observed["members"]
+        if not isinstance(members, list) or not members:
+            raise TaskConfigError(f"{where}.members must be a nonempty list of var-axis shapes")
+        for member in members:
+            member = _mapping(member, f"{where}.members[]", set(var), set(var))
+            for name, size in member.items():
+                _int(size, f"{where}.members[].{name}", 0)
 
 def _distinct_representatives(groups: dict[str, set[str]]) -> dict | None:
     names = list(groups)
@@ -745,8 +867,10 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
     if baseline["entry"] != expected:
         raise TaskConfigError(f"baseline.entry must be {expected}")
     provenance = _mapping(baseline["provenance"], "baseline.provenance",
-                          {"source", "revision", "path", "license", "notes", "modifications"},
+                          {"source", "revision", "path", "license", "notes", "modifications", "code_objects"},
                           {"source", "revision", "path", "license"})
+    if "code_objects" in provenance:
+        _validate_code_objects(provenance["code_objects"], baseline["language"])
     for key in ("source", "revision", "license"):
         _text(provenance[key], f"baseline.provenance.{key}")
     paths = provenance["path"] if isinstance(provenance["path"], list) else [provenance["path"]]
@@ -774,12 +898,8 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
         _int(obj["timeout_s"], "timeout_s", 60)
     span = _validate_workloads(workloads, axes, var, interface["inputs"], span_evidence)
     for case in workloads["cases"]:
-        symbols_values = {name: (axis["value"] if axis["kind"] == "const" else case["axes"][name])
-                          for name, axis in axes.items()}
-        if "distributed" in obj:
-            symbols_values[RESERVED_SYMBOL] = obj["distributed"]["world_size"]
-        for name, expression in interface.get("derived_axes", {}).items():
-            symbols_values[name] = _evaluate(expression, symbols_values)
+        symbols_values = case_symbols(interface, case["axes"],
+                                      obj["distributed"]["world_size"] if "distributed" in obj else None)
         for name, declaration in [*interface["inputs"].items(), *interface["outputs"].items()]:
             for entry in declaration.get("shape", []):
                 _evaluate(entry, symbols_values)
@@ -818,6 +938,39 @@ def _unique_json(pairs):
     return result
 
 
+CODE_OBJECT_SUFFIX = ".co"
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _validate_code_objects(declared, language: str) -> None:
+    """``baseline.provenance.code_objects``: vendored AMDGPU code objects, by path and SHA256."""
+    if language != "asm":
+        raise TaskConfigError("baseline.provenance.code_objects is only for asm baselines")
+    if not isinstance(declared, dict) or not declared:
+        raise TaskConfigError("baseline.provenance.code_objects maps baseline/<file>.co paths to SHA256 hashes")
+    for path, digest in declared.items():
+        if (not isinstance(path, str) or not path.startswith(BASELINE_DIR + "/") or not path.endswith(CODE_OBJECT_SUFFIX)
+                or ".." in Path(path).parts):
+            raise TaskConfigError(f"code object {path!r} must be a {CODE_OBJECT_SUFFIX} file under {BASELINE_DIR}/")
+        if not isinstance(digest, str) or not _SHA256.match(digest):
+            raise TaskConfigError(f"code object {path} needs a lowercase hex SHA256")
+
+
+def verify_code_objects(contract: "TaskContract", root: Path) -> None:
+    """Every vendored code object is declared, present and matches its SHA256."""
+    declared = contract.code_objects
+    present = {p.relative_to(root).as_posix() for p in (Path(root) / BASELINE_DIR).rglob(f"*{CODE_OBJECT_SUFFIX}")}
+    if present - set(declared):
+        raise TaskConfigError(f"undeclared code objects in {BASELINE_DIR}/: {sorted(present - set(declared))[:4]}; "
+                              "declare each in baseline.provenance.code_objects")
+    for path, digest in declared.items():
+        file = Path(root) / path
+        if not file.is_file() or file.is_symlink():
+            raise TaskConfigError(f"declared code object {path} is missing")
+        if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+            raise TaskConfigError(f"code object {path} does not match its declared SHA256")
+
+
 def load_task_contract(task_file: Path, *, task_id: str) -> TaskContract:
     task_file = Path(task_file)
     root = task_file.parent
@@ -845,6 +998,7 @@ def load_task_contract(task_file: Path, *, task_id: str) -> TaskContract:
     for name, declaration in contract.raw["compare"].items():
         if "decode" in declaration:
             _check_task_function(root, declaration["decode"], f"compare.{name}.decode")
+    verify_code_objects(contract, root)
     return contract
 
 
@@ -957,7 +1111,10 @@ def _template(contract: TaskContract, language: str) -> str:
     imports = {"triton": "import torch\nimport triton\nimport triton.language as tl\n",
                "gluon": "import torch\nimport triton\nfrom triton.experimental import gluon\n"
                         "from triton.experimental.gluon import language as gl\n",
-               "flydsl": "import torch\nimport flydsl\n"}[language]
+               "flydsl": "import torch\nimport flydsl\n",
+               "asm": "import torch\nimport aka_asm\n\n"
+                      "# Load kernels from .s files in this directory at import time, for example\n"
+                      "# KERNEL = aka_asm.load(\"kernel.s\", \"my_kernel\"), and launch them from run().\n"}[language]
     return (f'"""{language} implementation of {operator}. {TEMPLATE_MARKER}\n\n'
             "Replace this template with kernels written in the target language and launch them\n"
             "from run(). See _aka_eval/CANDIDATE.md for the interface and rules.\n"
@@ -992,6 +1149,21 @@ def _candidate_document(contract: TaskContract, language: str) -> str:
         lines += [f"`{SOLUTION_DIR}/kernel.py` defines:", "", "```python", _signature(contract), "```", "",
                   "Other `.py` files in the directory form one flat package; import them relatively "
                   "(`from .helpers import ...`)."]
+        if language == "asm":
+            lines += ["", "Kernels are AMDGPU assembly in `.s` files in the same directory, assembled for "
+                      "the current GPU with ROCm `clang` and `ld.lld`. `run` may only allocate, take views "
+                      "and launch them through `aka_asm`:", "", "```python", "import aka_asm",
+                      'KERNEL = aka_asm.load("kernel.s", "my_kernel")          # at import time',
+                      "KERNEL.launch(grid=(gx, gy, gz), block=(256, 1, 1),     # in run()",
+                      "              args=[a, out, aka_asm.u32(n)], shared_bytes=0)", "```", "",
+                      "`grid` counts workgroups. Arguments are packed in order at their natural alignment: "
+                      "tensors as 64-bit device pointers, scalars only through `aka_asm.u32`, `i32`, `u64`, "
+                      "`i64` and `f32`. Each kernel's `.amdgpu_metadata` must declare the same arguments. "
+                      "`aka_asm` provides only `load`, `u32`, `i32`, `u64`, `i64`, `f32` and `AsmError`; any "
+                      "other attribute is rejected, and a loaded kernel offers only `launch`. "
+                      "`.incbin` and `.include` are not allowed, not even in a comment, and neither is "
+                      "`.altmacro`; no statement may start with a macro argument or build a directive name "
+                      "from one. Each kernel's whole source is in its `.s` file."]
     lines += ["", "## Interface", "", "| Name | Kind | Shape | Dtype |", "|---|---|---|---|"]
     for name, declaration in interface["inputs"].items():
         kind = "mutable input" if name in interface.get("mutable", []) else declaration["kind"] + " input"
@@ -1025,10 +1197,19 @@ def _candidate_document(contract: TaskContract, language: str) -> str:
         "- Correctness: each output must stay within the declared error bound of the high-precision "
         "reference on every workload, for two input draws and a repeated call on the same buffers.",
         *_multi_gpu_lines(contract),
+        "- On a single-GPU task, the final evaluation also runs sanitizers on the correctness cases: "
+        "PyTorch's caching allocator off (an access past a tensor faults), PyTorch's CUDA Sanitizer, a "
+        "symbolic bounds check of Triton/Gluon kernels, and static wait-hazard and simulated race checks "
+        "of the kernels you launch. A definite finding the baseline does not share stops performance scoring. "
+        "The bounds check reads the Triton source: an out-of-bounds address blocks even on a load whose "
+        "value is unused or that the compiler removes.",
         "", "## Commands", "", "```sh",
         f"python3 -m {EVAL_DIR}.evaluate candidate compile",
         f"python3 -m {EVAL_DIR}.evaluate candidate correctness",
         f"python3 -m {EVAL_DIR}.evaluate candidate performance",
+        "# out-of-bounds self-check with the caching allocators off",
+        "PYTORCH_NO_HIP_MEMORY_CACHING=1 AMD_PYTORCH_NO_CUDA_MEMORY_CACHING=1 HSA_DISABLE_FRAGMENT_ALLOCATOR=1 \\",
+        f"  python3 -m {EVAL_DIR}.evaluate candidate sanitize page_fault_guard",
         "```", ""]
     return "\n".join(lines)
 

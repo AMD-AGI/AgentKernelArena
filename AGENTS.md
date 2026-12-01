@@ -115,7 +115,7 @@ READMEs. It is the canonical task guide; inspect nearby tasks as well. Kernel
 tasks use schema v3: `tasks/<baseline_language>/<category>/<operator>/<scenario>/`
 holds the interface, a PyTorch reference, a vendored baseline and production workloads,
 and names no implementation language; the run configuration's `target_language`
-(`triton`, `gluon`, `hip` or `flydsl`) selects it. The serving tasks under
+(`triton`, `gluon`, `hip`, `flydsl` or `asm`) selects it. The serving tasks under
 `tasks/e2e/` keep their schema-v2 contract
 ([e2e kernel tasks](docs/how-to/e2e-kernel-tasks.md)). Adding a field to YAML
 alone does not implement the associated behavior.
@@ -190,9 +190,12 @@ prompt/post-processing routing, configuration, docs, and tests. A
 `src/module_registration.py` as the registry source of truth.
 
 Evaluation tools belong to the trusted evaluator control plane, not to agent
-skills or prompts. Keep them opt-in, isolated, capability-checked, attested, and
-fail-closed as described in `docs/how-to/use-evaluation-tools.md`. Do not claim
-that a candidate was analyzed merely because a tool exists or its sidecar ran.
+skills or prompts. Keep them isolated, capability-checked, attested, and
+fail-closed as described in `docs/how-to/use-evaluation-tools.md`. Schema-v3
+runs enable the default set in `src/eval_tools/defaults.py`; a tool joins it
+only after its positive controls and a baseline campaign pass on hardware, and
+anything else stays opt-in. Do not claim that a candidate was analyzed merely
+because a tool exists or its sidecar ran.
 
 ## Verification guide
 

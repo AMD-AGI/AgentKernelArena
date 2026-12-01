@@ -40,14 +40,15 @@ tasks/<baseline_language>/<category>/<operator>/<scenario>/
   reference.py
   inputs.py            # optional
   baseline/
-    kernel.py          # Triton, Gluon, FlyDSL or TileLang baseline
+    kernel.py          # Triton, Gluon, FlyDSL, TileLang or asm baseline
     kernel.hip         # or a HIP baseline (plus headers)
+    *.s, *.co          # asm only: assembly sources and hash-pinned vendored code objects
     LICENSE            # when the upstream license is not Apache-2.0
   README.md
 ```
 
 `<baseline_language>` is the task's `baseline.language` (`triton`, `gluon`,
-`hip`, `flydsl` or `tilelang`). It records what the vendored baseline is written
+`hip`, `flydsl`, `asm` or `tilelang`). It records what the vendored baseline is written
 in, not what a candidate must use: every target language can optimize every
 task. `<category>` is the task's `operator.category`, one of: activation,
 attention, convolution, elementwise, embedding, gemm, kv_cache, moe,
@@ -90,7 +91,7 @@ interface:
 distributed: {...}                       # optional: a multi-GPU task (see "Multi-GPU tasks")
 reference: {file: reference.py, symbol: reference}
 baseline:
-  language: triton                       # triton | gluon | hip | flydsl | tilelang
+  language: triton                       # triton | gluon | hip | flydsl | asm | tilelang
   entry: baseline/kernel.py              # baseline/kernel.hip for HIP
   provenance:
     source: vllm-project/vllm
@@ -257,11 +258,25 @@ The baseline is the code a candidate must beat. **All of it lives in the task.**
   the license is not Apache-2.0.
 - It may not import a production package (`aiter`, `vllm`, `sglang`,
   `sgl_kernel`, ...), call `torch.ops`, load a binary, read absolute paths or
-  spawn processes.
-- Assembly (`.co`) and Composable Kernel baselines cannot be vendored as source.
-  Write a functionally equivalent Triton baseline instead and say so in README.md.
-  A vendored or rewritten baseline may be slower than the production function;
-  it is still the task's baseline.
+  spawn processes. The one binary exception is an asm baseline's vendored code
+  objects, below.
+- **Assembly baselines** (`baseline.language: asm`). Production assembly kernels
+  (for example AITER's `hsa/gfx950/**/*.co`) ship only as code objects. Vendor
+  the code objects the scenario dispatches to under `baseline/`, and declare
+  each with its SHA256 in `baseline.provenance.code_objects`
+  (`baseline/<file>.co: <sha256>`); a task with an undeclared, missing or
+  mismatching code object does not load. `baseline/kernel.py` is an asm
+  implementation like a candidate's: it reproduces the production host-side
+  dispatch (kernel choice per shape, grid, kernel-argument layout, workspace
+  buffers) in Python and launches through `aka_asm.load("<file>.co", "<symbol>")`.
+  Record the upstream launcher it reproduces in `provenance.path` and the
+  translation in `provenance.modifications`. A candidate may keep loading a
+  vendored code object byte for byte (so a copy of the baseline is a valid
+  starting candidate); any other kernel must be `.s` source.
+- Composable Kernel baselines cannot be vendored as source. Write a functionally
+  equivalent Triton baseline instead and say so in README.md. A vendored or
+  rewritten baseline may be slower than the production function; it is still
+  the task's baseline.
 - Production dispatch logic and tuned configuration tables are part of the
   baseline when they are Python; copy them as is.
 - It implements the same entry point as a candidate (below), in its language.
@@ -290,7 +305,8 @@ it. The framework enforces, when it loads the task:
 - **4 to 16 performance cases**, whose var-axis size (the product of the var
   axes) spans at least **100×**, unless the task declares the production-range
   exemption below. One or two shapes let an agent tune for them alone; too many
-  lengthen every timing round.
+  lengthen every timing round. A weighted task replaces the span rule with a
+  coverage rule (below).
 - **Boundary correctness cases**, distinct ones: a var axis at its declared
   minimum, a var axis that is not a power of two, and a var axis that is not a
   multiple of 16 (in units of its `multiple_of`) and larger than 16. The last
@@ -365,6 +381,66 @@ endpoint case was not measured or takes the baseline under 10 µs;
 `QA-TIMING-FLOOR` still applies to every performance case. Held-out cases of an
 exempt task stay inside the observed range, and held-out performance cases
 inside the performance range.
+
+A weighted task (next section) takes its cases from a recorded workload and
+does not also declare `performance_span`.
+
+### Case weights
+
+By default every performance case counts equally in the task's speedup. When a
+recorded production workload shows which shapes the operator runs and how
+often, give each performance case a `weight` (how often its shapes run, for
+example calls per second) and declare where the weights come from in
+`weight_provenance`. The task's speedup is then the ratio of total times,
+`Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`: the time the workload spends in the
+operator before and after.
+
+```json
+{
+  "description": "GEMM shapes of an agentic serving trace, weighted by their GPU time.",
+  "weight_provenance": {
+    "kind": "agentx",
+    "source": "<corpus id>@<revision>",
+    "capture": "<capture id or path>",
+    "model": "<served model>",
+    "coverage": 0.85,
+    "weight_unit": "calls per second of the steady state, TP rank 0",
+    "deployment": {"image": "<image>", "tp_size": 8, "chunked_prefill_size": 16384, "page_size": 16},
+    "corpus": {"context_cap_tokens": 262144, "dropped_share": 0.12},
+    "description": "Per-kernel GPU time of the trace replayed on SGLang."
+  },
+  "cases": [
+    {"id": "m1", "axes": {"m": 1}, "checks": ["correctness"], "source": "decode, batch 1"},
+    {"id": "m32", "axes": {"m": 32}, "checks": ["correctness", "performance"], "weight": 5400,
+     "observed": {"phases": ["decode"], "time_share": 0.40, "members": [{"m": 24}, {"m": 32}]}, "source": "decode"},
+    {"id": "m16384", "axes": {"m": 16384}, "checks": ["correctness", "performance"], "weight": 12.5,
+     "observed": {"phases": ["prefill"], "time_share": 0.25, "members": [{"m": 16384}]}, "source": "prefill"}
+  ]
+}
+```
+
+The example is abbreviated; a task still needs 4 to 16 performance cases.
+
+- Give a weight to **every** performance case or to none. Correctness-only
+  cases have no weight. A weight is a positive number; only the ratios between
+  weights matter.
+- A weighted performance case may carry `observed`: its `phases`, its
+  `time_share` of the operator's recorded GPU time and the recorded shapes it
+  stands for (`members`). It documents the case and is not scored.
+- `weight_provenance` is required when the cases have weights and is not
+  allowed otherwise. `kind`, `source`, `capture` and `coverage` are required;
+  `model`, `description`, `weight_unit`, `deployment` (the serving settings)
+  and `corpus` (what the recording's context window dropped) are optional;
+  `deployment` and `corpus` are flat mappings of strings, numbers, booleans or
+  null.
+- `coverage` is the share of the operator's recorded GPU time that the
+  performance cases represent, from 0 to 1. It must be at least **0.8**
+  (`MIN_WEIGHT_COVERAGE` in `src/task_contract.py`). This rule replaces the 100×
+  span rule for a weighted task. The 4 to 16 case count and the 10 µs floor
+  still apply.
+- Use weights only with a recorded workload. Do not choose weights by hand.
+  [Derive task workloads from AgentX traces](agentx-workloads.md) produces
+  them from a serving capture.
 
 ## The candidate interface
 
@@ -445,8 +521,21 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   alternating the two input draws between samples and checking every timed
   sample's outputs.
 - **Scoring.** The per-case speedup is baseline time over candidate time; the
-  task's speedup is their geometric mean. Any failed correctness case scores 0.
-  The final evaluation remeasures the baseline next to the candidate.
+  task's speedup is their geometric mean. For a weighted task it is the
+  serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`; `baseline_perf.yaml` and
+  `optimized_perf.yaml` record each case's `weight`, and `task_result.yaml`
+  records `case_weights`. Any failed correctness case scores 0. The final
+  evaluation remeasures the baseline next to the candidate in alternating
+  runs and scores each case's mean; `task_result.yaml` records those runs'
+  case times as `interleaved_rounds`.
+- **Sanitizers.** On MI355X the final evaluation also runs the default
+  sanitizers between correctness and performance (see
+  [Default sanitizers for schema-v3 tasks](use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).
+  A gate's definite finding stops performance, so the candidate scores 0,
+  unless the baseline shares it. Keep the baseline clean in every lane: a
+  finding the baseline shares leaves that lane unable to protect the task.
+  The framework runs `python3 -m _aka_eval.evaluate {baseline|candidate}
+  sanitize LANE` itself.
 
 ## Multi-GPU tasks
 
@@ -603,7 +692,7 @@ emulated symmetric memory.
 ```yaml
 agent: {template: claude_code}
 target_gpu_model: MI355X
-target_language: triton            # triton | gluon | hip | flydsl
+target_language: triton            # triton | gluon | hip | flydsl | asm
 tasks:
   - triton/normalization                          # Triton-baseline normalization tasks
   - "*/attention"                                 # attention tasks of every baseline language
@@ -638,8 +727,8 @@ and a fix.
 
 1. Choose the operator and one scenario; collect its production shapes.
 2. Write `reference.py` in float64 PyTorch.
-3. Vendor the baseline into `baseline/` with provenance, or write a Triton
-   equivalent of an assembly/CK kernel. Wrap it in `run()`.
+3. Vendor the baseline into `baseline/` with provenance (an assembly baseline
+   with its hash-pinned code objects), or write a Triton equivalent of a CK kernel. Wrap it in `run()`.
 4. Write `task.yaml` and `workloads.json`; add `inputs.py` if needed.
 5. Check it loads: `python3 -c "from src.task_contract import load_task_contract;
    load_task_contract(Path('tasks/.../task.yaml'), task_id='...')"`.

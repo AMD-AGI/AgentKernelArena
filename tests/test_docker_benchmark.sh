@@ -79,6 +79,10 @@ docker() {
             image) [[ -f "$FAKE_RUNTIME_DIR/image-present" ]] || return 1 ;;
         esac
     fi
+    if [[ "${1:-}" == "image" && "${2:-}" == "inspect" && " $* " == *".Config.Labels"* ]]; then
+        printf '%s\n' "${FAKE_EVAL_TOOL_LABEL:-}"
+        return 0
+    fi
     if [[ "${1:-}" == "image" && "${2:-}" == "inspect" ]]; then
         local reference="${!#}"
         if [[ "$reference" == "$PINNED_GFX950_IMMUTABLE_IMAGE" ]]; then
@@ -368,6 +372,8 @@ DEEPSEEK_IMAGE="lmsysorg/sglang@sha256:e20849665c105d389ef91d23c0dc73931aaa6f020
 DEEPSEEK_CONFIG="$TEST_HOME/deepseek-config-image.yaml"
 cp "$ROOT/example_configs/quickstart_deepseek_harness_mi355x.yaml" "$DEEPSEEK_CONFIG"
 printf '\ndocker_image: %s\n' "$DEEPSEEK_IMAGE" >> "$DEEPSEEK_CONFIG"
+# Image selection only: keep the default sanitizer sidecars out of this argv.
+printf 'evaluation_tools: false\n' >> "$DEEPSEEK_CONFIG"
 IMAGE_TEST_HOME="$TEST_HOME/image-home"
 IMAGE_TEST_PREFIX="$TEST_HOME/image-node"
 mkdir -p "$IMAGE_TEST_HOME/.claude" "$IMAGE_TEST_PREFIX/bin"
@@ -471,6 +477,31 @@ assert_not_has "$ROOT" "${args[@]}"
 mapfile -t args < <(AKA_DOCKER_IMAGE_GFX1201=example.invalid/rdna:build \
     bash "$RUNNER" build-rdna4-image)
 assert_has "example.invalid/rdna:build" "${args[@]}"
+
+# Radeon PRO W7900 (gfx1100) runs the RDNA4 image with the same container-local
+# AITER paths, a container-local FlyDSL kernel cache (the host-home path is not
+# writable), and no gfx950 tmpfs mount.
+mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx1100)
+assert_has "agent-kernel-arena:rdna4-rocm10-v1" "${args[@]}"
+assert_has "AGENT_KERNEL_ARENA_GPU_ARCH=gfx1100" "${args[@]}"
+assert_has "PYTORCH_ROCM_ARCH=gfx1100" "${args[@]}"
+assert_has "AITER_ROOT_DIR=/tmp/aiter-root" "${args[@]}"
+assert_has "AITER_JIT_DIR=/tmp/aiter-jit" "${args[@]}"
+assert_has "FLYDSL_RUNTIME_CACHE_DIR=/tmp/flydsl-runtime-cache" "${args[@]}"
+assert_not_has "/tmp/aiter_configs:rw,uid=$(id -u),gid=$(id -g),mode=1777" "${args[@]}"
+mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx1100 AKA_CACHE_SUFFIX=worker-0)
+assert_has "AITER_JIT_DIR=/tmp/aiter-jit-worker-0" "${args[@]}"
+assert_has "FLYDSL_RUNTIME_CACHE_DIR=/tmp/flydsl-runtime-cache-worker-0" "${args[@]}"
+mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx1100 \
+    AKA_DOCKER_IMAGE_GFX1100=example.invalid/w7900:custom)
+assert_has "example.invalid/w7900:custom" "${args[@]}"
+# Other gfx11 parts have no image and are refused rather than given the W7900 one.
+if env HOME="$TEST_HOME" AKA_AGENTS=test-noop-agent AKA_GPU_ARCH=gfx1101 \
+    bash "$RUNNER" shell > "$TEST_HOME/gfx1101.out" 2> "$TEST_HOME/gfx1101.err"; then
+    fail "gfx1101 unexpectedly has a Docker image mapping"
+fi
+grep -q "No Docker image mapping for GPU arch 'gfx1101'" "$TEST_HOME/gfx1101.err" \
+    || fail "gfx1101 refusal does not name the unmapped architecture"
 
 # Image equality alone is insufficient: the selected architecture must be gfx950.
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx942 AKA_DOCKER_IMAGE="$PINNED_GFX950_IMAGE")
@@ -765,6 +796,15 @@ mapfile -t args < <(run_check_args \
 assert_has "codex" "${args[@]}"
 assert_not_has "claude_code" "${args[@]}"
 
+# The eval_only agent installs given files and runs no agent CLI, so the
+# config selects none and the check needs no container.
+EVAL_ONLY_CONFIG="$TEST_HOME/eval-only-config.yaml"
+printf 'agent:\n  template: eval_only\n  source_dir: solutions/example\n' > "$EVAL_ONLY_CONFIG"
+eval_only_output="$(run_check_args "$CODEX_HOME" "$EVAL_ONLY_CONFIG" AKA_NODE_PREFIX="$CODEX_PREFIX")" \
+    || fail "check-agents failed for the eval_only agent"
+[[ "$eval_only_output" == "agent.template eval_only needs no agent CLI; nothing to check" ]] \
+    || fail "unexpected eval_only check-agents output: $eval_only_output"
+
 # A natively installed Claude CLI is a launcher in ~/.local/bin that resolves
 # into ~/.local/share/claude/versions. Both sides of that symlink must be
 # mounted at the same absolute paths inside the container.
@@ -1020,6 +1060,69 @@ for override in \
     mapfile -t events < "$RUNTIME_DIR/events"
     [[ "${events[*]}" == run ]] || fail "override attempted automatic image setup: $override"
 done
+
+# The W7900 quickstart resolves to gfx1100 through its target_gpu_model and
+# builds the RDNA4 recipe on first use; host-selected modes do the same.
+for runtime_mode in shell smoke check-agents preflight run parallel-run; do
+    RUNTIME_DIR="$TEST_HOME/w7900-runtime-$runtime_mode"
+    mkdir -p "$RUNTIME_DIR"
+    RUNTIME_TEST_CONFIG=example_configs/quickstart_claude_w7900.yaml \
+        run_runtime_command "$runtime_mode" AKA_GPU_ARCH=gfx1100 || {
+        cat "$RUNTIME_DIR/stderr" >&2
+        fail "W7900 $runtime_mode failed on first use"
+    }
+    grep -q "Docker runtime: arch=gfx1100 image=agent-kernel-arena:rdna4-rocm10-v1" \
+        "$RUNTIME_DIR/stderr" || fail "W7900 $runtime_mode did not select the RDNA4 runtime"
+    [[ "$(awk '$0 == "build" {n++} END {print n+0}' "$RUNTIME_DIR/events")" == 1 ]] \
+        || fail "W7900 $runtime_mode built more than once"
+    mapfile -t args < "$RUNTIME_DIR/build-args"
+    assert_has "$ROOT/docker/rdna4/Dockerfile" "${args[@]}"
+    assert_has "$ROOT/docker/rdna4" "${args[@]}"
+    assert_has "agent-kernel-arena:rdna4-rocm10-v1" "${args[@]}"
+done
+# The first-use build tags the image the W7900 run selected, not a gfx1201 override.
+RUNTIME_DIR="$TEST_HOME/w7900-runtime-gfx1201-override"
+mkdir -p "$RUNTIME_DIR"
+RUNTIME_TEST_CONFIG=example_configs/quickstart_claude_w7900.yaml \
+    run_runtime_command run AKA_DOCKER_IMAGE_GFX1201=example.invalid/rdna:custom \
+    || fail "W7900 run with a gfx1201 image override failed"
+mapfile -t args < "$RUNTIME_DIR/build-args"
+assert_has "agent-kernel-arena:rdna4-rocm10-v1" "${args[@]}"
+assert_not_has "example.invalid/rdna:custom" "${args[@]}"
+# A config without target_gpu_model must not pick the W7900 image from the host default.
+RUNTIME_DIR="$TEST_HOME/w7900-runtime-preflight-rdna4"
+mkdir -p "$RUNTIME_DIR"
+run_runtime_command preflight AKA_GPU_ARCH=gfx1100 || fail "RDNA4 preflight failed"
+grep -q "Docker runtime: arch=gfx1201 image=agent-kernel-arena:rdna4-rocm10-v1" \
+    "$RUNTIME_DIR/stderr" || fail "RDNA4 config did not keep the RDNA4 runtime"
+RUNTIME_DIR="$TEST_HOME/w7900-runtime-build-failure"
+mkdir -p "$RUNTIME_DIR"
+if RUNTIME_TEST_CONFIG=example_configs/quickstart_claude_w7900.yaml \
+    run_runtime_command run FAKE_DOCKER_BUILD_STATUS=42; then
+    fail "failed W7900 build launched a run"
+fi
+grep -q "RDNA4 runtime build failed" "$RUNTIME_DIR/stderr" \
+    && grep -q "make docker-build-rdna4" "$RUNTIME_DIR/stderr" \
+    || fail "W7900 build failure does not name the RDNA4 make target"
+
+# Evaluation-tool sidecars remain gfx950-only: the W7900 runtime refuses them
+# after the preflight and before any sidecar or experiment container starts.
+if bash "$RUNNER" _verify_eval_tool_scoring_image gfx1100 agent-kernel-arena:rdna4-rocm10-v1 \
+    > "$TEST_HOME/w7900-sidecar.out" 2> "$TEST_HOME/w7900-sidecar.err"; then
+    fail "gfx1100 accepted evaluation-tool sidecars"
+fi
+grep -q "Evaluation-tool sidecars are verified only for gfx950" "$TEST_HOME/w7900-sidecar.err" \
+    || fail "gfx1100 sidecar refusal does not explain the gfx950 restriction"
+RUNTIME_DIR="$TEST_HOME/w7900-eval-tools"
+mkdir -p "$RUNTIME_DIR"
+if RUNTIME_TEST_CONFIG=example_configs/quickstart_claude_w7900.yaml \
+    run_runtime_command run AKA_EVAL_TOOLS=gpu_asan; then
+    fail "W7900 run started with evaluation tools"
+fi
+grep -q "verified only for gfx950" "$RUNTIME_DIR/stderr" \
+    || fail "W7900 evaluation-tool run was not refused for the gfx950 restriction"
+[[ "$(awk '$0 == "run" {n++} END {print n+0}' "$RUNTIME_DIR/events")" == 1 ]] \
+    || fail "W7900 evaluation-tool run launched more than the preflight container"
 
 # AGENTS=all is an explicit override and expands to all three first-class CLIs.
 ALL_HOME="$TEST_HOME/all-home"
@@ -1283,7 +1386,7 @@ fi
 # the scoring container: no network, no credentials, no privileged mode, and
 # only immutable input plus explicit scratch/artifact/socket writes.
 EVAL_FRAMEWORK_ROOT="/opt/aka-eval-tools"
-for eval_image in triton-fpsan gpu-asan rocjitsu hip-fpsan; do
+for eval_image in triton-fpsan gpu-asan rocjitsu hip-fpsan page-fault-guard csan tilelens; do
     eval_dockerfile="$ROOT/docker/eval-tools/$eval_image/Dockerfile"
     grep -Fq "COPY src/eval_tools $EVAL_FRAMEWORK_ROOT/src/eval_tools" "$eval_dockerfile" \
         || fail "$eval_dockerfile does not bake the evaluation framework"
@@ -1292,6 +1395,69 @@ for eval_image in triton-fpsan gpu-asan rocjitsu hip-fpsan; do
     grep -Fq "PYTHONPATH=$EVAL_FRAMEWORK_ROOT" "$eval_dockerfile" \
         || fail "$eval_dockerfile does not default imports to its baked framework"
 done
+# A config without an evaluation_tools section starts the default sanitizers on
+# gfx950 only, and only when it selects a schema-v3 kernel task; false or an
+# explicit list keeps full control.
+EVAL_DEFAULT_CONFIG="$TEST_HOME/eval-defaults.yaml"
+EVAL_V3_TASKS='tasks:\n  - triton/normalization/rms_norm/bf16_h8192\n'
+printf "$EVAL_V3_TASKS" > "$EVAL_DEFAULT_CONFIG"
+defaults_gfx950="$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950 | tr '\n' ' ')"
+[[ "$defaults_gfx950" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu " ]] \
+    || fail "default evaluation tools on gfx950 were: $defaults_gfx950"
+[[ -z "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx942)" ]] \
+    || fail "default evaluation tools must stay off on gfx942"
+printf 'tasks: []\nevaluation_tools: false\n' > "$EVAL_DEFAULT_CONFIG"
+[[ -z "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950)" ]] \
+    || fail "evaluation_tools: false must disable the default sanitizers"
+printf 'tasks: []\nevaluation_tools:\n  enabled: [gpu_asan, csan]\n' > "$EVAL_DEFAULT_CONFIG"
+[[ "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950 | tr '\n' ' ')" == "gpu_asan csan " ]] \
+    || fail "an explicit evaluation_tools.enabled list must be used as given"
+printf "${EVAL_V3_TASKS}agent:\n  template: qa_auditor\n" > "$EVAL_DEFAULT_CONFIG"
+[[ -z "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950)" ]] \
+    || fail "a QA-auditor run must not start the default sanitizers"
+# Serving tasks keep schema v2 and run on their own runtime image, where the
+# pinned-scoring-image check would stop the run: their configs start no defaults.
+for serving_config in e2e_qwen3_codex_mi355x e2e_qwen3_next_80b_codex_mi355x e2e_qwen3_smoke_mi355x; do
+    serving_tools="$(bash "$RUNNER" _resolve_eval_tools "$ROOT/example_configs/$serving_config.yaml" gfx950)"
+    [[ -z "$serving_tools" ]] \
+        || fail "serving config $serving_config must not start default sanitizers: $serving_tools"
+done
+printf 'tasks: []\n' > "$EVAL_DEFAULT_CONFIG"
+[[ -z "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950)" ]] \
+    || fail "a config that selects no schema-v3 kernel task must not start the defaults"
+# A quality-loop config audits schema-v3 tasks and keeps the defaults.
+qloop_tools="$(bash "$RUNNER" _resolve_eval_tools "$ROOT/example_configs/quality_loop_mi355x.yaml" gfx950 | tr '\n' ' ')"
+[[ "$qloop_tools" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu " ]] \
+    || fail "default evaluation tools for the quality loop were: $qloop_tools"
+
+# Each image runs its own copy of the tool sources: a default image whose
+# source label differs from this checkout is rebuilt, and an overridden one is
+# used as given with a warning.
+eval_digest="$(bash "$RUNNER" _eval_tool_source_digest page_fault_guard)"
+[[ "$eval_digest" =~ ^[0-9a-f]{64}$ ]] || fail "evaluation-tool source digest was: $eval_digest"
+[[ "$eval_digest" != "$(bash "$RUNNER" _eval_tool_source_digest tilelens)" ]] \
+    || fail "images with different Dockerfiles must have different source digests"
+EVAL_IMAGE_DIR="$TEST_HOME/eval-image"
+mkdir -p "$EVAL_IMAGE_DIR"
+touch "$EVAL_IMAGE_DIR/image-present"
+FAKE_RUNTIME_DIR="$EVAL_IMAGE_DIR" FAKE_EVAL_TOOL_LABEL="$eval_digest" \
+    bash "$RUNNER" _ensure_eval_tool_image page_fault_guard example.invalid/pfg:test >/dev/null 2>&1 \
+    || fail "a current evaluation-tool image was rejected"
+[[ ! -e "$EVAL_IMAGE_DIR/build-args" ]] || fail "a current evaluation-tool image was rebuilt"
+FAKE_RUNTIME_DIR="$EVAL_IMAGE_DIR" FAKE_EVAL_TOOL_LABEL="0000" \
+    bash "$RUNNER" _ensure_eval_tool_image page_fault_guard example.invalid/pfg:test >/dev/null 2>&1 \
+    || fail "a stale evaluation-tool image was not rebuilt"
+grep -Fxq "com.amd.agent-kernel-arena.eval-tool-source=$eval_digest" "$EVAL_IMAGE_DIR/build-args" \
+    || fail "a rebuilt evaluation-tool image does not carry its source label"
+rm -f "$EVAL_IMAGE_DIR/build-args"
+stale_warning="$(FAKE_RUNTIME_DIR="$EVAL_IMAGE_DIR" FAKE_EVAL_TOOL_LABEL="0000" \
+    AKA_EVAL_TOOL_IMAGE_PAGE_FAULT_GUARD=example.invalid/pfg:mine \
+    bash "$RUNNER" _ensure_eval_tool_image page_fault_guard example.invalid/pfg:mine 2>&1 >/dev/null)" \
+    || fail "an overridden evaluation-tool image was rejected"
+[[ ! -e "$EVAL_IMAGE_DIR/build-args" ]] || fail "an overridden evaluation-tool image was rebuilt"
+[[ "$stale_warning" == *"not built from this checkout's tool sources"* ]] \
+    || fail "a stale overridden evaluation-tool image gave no warning: $stale_warning"
+
 framework_record="$(
     env -u AKA_EVAL_TOOL_FRAMEWORK_ROOT PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 from pathlib import Path

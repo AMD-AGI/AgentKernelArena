@@ -30,12 +30,15 @@ repository.
       * :doc:`Check kernels with evaluation tools <how-to/use-evaluation-tools>`
       * :doc:`Run tasks in parallel across multiple GPUs <how-to/parallel-run>`
       * :doc:`Configure agents and models <how-to/agents>`
+      * :doc:`Evaluate a given implementation <how-to/evaluate-solution>`
       * :doc:`Task definition, schema, and authoring <how-to/add-task>`
       * :doc:`Optimize kernels through serving throughput <how-to/e2e-kernel-tasks>`
       * :doc:`Audit tasks with the QA auditor <how-to/qa-auditor>`
       * :doc:`Generate tasks from SIKL data <how-to/sikl-task-builder>`
       * :doc:`Repair tasks automatically <how-to/quality-loop>`
       * :doc:`Evaluate on held-out inputs <how-to/held-out-evaluation>`
+      * :doc:`Estimate roofline floors <how-to/roofline-floors>`
+      * :doc:`Derive task workloads from AgentX traces <how-to/agentx-workloads>`
 
    .. grid-item-card:: Examples
 

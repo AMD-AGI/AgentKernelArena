@@ -43,6 +43,7 @@ Choose a quickstart matching your physical GPU:
 | MI300X | [quickstart_claude_mi300x.yaml](example_configs/quickstart_claude_mi300x.yaml) |
 | MI325X | [quickstart_claude_mi325x.yaml](example_configs/quickstart_claude_mi325x.yaml) |
 | RDNA4 (`gfx1201`) | [quickstart_claude_rdna4.yaml](example_configs/quickstart_claude_rdna4.yaml) |
+| Radeon PRO W7900 (`gfx1100`) | [quickstart_claude_w7900.yaml](example_configs/quickstart_claude_w7900.yaml) |
 
 Triton, Gluon, HIP and FlyDSL are verified on MI355X (`gfx950`). Other architectures are implemented but unverified, and the shipped task declares `gfx950`; select a task whose `platform_support` includes your GPU. Check the [compatibility matrix](docs/reference/compatibility-matrix.md) for runtime requirements, additional hardware profiles and task-specific limits. GPU experiments run through Docker; Slurm/Spur launches that same workflow on an allocated compute node.
 
@@ -64,7 +65,7 @@ agent:
   budget_mode: time
   timeout_seconds: 3600
 
-target_language: triton   # triton | gluon | hip | flydsl
+target_language: triton   # triton | gluon | hip | flydsl | asm
 
 tasks:
   - triton/normalization/rms_norm/bf16_h8192
@@ -87,7 +88,7 @@ For each task, Arena preserves the baseline, runs the agent in a task workspace,
 
 The correctness reference defines valid output. The performance baseline supplies the timing comparison. They can be different implementations.
 
-For kernel tasks, each performance case is timed as a cold-cache CUDA graph (1 GiB cache flush before every replay). The final evaluation remeasures the baseline interleaved with the candidate, and the task's speedup is the geometric mean of the per-case speedups. A failed correctness case scores zero.
+For kernel tasks, each performance case is timed as a cold-cache CUDA graph (1 GiB cache flush before every replay). The final evaluation remeasures the baseline interleaved with the candidate, and the task's speedup is the geometric mean of the per-case speedups (for a task with case weights, the serving-weighted speedup `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`). A failed correctness case scores zero.
 
 ```text
 workspace_<gpu>_<agent>/run_<timestamp>/
@@ -166,6 +167,7 @@ Task workspaces preserve reproducibility and separate concurrent runs. The privi
 | Install the runtime and authenticate an agent | [Installation](docs/install/install.md) |
 | Run, select tasks or resume an experiment | [Run an experiment](docs/how-to/run-evaluation.md) |
 | Configure an agent, model or time budget | [Agents and models](docs/how-to/agents.md) |
+| Evaluate an existing kernel without an agent | [Evaluate a given implementation](docs/how-to/evaluate-solution.md) |
 | Run model-wide kernel optimization or an AgentX workload | [End-to-end tasks](docs/how-to/e2e-kernel-tasks.md) |
 | Spread tasks across GPUs or GPU groups | [Parallel execution](docs/how-to/parallel-run.md) |
 | Submit from a Slurm/Spur login node | [Cluster execution](docs/how-to/slurm-run.md) |

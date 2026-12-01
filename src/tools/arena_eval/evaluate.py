@@ -5,6 +5,10 @@ Run from the task workspace:
 
     python3 -m _aka_eval.evaluate validate-task
     python3 -m _aka_eval.evaluate {baseline|candidate} {compile|correctness|performance}
+    python3 -m _aka_eval.evaluate {baseline|candidate} sanitize LANE
+
+``sanitize`` is run by an evaluation-tool sidecar, never by the agent loop;
+see sanitize.py for its lanes.
 
 Every action prints exactly one ``ARENA_EVAL_RESULT=`` arena-eval-v1 line and
 exits nonzero on failure. The framework, not this script, decides acceptance,
@@ -119,6 +123,10 @@ def _load(contract: Contract, role: str, *, audit: bool, integrity=None):
     implementation = contract.implementation(role)
     sources = implementation_sources(implementation)
     evidence = {"language": implementation.language, "files": sorted(sources)}
+    if implementation.language == "asm":
+        from . import asm
+
+        built = len(asm.build_evidence()["files"])
     if audit:
         entry = Path(implementation.entry_file).relative_to(implementation.root).as_posix()
         if implementation.language == "hip":
@@ -134,8 +142,13 @@ def _load(contract: Contract, role: str, *, audit: bool, integrity=None):
     call = policy.audited_call(loaded.call, language=implementation.language, package=loaded.package,
                                role=role, enforce=audit, integrity=integrity)
     evidence["package"] = loaded.package
+    if implementation.language == "asm":
+        build = asm.build_evidence()
+        evidence["asm_build"] = {**build, "files": build["files"][built:]}
     if loaded.hip_op:
         evidence["hip_op"] = loaded.hip_op
+    if loaded.library:
+        evidence["library"] = loaded.library
     return call, evidence
 
 
@@ -327,11 +340,11 @@ def _role_calls(contract: Contract, role: str):
     return call, baseline_call, need_baseline, check
 
 
-def correctness_action(contract: Contract, role: str, rank=None) -> dict:
-    device = _device() if rank is None else rank.device
-    call, baseline_call, need_baseline, check = _role_calls(contract, role)
-    rows = []
-    for case in contract.cases:
+def check_cases(contract: Contract, role: str, call, baseline_call, need_baseline: bool, device,
+                cases=None, rank=None) -> tuple[list, list, set]:
+    """Run and check each case; a crash in one case is that case's failure (on one GPU)."""
+    rows, failures, kinds = [], [], set()
+    for case in contract.cases if cases is None else cases:
         row = case.identity()
         try:
             data = _CaseData(contract, case, device, baseline_call, need_baseline, rank)
@@ -349,8 +362,18 @@ def correctness_action(contract: Contract, role: str, rank=None) -> dict:
             row.update(status="FAIL", failure_kind="policy_violation" if "PyTorch operation" in str(exc)
                        or "kernel launch" in str(exc) or "launched kernels" in str(exc) else "execution_error",
                        metadata={"error": f"{type(exc).__name__}: {exc}"[:2000]})
+        if row["status"] == "FAIL":
+            failures.append(row["test_case_id"])
+            kinds.add(row["failure_kind"])
         rows.append(row)
-    if check is not None and all(row["status"] == "PASS" for row in rows):
+    return rows, failures, kinds
+
+
+def correctness_action(contract: Contract, role: str, rank=None) -> dict:
+    device = _device() if rank is None else rank.device
+    call, baseline_call, need_baseline, check = _role_calls(contract, role)
+    rows, failures, _kinds = check_cases(contract, role, call, baseline_call, need_baseline, device, rank=rank)
+    if check is not None and not failures:
         check("correctness")
     return correctness_report(role, rows)
 
@@ -476,19 +499,26 @@ def _multi_rank_action(contract: Contract, role: str, action: str) -> dict:
 
 
 def run(argv: list[str]) -> tuple[dict, int]:
+    from . import sanitize
+
+    lane = None
     if argv == ["validate-task"]:
         role, action = "task", "validate-task"
     elif len(argv) == 2 and argv[0] in ("baseline", "candidate") and argv[1] in ("compile", "correctness", "performance"):
         role, action = argv
+    elif len(argv) == 3 and argv[0] in ("baseline", "candidate") and argv[1] == "sanitize" and argv[2] in sanitize.LANES:
+        role, action, lane = argv
     else:
         return _report("task", "validate-task", "FAIL", [], f"Unknown action {argv}", "usage"), 2
     try:
         contract = load_contract()
         if action == "validate-task":
             report = validate_task(contract)
+        elif action == "sanitize":
+            report = sanitize.run_lane(contract, role, lane)
         elif action == "compile":
             report = compile_action(contract, role)
-        elif getattr(contract, "distributed", None) is not None:
+        elif contract.distributed is not None:
             report = _multi_rank_action(contract, role, action)
         elif action == "correctness":
             report = correctness_action(contract, role)

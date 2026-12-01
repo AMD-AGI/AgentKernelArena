@@ -26,8 +26,9 @@ ships quickstarts and specialized examples, including:
 | `example_configs/quickstart_claude_mi300a.yaml` | Claude Code RMSNorm task with the MI300A hardware profile (`gfx942`). |
 | `example_configs/quickstart_claude_mi355x.yaml` | One Claude Code RMSNorm task on MI355X (`gfx950`). |
 | `example_configs/benchmark_cursor_mi355x.yaml` | Cursor Agent over a whole task category on MI355X; use only after installing and authenticating Cursor Agent. |
-| `example_configs/evaluation_tools_advisory_mi355x.yaml` | Default-disabled template for experimental `gfx950` evaluation-tool sidecars. It still requires task-specific adapters before opt-in. |
+| `example_configs/evaluation_tools_advisory_mi355x.yaml` | Template with an explicit, disabled `evaluation_tools` section for task-declared adapters on `gfx950`. Schema-v3 runs need no section: the default sanitizers run without one. |
 | `example_configs/qa_audit_all_mi355x.yaml` | [QA audit](qa-auditor.md) of every task on MI355X. |
+| `example_configs/eval_only_mi355x.yaml` | Evaluate given implementation files on MI355X without an agent; see [Evaluate a given implementation](evaluate-solution.md). |
 | `example_configs/e2e_*_qa_mi355x.yaml` | QA audit of an end-to-end serving task. |
 
 For a first run, select the quickstart that matches the physical GPU:
@@ -59,7 +60,7 @@ use Cursor Agent. Install and authenticate Cursor before selecting it:
 agent:
   template: cursor          # one agent template per run
 
-target_language: triton     # triton | gluon | hip | flydsl
+target_language: triton     # triton | gluon | hip | flydsl | asm
 
 tasks:
   - triton/normalization/rms_norm/bf16_h8192
@@ -95,7 +96,7 @@ Quote an entry that starts with `*`: unquoted, YAML reads it as an alias.
 ### Select the target language
 
 Kernel tasks name no implementation language. Set `target_language` to
-`triton`, `gluon`, `hip` or `flydsl` for the run, or per task with a
+`triton`, `gluon`, `hip`, `flydsl` or `asm` for the run, or per task with a
 `{path, target_language}` entry, which overrides the run value. A kernel task
 with no language fails task discovery, and a task selected twice with different
 languages is rejected. The `qa_auditor` agent and the `tasks/e2e/` serving tasks
@@ -103,18 +104,37 @@ need no `target_language`.
 
 When the language equals the baseline's, the candidate starts as a copy of the
 baseline; otherwise it starts as an unimplemented template with the baseline as
-a read-only reference. All four languages are verified on MI355X (`gfx950`);
-other architectures are implemented but unverified. A language whose toolchain
+a read-only reference. All five languages are verified on MI355X (`gfx950`);
+other architectures are implemented but unverified.
+
+`asm` candidates write AMDGPU assembly. `solution/kernel.py` defines `run` and
+launches kernels from `.s` files beside it through the evaluator's `aka_asm`
+helper: `aka_asm.load("kernel.s", "symbol")` assembles a file with the image's
+ROCm `clang` and `ld.lld` for the current GPU and loads it, and
+`kernel.launch(grid=, block=, args=)` launches it on the current stream, where
+CUDA-graph timing captures it. `aka_asm` is a facade that exposes only `load`,
+the typed scalars and `AsmError`; the evaluator keeps its internals, launch
+records and build evidence private, and loads only audited `.s` text and the
+baseline's hash-pinned code objects. Each load assembles in a new private
+directory; a code object found on disk is never reused. The audit allows only
+`.py` and `.s` files and rejects `.incbin`/`.include` anywhere in a source,
+`.altmacro`, and statements that start with a macro argument or build a directive
+name from one, so no macro expansion can produce those directives. The runtime
+rules are those of the other Python languages, and every call must launch an
+assembly kernel. The agent-facing guide is
+`src/prompts/cheatsheet/asm_cheatsheet.md`. A language whose toolchain
 is missing fails the run before it starts. See the
 [task contract](add-task.md#run-configuration).
 
 See [Configuration and API reference](../reference/api-reference.md) for the full
 set of run-configuration fields.
 
-Optional sanitizer and analysis sidecars run after ordinary correctness and
-before performance. They are disabled by default, verified only on `gfx950`,
-and require language/task-specific adapters. See [Check kernels with evaluation
-tools](use-evaluation-tools.md) before enabling them.
+Sanitizer sidecars run after ordinary correctness and before performance. On
+MI355X (`gfx950`) a run configuration without an `evaluation_tools` section
+runs the default schema-v3 set; the runner builds any missing sidecar image on
+first use, which needs network access, and stops the run if a build fails.
+Set `evaluation_tools: false` to turn it off. See [Check kernels
+with evaluation tools](use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks).
 
 ## Start a run
 
@@ -219,7 +239,9 @@ aggregates a `qa_summary.json`. See [Audit tasks with the QA auditor](qa-auditor
 
 For kernel tasks the final evaluation remeasures the baseline interleaved with
 the candidate under cold-cache CUDA-graph timing, and the task's speedup is the
-geometric mean of its performance cases' speedups.
+geometric mean of its performance cases' speedups (a task with
+[case weights](add-task.md#case-weights) uses the serving-weighted speedup,
+the ratio of total weighted times).
 
 Candidate code runs in the evaluator's process, so the static audit cannot rule
 out every reflective change to the code that times and judges it. The evaluator
