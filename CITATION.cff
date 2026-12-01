@@ -6,7 +6,7 @@ message: >-
 title: AgentKernelArena
 type: software
 abstract: >-
-  An RL-ready environment for evaluating GPU kernel optimization agents with
+  An RL environment for GPU kernel optimization agents, with
   isolated workspaces, gated compilation, correctness and performance checks,
   centralized scoring and held-out generalization testing.
 authors:

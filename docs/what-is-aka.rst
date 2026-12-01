@@ -1,5 +1,5 @@
 .. meta::
-   :description: Learn how AgentKernelArena supports controlled A/B experiments and RL-ready reward signals for GPU kernel agents.
+   :description: Learn how AgentKernelArena serves as an RL environment and supports controlled A/B experiments for GPU kernel agents.
    :keywords: AgentKernelArena, A/B testing, agent reinforcement learning, GPU kernel optimization, AI agents, ROCm, HIP, Triton, AMD
 
 *************************
@@ -43,8 +43,9 @@ AgentKernelArena includes the following key features.
 
 * **Controlled A/B testing**: Compare a baseline with a treatment that changes a
   model, prompt, MCP server, skill, tool, memory strategy, or agent policy.
-* **RL-ready feedback**: Export compilation, correctness, timing, speedup, and
-  score fields for use by external reinforcement-learning systems.
+* **RL environment**: Export compilation and correctness results, timing,
+  speedup, and a bounded reward score for external reinforcement-learning
+  systems.
 * **Agent integrations**: CLI integrations include Cursor, Claude Code, Codex and
   DeepSeek Harness. GEAK and KernelForge have separate setup requirements. See
   :doc:`the agent guide <how-to/agents>` for selectable templates and support
