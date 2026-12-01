@@ -9,6 +9,36 @@ myst:
 
 This topic summarizes the features available in each AgentKernelArena release. For the hardware and software versions validated for a release, see the [Compatibility matrix](compatibility-matrix.md).
 
+## Unreleased
+
+- The amortized timing's consistency bound measures the single-call reference
+  on the timed draws a second time before it fails a case, and the lower of the
+  two references decides (`single_call_timed_draws_first_ms` and
+  `single_call_timed_draws_retry_ms` in the case metadata). On MI355X, a slow
+  reference stage (25 and 99 us where other runs of the same cases measured 14
+  and 66 us) had failed the exact-copy candidate or the baseline of four kernel
+  tasks. A call that does less work in the amortized samples stays below both
+  references and still fails. See
+  [Performance measurement methodology](benchmark-methodology.md).
+- `triton/sampling/apply_penalties/f32_v151936` draws its frequency penalties
+  from 0.1, 0.3 and 0.45 instead of 0.1, 0.3 and 0.5. Its input seeds changed
+  when the task moved to its schema-v3 path, and the new draws left more than
+  half of one case's frequency penalties exactly representable in bfloat16,
+  which the QA auditor's input check rejects. Its scores are not comparable
+  with 1.0.0.
+- Known issue: on MI355X, `flydsl/attention/paged_attention_decode_swa/fp8kv_q16_kv1_d128_p1024_w256`
+  sometimes fails a performance action with NaN or wrong rows in one call. The
+  baseline and an exact copy of it fail alike: in 1 to 2% of repeated
+  performance actions on a GPU of their own, in 2 of 4 QA runs, and in most
+  actions when another process runs on the same GPU. Alone on a GPU, 1.6
+  million standalone calls (eager and graph replay, with constant or alternating
+  inputs) gave bitwise-identical results. Waiting for the staged input copies,
+  disabling SDMA copies, giving each graph its own memory pool and serializing
+  kernel launches did not remove the failures. The kernel pair appears to
+  depend on how its work is scheduled; the cause is not known yet. Until it is
+  fixed, a QA run of this task under rubric `2026-12-01.2` passes or fails by
+  chance, so a `PASS` does not qualify it.
+
 ## AgentKernelArena 1.0.0
 
 AgentKernelArena 1.0.0 rebuilds the kernel suite on schema-v3 tasks. Each task
