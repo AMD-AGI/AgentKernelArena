@@ -487,6 +487,23 @@ def test_an_initial_failure_redacts_before_cutting_and_reads_only_the_latest_att
     assert "stale" not in json.dumps(findings[0].evidence)
 
 
+def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadlines_as_action_errors():
+    rows = [{"test_case_id": f"c{i}", "status": "FAIL", "failure_kind": "execution_error",
+             "metadata": {"error": f"GET https://store.example/w{i}?X-Amz-Signature=abc{i}&token=t{i} failed"}}
+            for i in range(16)]
+    context = _context(accepted=False, errors=["Baseline performance: 16 case(s) failed"])
+    context["actions"] = [_failed("performance", rows)]
+    assert len(deterministic.initial_failures(context)) == 8 and len(deterministic.initial_failures(context, 1)) == 1
+    failed = deterministic.initial_failures(context)
+    assert failed[0]["reason"] == "GET https://store.example/w0?[REDACTED] failed"
+    assert not any("abc" in item["reason"] or "token=" in item["reason"] for item in failed)
+
+    deadline = "candidate.performance exceeded its 600s action deadline"
+    context["actions"] = [_rejected("performance", deadline, {"failure_kind": "execution_error", "reason": "x"})]
+    assert deterministic.initial_failures(context) == [
+        {"role": "candidate", "action": "performance", "failure_kind": "action_error", "reason": deadline}]
+
+
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     """The framework merges an action's commands, so a serving runner's failure_category sits under
     metadata.commands of the recorded result."""

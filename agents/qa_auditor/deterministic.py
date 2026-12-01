@@ -224,18 +224,21 @@ def single_call_ms(row: dict):
 NONFINITE_SENTINEL = 1e299
 # The whole user-info part of a URL authority: user:password@, token@ or token:@.
 _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
+# A URL's query, which can carry a signature or an access token (?X-Amz-Signature=..., ?access_token=...).
+_URL_QUERY = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#]*)\?[^\s#]*")
 
 
 def _redact(text: str) -> str:
     """Remove credentials from command diagnostics before they enter the report and the review prompt:
-    values of secret environment variables, bearer tokens and credentials in URLs."""
+    values of secret environment variables, bearer tokens, and the user-info and query of URLs."""
     from agents.stream_log import _BEARER, _SECRET_ENV
 
     for value in sorted({value for key, value in os.environ.items() if _SECRET_ENV.search(key)
                          and isinstance(value, str) and len(value) >= 6}, key=len, reverse=True):
         text = text.replace(value, "[REDACTED]")
     text = _BEARER.sub("Bearer [REDACTED]", text)
-    return _URL_CREDENTIALS.sub(r"\1[REDACTED]@", text)
+    text = _URL_CREDENTIALS.sub(r"\1[REDACTED]@", text)
+    return _URL_QUERY.sub(r"\1?[REDACTED]", text)
 
 
 def _clean(value, limit: int) -> str:
@@ -394,7 +397,10 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
         if not isinstance(result, dict):
             if record.get("execution_error"):
                 error = str(record["execution_error"])
-                reported = _reported_result(record, context)
+                # Only an evidence-validation error leaves a command report worth promoting; a deadline
+                # that expired after a valid report stays an action error.
+                rejected = error.startswith(f"Invalid {record.get('role')}.{record.get('action')} evidence:")
+                reported = _reported_result(record, context) if rejected else None
                 kind = reported and (reported.get("failure_kind") or _failure_category(reported))
                 if reported and (reported.get("reason") or kind):
                     # Lead with the command's own failure; the framework's rejection can be a long case list.
@@ -421,11 +427,12 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
         if not rows:
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "failure_kind": fallback_kind, "reason": result.get("reason") or ""})
+    failed = failed[:limit]
     for item in failed:
-        for key, limit in (("role", 40), ("action", 40), ("case", 200), ("failure_kind", 80), ("reason", 300)):
+        for key, width in (("role", 40), ("action", 40), ("case", 200), ("failure_kind", 80), ("reason", 300)):
             if item.get(key) is not None:
-                item[key] = _clean(item[key], limit)
-    return failed[:limit]
+                item[key] = _clean(item[key], width)
+    return failed
 
 
 def check_initial(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
