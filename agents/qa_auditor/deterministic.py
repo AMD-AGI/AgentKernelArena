@@ -233,9 +233,10 @@ _QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
 _AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*)[^\r\n]*")
 _BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
 # key=value or key: value whose key names a credential (access_token=..., api_key: ..., password=...),
-# with the key and the value bare or quoted as in JSON and Python reprs ({"hf_token": "..."}).
+# bare or quoted as in JSON and Python reprs. A serialized value's end is ambiguous (bytes literals,
+# escaped quotes), so the rest of the line after such a key is cleared.
 _SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:token|secret|password|passwd|api[_-]?key|signature|credential)\b)"
-                          r"([\"']?\s*[=:]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s\"'&,;}\]]+)")
+                          r"([\"']?\s*[=:]\s*)[^\r\n]*")
 
 
 def _redact(text: str) -> str:

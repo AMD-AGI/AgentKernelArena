@@ -511,13 +511,14 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     ("sent Proxy-Authorization: Negotiate YIIabc123", "sent Proxy-Authorization: [REDACTED]"),
     ("Cookie: session=abc123; theme=dark", "Cookie: [REDACTED]"),
     ("retry with Basic dXNlcjpwYXNzd29yZA== header", "retry with Basic [REDACTED] header"),
-    ("config api_key=abc123 hf_token: 'xyz789' password=p", "config api_key=[REDACTED] hf_token: [REDACTED] password=[REDACTED]"),
+    ("config api_key=abc123 hf_token: 'xyz789'\npassword=p", "config api_key=[REDACTED]\npassword=[REDACTED]"),
     ("max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens", "max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens"),
     ("sample 3: out (sqnr, sqnr_db 12.5) failed", "sample 3: out (sqnr, sqnr_db 12.5) failed"),
     ("""{'Cookie': 'session=example', 'api_key': 'example'}""", """{'Cookie': [REDACTED]"""),
     ("""{"Authorization": "Basic abc", "x": 1}""", """{"Authorization": [REDACTED]"""),
-    ("""{"hf_token": "a b c", "n": 1} and {'client_secret': 'xyz', 'n': 2}""",
-     """{"hf_token": [REDACTED], "n": 1} and {'client_secret': [REDACTED], 'n': 2}"""),
+    ("""{"hf_token": "a b c", "n": 1}""", """{"hf_token": [REDACTED]"""),
+    ("""{'api_key': b'example-value', 'n': 2}""", """{'api_key': [REDACTED]"""),
+    ("""{"password": "ab\\"cd-rest", "n": 3}""", """{"password": [REDACTED]"""),
 ])
 def test_diagnostics_redact_credential_formats(text, expected):
     assert deterministic._redact(text) == expected
