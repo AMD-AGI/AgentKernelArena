@@ -229,14 +229,15 @@ _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
 # (GET /weights?X-Amz-Signature=...): it can carry a signature or an access token.
 _QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
 # Authorization, Proxy-Authorization and Cookie header values, whatever their scheme, also as a quoted
-# JSON or Python key ({'Cookie': ...}); the value is cleared to the end of the line.
-_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*)[^\r\n]*")
+# JSON or Python key ({'Cookie': ...}). Where such a value ends is ambiguous (continuation lines,
+# pretty-printed structures), so everything after the key is cleared.
+_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*)[\s\S]*")
 _BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
 # key=value or key: value whose key names a credential (access_token=..., api_key: ..., password=...),
 # bare or quoted as in JSON and Python reprs. A serialized value's end is ambiguous (bytes literals,
-# escaped quotes), so the rest of the line after such a key is cleared.
+# escaped quotes, multi-line lists), so everything after such a key is cleared.
 _SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:token|secret|password|passwd|api[_-]?key|signature|credential)\b)"
-                          r"([\"']?\s*[=:]\s*)[^\r\n]*")
+                          r"([\"']?\s*[=:]\s*)[\s\S]*")
 
 
 def _redact(text: str) -> str:
@@ -462,13 +463,13 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
             failed = initial_failures(context)
         except Exception:  # noqa: BLE001 - the finding blocks either way; its detail is diagnostic only
             failed = []
-        notes = []
-        for item in failed[:4]:
-            where = f"{item['role']} {item['action']}" + (f" {item['case']}" if item.get("case") else "")
-            notes.append(f"{where}: {item['failure_kind'] or 'failed'}"
-                         + (f" ({item['reason']})" if item.get("reason") else ""))
+        # The detail names only what stays the same when the same case fails again for the same reason
+        # (the quality loop keys its repair findings on it); the reasons, with their samples, draws and
+        # times, are under evidence.failed.
+        notes = [f"{item['role']} {item['action']}" + (f" {item['case']}" if item.get("case") else "")
+                 + f": {item['failure_kind'] or 'failed'}" for item in failed[:4]]
         if notes:
-            detail += ". Failed: " + "; ".join(notes)
+            detail += ". Failed: " + "; ".join(notes) + " (reasons under evidence.failed)"
         findings.append(Finding("QA-INITIAL", detail[:2000], {"failed": failed} if failed else {}))
         return
     if contract_raw is None:

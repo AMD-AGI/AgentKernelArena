@@ -314,10 +314,9 @@ def test_an_initial_failure_names_each_failed_case_and_its_kind():
     assert failed[0]["reason"] == ("sample 7, call 2, draw 1: out (nonfinite_mismatches 2048, mismatched_elements 4096) failed "
                                    "(1 failure record(s) kept, from 1 sample(s))")
     assert failed[1]["reason"] == consistency and failed[2]["reason"] == "RuntimeError: invalid replay time"
-    assert detail.startswith("Initial candidate performance: 3 case(s) failed")
-    assert "candidate performance a: numerical_mismatch (sample 7, call 2, draw 1: out" in detail
-    assert "candidate performance b: unverifiable_measurement (amortized median" in detail
-    assert "candidate compile: action_error (timed out)" in detail
+    assert detail == ("Initial candidate performance: 3 case(s) failed: ['a', 'b', 'c']. Failed: candidate performance "
+                      "a: numerical_mismatch; candidate performance b: unverifiable_measurement; candidate performance "
+                      "c: execution_error; candidate compile: action_error (reasons under evidence.failed)")
 
     findings = []
     deterministic.check_initial(_context(accepted=False, errors=["baseline compile failed"]) | {"actions": []},
@@ -511,7 +510,8 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     ("sent Proxy-Authorization: Negotiate YIIabc123", "sent Proxy-Authorization: [REDACTED]"),
     ("Cookie: session=abc123; theme=dark", "Cookie: [REDACTED]"),
     ("retry with Basic dXNlcjpwYXNzd29yZA== header", "retry with Basic [REDACTED] header"),
-    ("config api_key=abc123 hf_token: 'xyz789'\npassword=p", "config api_key=[REDACTED]\npassword=[REDACTED]"),
+    ("config api_key=abc123 hf_token: 'xyz789'\npassword=p", "config api_key=[REDACTED]"),
+    ("startup failed: {\n  'api_key': [\n    'k1',\n    'k2'\n  ]\n}", "startup failed: {\n  'api_key': [REDACTED]"),
     ("max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens", "max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens"),
     ("sample 3: out (sqnr, sqnr_db 12.5) failed", "sample 3: out (sqnr, sqnr_db 12.5) failed"),
     ("""{'Cookie': 'session=example', 'api_key': 'example'}""", """{'Cookie': [REDACTED]"""),
@@ -527,6 +527,25 @@ def test_diagnostics_redact_credential_formats(text, expected):
 def test_only_the_exact_sentinel_reads_as_non_finite():
     assert deterministic._output_note("out", {"peak_bound_multiple": 2e299, "sqnr_db": 1e300}) == \
         "out (peak_bound_multiple 2e+299, sqnr_db non-finite)"
+
+
+def test_the_same_initial_failure_keeps_its_repair_key_across_measurements():
+    """The quality loop keys repair findings on the detail; samples, draws and times stay in the evidence."""
+    from agents.quality_loop.repair_policy import finding_key
+
+    keys = set()
+    for sample, draw, ms in ((7, 1, 0.025), (31, 5, 0.031)):
+        context = _context(accepted=False, errors=["Initial candidate performance: 1 case(s) failed: ['a']"])
+        context["actions"] = [_failed("performance", [
+            {"test_case_id": "a", "status": "FAIL", "failure_kind": "unverifiable_measurement",
+             "metadata": {"measured_output_failures": [{"consistency": f"amortized median {ms} us is below ..."}]}},
+            {"test_case_id": "b", "status": "FAIL", "failure_kind": "numerical_mismatch",
+             "metadata": {"measured_output_failures": [{"sample": sample, "draw": draw, "outputs": {}}]}}])]
+        findings: list = []
+        deterministic.check_initial(context, None, findings)
+        keys.add(finding_key(findings[0].to_mapping()))
+        assert str(sample) in json.dumps(findings[0].evidence)
+    assert len(keys) == 1
 
 
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
@@ -545,7 +564,7 @@ def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
                                                "failure_kind": "model_numerical",
                                                "reason": "AssertionError: bad tokens"}]
     assert findings[0].detail.endswith(". Failed: baseline correctness serve: model_numerical "
-                                       "(AssertionError: bad tokens)")
+                                       "(reasons under evidence.failed)")
 
 
 def test_an_accepted_diagnostic_baseline_failure_does_not_crowd_out_the_blocker():
