@@ -376,6 +376,15 @@ def test_an_initial_failure_reads_every_report_shape():
     assert findings[0].detail.count("; baseline ") == 3  # the detail names the first four, the evidence eight
 
 
+def _rejected(action: str, error: str, report: dict, *, returncode: int = 1, lines: int = 1) -> dict:
+    """An action whose evidence the framework rejected, with the command's own report line(s)."""
+    line = "ARENA_EVAL_RESULT=" + json.dumps({"protocol": "arena-eval-v1", "role": "candidate", "action": action,
+                                              "status": "FAIL", "cases": [], **report})
+    return {"role": "candidate", "action": action, "phase": "task_validation", "execution_error": error,
+            "commands": [{"argv": ["python"], "returncode": returncode, "stdout": "warming up\n" + "\n".join(
+                [line] * lines), "stderr": "", "elapsed_s": 1.0}]}
+
+
 def test_an_initial_failure_explains_bias_ranks_rejected_evidence_and_odd_shapes(monkeypatch):
     bias = {"passed": False, "bound": "baseline_relative", "nonfinite_mismatches": 0, "mismatched_elements": 0,
             "violation_fraction": 0.0, "peak_bound_multiple": 0.8, "bias_z_score": 9.5}
@@ -393,9 +402,7 @@ def test_an_initial_failure_explains_bias_ranks_rejected_evidence_and_odd_shapes
             {"test_case_id": "odd", "status": "FAIL", "failure_kind": "numerical_mismatch",
              "metadata": {"ranks_disagree": True, "measured_output_failures": [{"sample": {"x": 1}, "outputs": []}]}}],
                 reason="3 case(s) failed"),
-        {"role": "candidate", "action": "performance", "phase": "task_validation", "execution_error": rejected,
-         "commands": [{"stdout": "warming up\nARENA_EVAL_RESULT=" + json.dumps(
-             {"status": "FAIL", "failure_kind": "execution_error", "reason": "rank 3: HIP error"}), "stderr": ""}]},
+        _rejected("performance", rejected, {"failure_kind": "execution_error", "reason": "rank 3: HIP error"}),
     ]
     findings: list = []
     deterministic.check_initial(context, None, findings)
@@ -421,6 +428,38 @@ def test_an_initial_failure_explains_bias_ranks_rejected_evidence_and_odd_shapes
     deterministic.check_initial(context, None, findings)
     assert [item.check_id for item in findings] == ["QA-INITIAL"]
     assert findings[0].detail == "Baseline performance: 3 case(s) failed" and findings[0].evidence == {}
+
+
+def test_an_initial_failure_attributes_only_a_valid_rejected_report_and_redacts_credentials(monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "hf_secretvalue123")
+    error = "Invalid candidate.correctness evidence: missing cases c0"
+    context = _context(accepted=False, errors=["Initial candidate correctness: fetch failed with hf_secretvalue123"])
+    context["actions"] = [
+        # A serving runner that failed before its case row existed reports a category, not a kind.
+        _rejected("correctness", error, {"reason": "OSError: GET https://user:pw@hub.example/x failed",
+                                         "metadata": {"failure_category": "infrastructure"}}),
+        # Two result lines, or an exit code that contradicts the report: nothing to attribute.
+        _rejected("correctness", error, {"failure_kind": "execution_error", "reason": "x"}, lines=2),
+        _rejected("correctness", error, {"failure_kind": "execution_error", "reason": "x"}, returncode=0),
+        {"result": _failed("performance", [
+            {"test_case_id": "c1", "status": "FAIL", "failure_kind": "execution_error",
+             "metadata": {"error": "RuntimeError: Authorization: Bearer abc.def-123 rejected"}},
+            {"test_case_id": "c2", "status": "FAIL", "failure_kind": "numerical_mismatch",
+             "metadata": {"measured_output_failures": [{"sample": 1, "outputs": {"out": {
+                 "passed": False, "bound": "sqnr", "sqnr_db": 1e300, "peak_bound_multiple": 1e300}}}]}}],
+            reason="2 case(s) failed")["result"]},
+    ]
+    findings: list = []
+    deterministic.check_initial(context, None, findings)
+    failed = findings[0].evidence["failed"]
+    assert failed[0]["failure_kind"] == "infrastructure"
+    assert failed[0]["reason"].startswith("OSError: GET https://[REDACTED]@hub.example/x failed (evidence rejected:")
+    assert [item["failure_kind"] for item in failed[1:3]] == ["action_error", "action_error"]
+    assert failed[1]["reason"] == failed[2]["reason"] == error
+    assert failed[3]["reason"] == "RuntimeError: Authorization: Bearer [REDACTED] rejected"
+    assert failed[4]["reason"].startswith("sample 1: out (sqnr, peak_bound_multiple non-finite, sqnr_db non-finite)")
+    assert "hf_secretvalue123" not in findings[0].detail and "[REDACTED]" in findings[0].detail
+    assert "pw@" not in json.dumps(findings[0].evidence) and "abc.def-123" not in findings[0].detail
 
 
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():

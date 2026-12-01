@@ -172,7 +172,10 @@ A multi-GPU case names the failing rank. A serving task's case gives its
 runner's reason, with the runner's failure category (for example
 `model_numerical`) as the kind. A failed baseline correctness action that a
 `diagnostic` correctness policy accepted did not stop the task and is not
-listed.
+listed. Reasons are cleared of known credentials (values of secret environment
+variables, bearer tokens and credentials in URLs) before they enter the report
+and the review prompt, and a value the evaluator wrote as `1e300` (an infinite
+peak, an SQNR of minus infinity) is shown as non-finite.
 
 ## The counterexample rule
 

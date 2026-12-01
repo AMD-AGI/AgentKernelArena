@@ -220,6 +220,23 @@ def single_call_ms(row: dict):
     return row.get("execution_time_ms")
 
 
+# The evaluator's metrics write a non-finite value (an SQNR of -inf, an infinite peak) as 1e300.
+NONFINITE_SENTINEL = 1e299
+_URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
+
+
+def _redact(text: str) -> str:
+    """Remove credentials from command diagnostics before they enter the report and the review prompt:
+    values of secret environment variables, bearer tokens and credentials in URLs."""
+    from agents.stream_log import _BEARER, _SECRET_ENV
+
+    for value in sorted({value for key, value in os.environ.items() if _SECRET_ENV.search(key)
+                         and isinstance(value, str) and len(value) >= 6}, key=len, reverse=True):
+        text = text.replace(value, "[REDACTED]")
+    text = _BEARER.sub("Bearer [REDACTED]", text)
+    return _URL_CREDENTIALS.sub(r"\1[REDACTED]@", text)
+
+
 def _output_note(name: str, metric: dict) -> str:
     """An output's bound and the diagnostics that can fail it: non-finite and out-of-bound elements, the
     violation fraction and peak, a systematic bias (bias z score) or the SQNR."""
@@ -228,7 +245,10 @@ def _output_note(name: str, metric: dict) -> str:
                 "bias_z_score", "sqnr_db"):
         value = metric.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and (value or key == "sqnr_db"):
-            parts.append(f"{key} {value:.4g}" if isinstance(value, float) else f"{key} {value}")
+            if isinstance(value, float) and abs(value) >= NONFINITE_SENTINEL:
+                parts.append(f"{key} non-finite")  # the evaluator serializes inf and -inf as 1e300
+            else:
+                parts.append(f"{key} {value:.4g}" if isinstance(value, float) else f"{key} {value}")
     return f"{name} ({', '.join(parts)})" if parts else name
 
 
@@ -321,6 +341,18 @@ def _failure_category(result: dict):
     return None
 
 
+def _failure_category(result: dict):
+    """A serving runner's failure category: on its own report, or under each command's metadata once
+    the framework merged the action's commands."""
+    metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+    if metadata.get("failure_category"):
+        return metadata["failure_category"]
+    for command in _records(metadata.get("commands")):
+        if command.get("failure_category"):
+            return command["failure_category"]
+    return None
+
+
 def _reported_result(record: dict) -> dict | None:
     """The result a command printed, when the framework rejected the action's evidence (a failure
     without the manifest's case rows, for example) and recorded only its own error."""
@@ -335,6 +367,27 @@ def _reported_result(record: dict) -> dict | None:
                 return None
             return value if isinstance(value, dict) else None
     return None
+
+
+def _reported_result(record: dict, context: dict) -> dict | None:
+    """The failed result a command reported, when the framework rejected the action's evidence only
+    against the manifest (a multi-GPU failure without the manifest's cases, a serving failure before its
+    case row existed). The command's output must still pass the framework's own parser for this role,
+    action and exit code; otherwise there is no result to attribute."""
+    from src.measurement import measurement_kind
+    from src.task_protocol import TaskProtocolError, parse_command_result
+
+    commands = _records(record.get("commands"))
+    if not commands:
+        return None
+    command = commands[-1]
+    try:
+        result = parse_command_result(str(command.get("stdout") or ""), role=record.get("role"),
+                                      action=record.get("action"), returncode=int(command.get("returncode")),
+                                      measurement=measurement_kind(context.get("task_config") or {}))
+    except (TaskProtocolError, TypeError, ValueError):
+        return None
+    return result.to_mapping() if not result.passed else None
 
 
 def initial_failures(context: dict, limit: int = 8) -> list[dict]:
@@ -352,12 +405,12 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
         if result is None:
             if record.get("execution_error"):
                 error = str(record["execution_error"])
-                reported = _reported_result(record)
-                if reported and reported.get("status") == "FAIL" and (reported.get("reason")
-                                                                      or reported.get("failure_kind")):
+                reported = _reported_result(record, context)
+                kind = reported and (reported.get("failure_kind") or _failure_category(reported))
+                if reported and (reported.get("reason") or kind):
                     # Lead with the command's own failure; the framework's rejection can be a long case list.
                     failed.append({"role": record.get("role"), "action": record.get("action"),
-                                   "failure_kind": reported.get("failure_kind") or "action_error",
+                                   "failure_kind": kind or "action_error",
                                    "reason": f"{str(reported.get('reason') or '')[:200]} "
                                              f"(evidence rejected: {error})"[:300]})
                 else:
@@ -381,6 +434,8 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
         if not rows:
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "failure_kind": fallback_kind, "reason": str(result.get("reason") or "")[:300]})
+    for item in failed:
+        item["reason"] = _redact(item["reason"])
     return failed[:limit]
 
 
@@ -400,7 +455,7 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
                          + (f" ({item['reason']})" if item.get("reason") else ""))
         if notes:
             detail += ". Failed: " + "; ".join(notes)
-        findings.append(Finding("QA-INITIAL", detail[:2000], {"failed": failed} if failed else {}))
+        findings.append(Finding("QA-INITIAL", _redact(detail)[:2000], {"failed": failed} if failed else {}))
         return
     if contract_raw is None:
         return
