@@ -667,8 +667,24 @@ def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _Case
                                                              working, outputs, flush, check, repetition=repetition,
                                                              warmup=2, salt=2000)
         failed = [dict(failure, stage="single-call samples on the timed draws") for failure in same_failed]
-        metadata.update(single_call_timed_draws_ms=_per_draw_mean(same, same_metadata["sample_draws"]),
-                        single_call_timed_draws_samples=len(same))
+        reference = _per_draw_mean(same, same_metadata["sample_draws"])
+        metadata.update(single_call_timed_draws_ms=reference, single_call_timed_draws_samples=len(same))
+        if not failed and not _consistent(statistics.median(samples), reference):
+            # One re-measurement before the case fails the consistency bound. A slowdown
+            # of the whole reference stage (on MI355X, references of 25 and 99 us where
+            # three other runs of the same case measured 14 and 66 us) raises the bound
+            # above an honest amortized time. A call that does less work in the
+            # amortized samples stays below both references, so the lower one decides.
+            again, again_metadata, again_failed = _single_call_cold(
+                contract, role, call, draws, references, baselines, working, outputs, flush, check,
+                repetition=repetition, warmup=2, salt=3000)
+            failed = [dict(failure, stage="single-call re-measurement on the timed draws")
+                      for failure in again_failed]
+            retry = _per_draw_mean(again, again_metadata["sample_draws"])
+            metadata.update(single_call_timed_draws_ms=min(reference, retry),
+                            single_call_timed_draws_first_ms=reference,
+                            single_call_timed_draws_retry_ms=retry,
+                            single_call_timed_draws_samples=len(same) + len(again))
     return samples, metadata, failed
 
 
