@@ -228,12 +228,14 @@ _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
 # Any query string with a key=value pair, of an absolute URL or of a bare request target
 # (GET /weights?X-Amz-Signature=...): it can carry a signature or an access token.
 _QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
-# Authorization, Proxy-Authorization and Cookie header values, whatever their scheme.
-_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*[:=]\s*)[^\r\n]*")
+# Authorization, Proxy-Authorization and Cookie header values, whatever their scheme, also as a quoted
+# JSON or Python key ({'Cookie': ...}); the value is cleared to the end of the line.
+_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*)[^\r\n]*")
 _BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
-# key=value or key: value whose key names a credential (access_token=..., api_key: ..., password=...).
+# key=value or key: value whose key names a credential (access_token=..., api_key: ..., password=...),
+# with the key and the value bare or quoted as in JSON and Python reprs ({"hf_token": "..."}).
 _SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:token|secret|password|passwd|api[_-]?key|signature|credential)\b)"
-                          r"(\s*[=:]\s*)[\"']?[^\s\"'&,;]+[\"']?")
+                          r"([\"']?\s*[=:]\s*)(?:\"[^\"]*\"|'[^']*'|[^\s\"'&,;}\]]+)")
 
 
 def _redact(text: str) -> str:
@@ -334,6 +336,8 @@ def _failure_note(row: dict) -> str:
     if records:
         rank, first = records[0]
         where = _rank(rank) + (f"sample {first['sample']}" if "sample" in first else "a measured call")
+        # The amortized method gives each call of a sample a draw by a fresh permutation: name both.
+        where += "".join(f", {key} {first[key]}" for key in ("call", "draw") if key in first)
         if first.get("stage"):
             where += f" ({first['stage']})"
         failed = _failed_outputs(first.get("outputs")) or "outputs"

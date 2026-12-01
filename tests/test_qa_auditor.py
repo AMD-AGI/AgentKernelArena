@@ -311,11 +311,11 @@ def test_an_initial_failure_names_each_failed_case_and_its_kind():
     assert [(item.get("case"), item["failure_kind"]) for item in failed] == [
         ("a", "numerical_mismatch"), ("b", "unverifiable_measurement"), ("c", "execution_error"),
         (None, "action_error")]
-    assert failed[0]["reason"] == ("sample 7: out (nonfinite_mismatches 2048, mismatched_elements 4096) failed "
+    assert failed[0]["reason"] == ("sample 7, call 2, draw 1: out (nonfinite_mismatches 2048, mismatched_elements 4096) failed "
                                    "(1 failure record(s) kept, from 1 sample(s))")
     assert failed[1]["reason"] == consistency and failed[2]["reason"] == "RuntimeError: invalid replay time"
     assert detail.startswith("Initial candidate performance: 3 case(s) failed")
-    assert "candidate performance a: numerical_mismatch (sample 7: out" in detail
+    assert "candidate performance a: numerical_mismatch (sample 7, call 2, draw 1: out" in detail
     assert "candidate performance b: unverifiable_measurement (amortized median" in detail
     assert "candidate compile: action_error (timed out)" in detail
 
@@ -514,6 +514,10 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     ("config api_key=abc123 hf_token: 'xyz789' password=p", "config api_key=[REDACTED] hf_token: [REDACTED] password=[REDACTED]"),
     ("max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens", "max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens"),
     ("sample 3: out (sqnr, sqnr_db 12.5) failed", "sample 3: out (sqnr, sqnr_db 12.5) failed"),
+    ("""{'Cookie': 'session=example', 'api_key': 'example'}""", """{'Cookie': [REDACTED]"""),
+    ("""{"Authorization": "Basic abc", "x": 1}""", """{"Authorization": [REDACTED]"""),
+    ("""{"hf_token": "a b c", "n": 1} and {'client_secret': 'xyz', 'n': 2}""",
+     """{"hf_token": [REDACTED], "n": 1} and {'client_secret': [REDACTED], 'n': 2}"""),
 ])
 def test_diagnostics_redact_credential_formats(text, expected):
     assert deterministic._redact(text) == expected
