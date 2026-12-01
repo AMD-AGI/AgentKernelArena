@@ -1,7 +1,7 @@
 ---
 myst:
     html_meta:
-        "description": "Configure and run a controlled AgentKernelArena experiment, resume interrupted work, and read RL-ready outcome signals."
+        "description": "Configure and run a controlled AgentKernelArena experiment, resume interrupted work, and read its outcome and reward signals."
         "keywords": "AgentKernelArena, A/B experiment, config.yaml, GPU kernel, ROCm, AMD, task results, resume run, reward, scoring"
 ---
 

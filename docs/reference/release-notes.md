@@ -1,7 +1,7 @@
 ---
 myst:
     html_meta:
-        "description": "Release notes for AgentKernelArena, including current A/B experimentation, RL-ready signals, GPU task environments, and known limitations."
+        "description": "Release notes for AgentKernelArena, including current A/B experimentation, the RL environment, GPU task environments, and known limitations."
         "keywords": "AgentKernelArena, release notes, A/B testing, agent RL, ROCm, GPU kernel, HIP, Triton, agents"
 ---
 

@@ -22,7 +22,7 @@ python -m sphinx -T -b html docs docs/_build/html
 
 | Path | Page | Notes |
 | --- | --- | --- |
-| `index.rst` | Overview | RL-ready task environment, evaluation signals, and links to the main documentation sections. |
+| `index.rst` | Overview | RL environment, evaluation signals, and links to the main documentation sections. |
 | `what-is-aka.rst` | Overview | Operator/e2e task scopes, external RL use, evaluation outcomes, and support boundaries. |
 | `install/install.md` | Installation | Docker runner (`make docker-smoke`/`docker-run`), agent CLIs, authentication, and provider setup. |
 | `reference/release-notes.md` | Release Notes | Current-development changes, released capabilities, and known limitations. |

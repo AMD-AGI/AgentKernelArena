@@ -1,4 +1,4 @@
-# AgentKernelArena: An RL-Ready Environment for GPU Kernel Agents
+# AgentKernelArena: An RL Environment for GPU Kernel Agents
 
 **Develop and evaluate kernel optimization policies with real GPU feedback.**
 

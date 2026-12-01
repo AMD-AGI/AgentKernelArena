@@ -1,7 +1,7 @@
 ---
 myst:
     html_meta:
-        "description": "Configure AgentKernelArena agents for controlled A/B experiments and RL-ready GPU kernel optimization runs."
+        "description": "Configure AgentKernelArena agents for controlled A/B experiments and RL environment runs for GPU kernel optimization."
         "keywords": "AgentKernelArena, agents, models, Claude Code, Cursor, Codex, GEAK, A/B testing, agent RL, ROCm, GPU"
 ---
 

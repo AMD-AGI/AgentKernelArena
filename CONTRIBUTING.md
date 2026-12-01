@@ -4,7 +4,7 @@ Thanks for your interest in AgentKernelArena! This guide explains how to contrib
 
 ## Before You Start
 
-- Read `README.md` to understand the project scope: controlled A/B experiments and RL-ready feedback for GPU kernel agents.
+- Read `README.md` to understand the project scope: an RL environment and controlled A/B experiments for GPU kernel agents.
 - Before adding or modifying a task, read [Task definition, schema, and authoring](docs/how-to/add-task.md), It is the single authoring reference for schema-v3 kernel tasks. Every new or changed task needs a framework-finalized `qa_report.yaml` with `status: PASS` from the [QA auditor](docs/how-to/qa-auditor.md) on MI355X before its PR.
 - Skim the files under `example_configs/` for run-level agent/task/GPU selection and the relevant `agents/<name>/agent_config.yaml` for agent-specific model and runtime settings.
 - Ensure you have an AMD GPU with ROCm-compatible Docker access; use the architecture-specific runtime documented in the compatibility matrix.
