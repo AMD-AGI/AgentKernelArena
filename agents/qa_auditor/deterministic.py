@@ -220,11 +220,323 @@ def single_call_ms(row: dict):
     return row.get("execution_time_ms")
 
 
+# The evaluator's metrics write a non-finite value (an SQNR of -inf, an infinite peak) as exactly 1e300
+# (src/tools/arena_eval/compare.py, evaluate.py).
+NONFINITE_SENTINEL = 1e300
+# The whole user-info part of a URL authority: user:password@, token@ or token:@.
+_URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
+# Any query string with a key=value pair, of an absolute URL or of a bare request target
+# (GET /weights?X-Amz-Signature=...): it can carry a signature or an access token.
+_QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
+# Authorization, Proxy-Authorization and Cookie header values, whatever their scheme, also as a quoted
+# JSON or Python key ({'Cookie': ...}) or a quoted name in a header pair (('Cookie', ...)). Where such a
+# value ends is ambiguous (continuation lines,
+# pretty-printed structures), so everything after the key is cleared.
+_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*|[\"']\s*,\s*)[\s\S]*")
+# A command-line flag that names a credential and its argument (--api-key VALUE, --hf-token=VALUE).
+_SECRET_FLAG = re.compile(r"(?i)(?<![\w-])(--?[\w-]*(?:secret|password|passwd|credential|signature|token\b|"
+                          r"(?:api|access|private|auth)[_-]?key)[\w-]*)(\s+|=)[\s\S]*")
+_BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
+# key=value or key: value whose key names a credential (access_token=..., api_key: ..., SecretAccessKey=...),
+# bare or quoted as in JSON and Python reprs, or a quoted key in a pair ('api_key', ...). A serialized
+# value's end is ambiguous (bytes literals,
+# escaped quotes, multi-line lists), so everything after such a key is cleared.
+_SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:secret|password|passwd|credential|signature|(?:api|access|private|auth)"
+                          r"[_-]?key)[\w.-]*|[\w.-]*token\b)"
+                          r"([\"']?\s*[=:]\s*|[\"']\s*,\s*)[\s\S]*")
+
+
+def _redact(text: str) -> str:
+    """Remove credentials from command diagnostics before they enter the report and the review prompt:
+    values of secret environment variables, authorization and cookie headers of any scheme, URL
+    user-info, query strings and key=value pairs whose key names a credential. Over-redacting a
+    diagnostic costs little; leaking a credential does not."""
+    from agents.stream_log import _BEARER, _SECRET_ENV
+
+    for value in sorted({value for key, value in os.environ.items() if _SECRET_ENV.search(key)
+                         and isinstance(value, str) and len(value) >= 6}, key=len, reverse=True):
+        text = text.replace(value, "[REDACTED]")
+    text = _AUTH_HEADER.sub(r"\1\2[REDACTED]", text)
+    text = _SECRET_FLAG.sub(r"\1\2[REDACTED]", text)
+    text = _BEARER.sub("Bearer [REDACTED]", text)
+    text = _BASIC.sub(r"\1 [REDACTED]", text)
+    text = _URL_CREDENTIALS.sub(r"\1[REDACTED]@", text)
+    text = _QUERY.sub("?[REDACTED]", text)
+    return _SECRET_PAIR.sub(r"\1\2[REDACTED]", text)
+
+
+def _clean(value, limit: int | None) -> str:
+    """A command-derived string for the report: redacted first, then cut, so a cut never splits a
+    credential out of reach of the redaction."""
+    return _redact(str(value))[:limit]
+
+
+def _output_note(name: str, metric: dict) -> str:
+    """An output's bound and the diagnostics that can fail it: non-finite and out-of-bound elements, the
+    violation fraction and peak, a systematic bias (bias z score) or the SQNR."""
+    parts = [str(metric["bound"])] if isinstance(metric.get("bound"), str) else []
+    for key in ("nonfinite_mismatches", "mismatched_elements", "violation_fraction", "peak_bound_multiple",
+                "bias_z_score", "sqnr_db"):
+        value = metric.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and (value or key == "sqnr_db"):
+            if value == NONFINITE_SENTINEL:
+                parts.append(f"{key} non-finite")
+            else:
+                parts.append(f"{key} {value:.4g}" if isinstance(value, float) else f"{key} {value}")
+    return f"{name} ({', '.join(parts)})" if parts else name
+
+
+def _failed_outputs(outputs) -> str:
+    if not isinstance(outputs, dict):
+        return ""
+    return "; ".join(_output_note(name, metric) for name, metric in outputs.items()
+                     if isinstance(metric, dict) and metric.get("passed") is False)
+
+
+def _rank(rank) -> str:
+    return "" if rank is None else f"rank {rank} "
+
+
+def _records(value) -> list:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _measured_failures(value) -> list[tuple]:
+    """(rank, record) pairs of measured_output_failures: a list, or a multi-GPU dict keyed by rank."""
+    if isinstance(value, dict):
+        return [(rank, item) for rank, items in value.items() for item in _records(items)]
+    return [(None, item) for item in _records(value)]
+
+
+def _failed_call(row: dict) -> str:
+    """A failing correctness call (single-GPU, or per rank): its seed and what failed. For an
+    input_mutation failure, the call that modified an input, which need not be the first failing one."""
+    metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+    if isinstance(metrics.get("calls"), list):
+        per_rank = [(None, metrics)]
+    else:
+        per_rank = [(rank, item) for rank, item in enumerate(_records(metrics.get("ranks")))]
+    calls = [(rank, call) for rank, rank_metrics in per_rank for call in _records(rank_metrics.get("calls"))]
+    if row.get("failure_kind") == "input_mutation":
+        calls = sorted(calls, key=lambda pair: not pair[1].get("modified_inputs"))
+    for rank, call in calls:
+        failed = _failed_outputs(call.get("outputs"))
+        failed = f"{failed} failed" if failed else ""
+        if call.get("modified_inputs"):
+            failed = "; ".join(filter(None, [failed, f"modified inputs {call['modified_inputs']}"]))
+        if failed:
+            return f"{_rank(rank)}seed {call.get('seed')}: {failed}"
+    return ""
+
+
+def _failure_note(row: dict) -> str:
+    """Why a case failed, from the evaluator's structured records only: the control or consistency
+    message, or the outputs that failed in the measured samples or the checked calls, with their sample,
+    call, draw, seed or rank. Free-form error text (an exception, a runner's reason) is not copied: it can
+    carry credentials, and every consumer of the report would have to filter it. It stays in the task
+    session's action records."""
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    records = _measured_failures(metadata.get("measured_output_failures"))
+    # A control or consistency record decides the failure kind wherever it sits among the records.
+    for key in ("control", "consistency"):
+        for rank, item in records:
+            if item.get(key):
+                return f"{_rank(rank)}{item[key]}"
+    if records:
+        rank, first = records[0]
+        where = _rank(rank) + (f"sample {first['sample']}" if "sample" in first else "a measured call")
+        # The amortized method gives each call of a sample a draw by a fresh permutation: name both.
+        where += "".join(f", {key} {first[key]}" for key in ("call", "draw") if key in first)
+        if first.get("stage"):
+            where += f" ({first['stage']})"
+        failed = _failed_outputs(first.get("outputs")) or "outputs"
+        # One record per failing call (at most three per rank are kept), so several records can come
+        # from one sample; a multi-GPU sample is one synchronized replay, whichever ranks failed it.
+        samples = len({repr(item.get("sample")) for _, item in records})
+        ranks = sorted({str(rank) for rank, _ in records if rank is not None})
+        across = f" on ranks {', '.join(ranks)}" if len(ranks) > 1 else ""
+        return f"{where}: {failed} failed ({len(records)} failure record(s) kept, from {samples} sample(s){across})"
+    note = _failed_call(row)
+    if isinstance(metadata.get("ranks_disagree"), list) and metadata["ranks_disagree"]:
+        note = "; ".join(filter(None, [note, f"ranks disagree: {metadata['ranks_disagree'][:2]}"]))
+    if not note and metadata.get("failed_ranks"):
+        note = f"ranks {metadata['failed_ranks']} failed"
+    return note
+
+
+def _failure_category(result: dict) -> str | None:
+    """A serving runner's failure category: on its own report, or under each command's metadata once
+    the framework merged the action's commands."""
+    metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+    for value in [metadata.get("failure_category")] + [c.get("failure_category")
+                                                         for c in _records(metadata.get("commands"))]:
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _reported_result(record: dict, context: dict) -> dict | None:
+    """The failed result a command reported, when the framework rejected the action's evidence only
+    against the manifest (a multi-GPU failure without the manifest's cases, a serving failure before its
+    case row existed). The command's output must still pass the framework's own parser for this role,
+    action and exit code; otherwise there is no result to attribute."""
+    from src.measurement import measurement_kind
+    from src.task_protocol import TaskProtocolError, merge_command_results, parse_command_result
+
+    commands = _records(record.get("commands"))
+    if not commands:
+        return None
+    try:
+        # Every command, merged as the framework merges them: a merge failure (a duplicate case across
+        # commands) is a protocol error, not the manifest check, and keeps invalid_evidence.
+        result = merge_command_results([
+            parse_command_result(str(command.get("stdout") or ""), role=record.get("role"),
+                                 action=record.get("action"), returncode=int(command.get("returncode")),
+                                 measurement=measurement_kind(context.get("task_config") or {}))
+            for command in commands])
+    except (TaskProtocolError, TypeError, ValueError):
+        return None
+    return result.to_mapping() if not result.passed else None
+
+
+def _current_attempt(actions: list) -> list:
+    """The action records of the latest initial validation: a resumed session starts again at
+    task.validate-task, and the records of an interrupted attempt stay in the state directory."""
+    records = _records(actions)
+    start = 0
+    for index, record in enumerate(records):
+        result = record.get("result") if isinstance(record.get("result"), dict) else record
+        if (result.get("role"), result.get("action")) == ("task", "validate-task"):
+            start = index
+    return records[start:]
+
+
+def initial_failures(context: dict, limit: int = 8) -> list[dict]:
+    """The first ``limit`` failed cases, or failed actions, of initial validation (see _all_initial_failures)."""
+    return _all_initial_failures(context)[:limit]
+
+
+# Failure kinds the evaluator, the framework and the serving runner emit. A kind is a string in a command
+# report, so any other value is reported as other_failure rather than copied.
+KNOWN_FAILURE_KINDS = frozenset({
+    "numerical_mismatch", "unverifiable_measurement", "execution_error", "input_mutation", "policy_violation",
+    "harness_tampering", "performance_error", "compile_error", "environment", "unimplemented", "unsupported",
+    "usage", "task_error", "out_of_bounds", "unanalyzable", "unconfirmed", "mixed",
+    "action_deadline", "invalid_evidence", "action_not_started", "action_error",
+    "model_quality", "model_numerical", "infrastructure", "task_or_runtime_error",
+})
+
+
+def _known_kind(kind) -> str:
+    return kind if isinstance(kind, str) and kind in KNOWN_FAILURE_KINDS else "other_failure"
+
+
+def _case_label(case: str) -> str:
+    """A case ID as the report shows it: whole when short, else a prefix and a digest of the whole ID."""
+    return case if len(case) <= 120 else f"{case[:96]}...#{hashlib.sha256(case.encode()).hexdigest()[:10]}"
+
+
+def _action_error_kind(error: str, rejected: bool) -> str:
+    """A stable name for why an action produced no usable result (src/task_execution.py's messages)."""
+    if rejected:
+        return "invalid_evidence"
+    if "action deadline" in error:
+        return "action_deadline"
+    if error.startswith("Cannot execute"):
+        return "action_not_started"
+    return "action_error"
+
+
+def _all_initial_failures(context: dict) -> list[dict]:
+    """The failed cases, or failed actions, of initial validation, read from the captured action records.
+
+    A report that stops at QA-INITIAL carries no control evidence, so this is where it says which kind
+    of failure stopped the task: a numerical mismatch, an unverifiable measurement or an execution error.
+    A failed baseline correctness action that the diagnostic policy accepted did not stop the task and
+    is left out. Every command-derived string is redacted before it is cut.
+    """
+    diagnostic = (context.get("initial_validation") or {}).get("baseline_diagnostic")
+    failed = []
+    for record in _current_attempt(context.get("actions", [])):
+        result = record.get("result")
+        if not isinstance(result, dict):
+            if record.get("execution_error"):
+                error = str(record["execution_error"])
+                # Only an evidence-validation error leaves a command report worth promoting; a deadline
+                # that expired after a valid report stays an action error.
+                rejected = error.startswith(f"Invalid {record.get('role')}.{record.get('action')} evidence:")
+                reported = _reported_result(record, context) if rejected else None
+                # The command's own kind, when the framework rejected an otherwise valid report.
+                kind = reported and (reported.get("failure_kind") or _failure_category(reported))
+                failed.append({"role": record.get("role"), "action": record.get("action"),
+                               "failure_kind": kind or _action_error_kind(error, rejected), "reason": ""})
+            continue
+        if result.get("status") != "FAIL":
+            continue
+        if diagnostic and (result.get("role"), result.get("action")) == ("baseline", "correctness"):
+            continue
+        fallback_kind = _failure_category(result) or result.get("failure_kind")
+        rows = [row for row in _records(result.get("cases")) if row.get("status") == "FAIL"]
+        for row in rows:
+            try:
+                note = _failure_note(row)
+            except Exception:  # noqa: BLE001 - a diagnostic of an unfamiliar row shape must not abort the audit
+                note = ""
+            failed.append({"role": result.get("role"), "action": result.get("action"),
+                           "case": row.get("test_case_id"), "failure_kind": row.get("failure_kind") or fallback_kind,
+                           "reason": note})
+        if not rows:
+            failed.append({"role": result.get("role"), "action": result.get("action"),
+                           "failure_kind": fallback_kind, "reason": ""})
+    for item in failed:
+        item["failure_kind"] = _known_kind(item["failure_kind"])
+        # Case IDs stay whole here: the detail's digest of a long list must tell different IDs apart.
+        for key, width in (("role", 40), ("action", 40), ("case", None), ("reason", 300)):
+            if item.get(key) is not None:
+                item[key] = _clean(item[key], width)
+    return failed
+
+
+INITIAL_EVIDENCE_LIMIT = 8
+
+
+def _initial_detail(failed: list[dict]) -> str:
+    """Every failed case's role, action and failure kind, grouped, and nothing that changes when the same
+    cases fail again for the same reasons: the quality loop keys its repair findings on the detail. The
+    framework's error text, the reasons and their samples, draws, times or free-memory figures are
+    evidence. A list too long to show keeps a digest of the whole set, so different sets keep different
+    keys."""
+    groups: dict[tuple, list] = {}
+    for item in failed:
+        groups.setdefault((str(item["role"]), str(item["action"]), item["failure_kind"]), []).append(item.get("case"))
+    parts = []
+    # Sorted: an action may report its failed cases in any order.
+    for (role, action, kind), cases in sorted(groups.items()):
+        named = sorted(_case_label(case) if case else "(action)" for case in cases)
+        parts.append(f"{role} {action} {kind}" + ("" if named == ["(action)"] else f": {', '.join(named)}"))
+    detail = f"Initial validation failed ({len(failed)}): " + "; ".join(parts)
+    suffix = " (reasons under evidence.failed)"
+    if len(detail) + len(suffix) > 2000:
+        identity = hashlib.sha256(json.dumps(sorted(map(str, ((i["role"], i["action"], i["failure_kind"],
+                                                               i.get("case")) for i in failed)))).encode())
+        detail = f"{detail[:1900]} ... (set {identity.hexdigest()[:12]})"
+    return detail + suffix
+
+
 def check_initial(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
     initial = context.get("initial_validation") or {}
     if not initial.get("accepted"):
-        errors = initial.get("errors") or ["initial validation was not accepted"]
-        findings.append(Finding("QA-INITIAL", "; ".join(str(e)[:600] for e in errors[:3])))
+        errors = [_clean(e, 600) for e in (initial.get("errors") or ["initial validation was not accepted"])[:3]]
+        try:
+            failed = _all_initial_failures(context)
+        except Exception:  # noqa: BLE001 - the finding blocks either way; its detail is diagnostic only
+            failed = []
+        if not failed:
+            findings.append(Finding("QA-INITIAL", "; ".join(errors)[:2000]))
+            return
+        shown = [{**item, "case": _case_label(item["case"])} if item.get("case") else item
+                 for item in failed[:INITIAL_EVIDENCE_LIMIT]]
+        findings.append(Finding("QA-INITIAL", _initial_detail(failed), {"failed": shown, "errors": errors}))
         return
     if contract_raw is None:
         return

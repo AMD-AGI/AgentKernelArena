@@ -59,6 +59,29 @@ def build_report(*, task_id: str, findings: Iterable[dict], task_package_sha256:
     }
 
 
+INITIAL_WITHHELD = ("Initial validation failed; the framework's error text is withheld from model prompts. "
+                    "Run the task's actions in the workspace to see it.")
+
+
+def prompt_finding(finding: dict) -> dict:
+    """A finding as a model prompt may show it. A QA-INITIAL finding keeps its failed cases' role, action,
+    case and kind; their reasons and the framework's error text are free-form command output, which can
+    carry credentials that no redaction recognizes, so they stay in the private report."""
+    if not isinstance(finding, dict) or finding.get("id") != "QA-INITIAL":
+        return finding
+    evidence = finding.get("evidence") if isinstance(finding.get("evidence"), dict) else {}
+    if "failed" not in evidence:
+        return {**finding, "detail": INITIAL_WITHHELD, "evidence": {}}
+    failed = [{key: item.get(key) for key in ("role", "action", "case", "failure_kind")}
+              for item in evidence["failed"] if isinstance(item, dict)]
+    return {**finding, "evidence": {"failed": failed}}
+
+
+def prompt_report(report: dict) -> dict:
+    """A QA report as a model prompt may show it (see prompt_finding)."""
+    return {**report, "findings": [prompt_finding(item) for item in report.get("findings", [])]}
+
+
 def write_report(workspace: Path, report: dict, *, state: Path | None = None) -> None:
     workspace = Path(workspace)
     marker = workspace / COMPLETION_MARKER_FILENAME

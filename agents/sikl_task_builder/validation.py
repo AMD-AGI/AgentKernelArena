@@ -125,9 +125,13 @@ def check_task(draft: Path, artifacts: Path, config: Config, mode: str, timeout=
 
 
 def _findings(report: dict | None) -> list[dict]:
+    """The QA findings as the generator's feedback shows them: a QA-INITIAL finding without the
+    free-form error text, which the private report keeps (agents.qa_auditor.report.prompt_finding)."""
+    from agents.qa_auditor.report import prompt_finding
+
+    items = [prompt_finding(item) for item in (report or {}).get("findings", []) if isinstance(item, dict)]
     return [{"check": item.get("id"), "severity": item.get("severity"), "detail": item.get("detail", ""),
-             "fix": item.get("fix", ""), "evidence": item.get("evidence", {})}
-            for item in (report or {}).get("findings", []) if isinstance(item, dict)]
+             "fix": item.get("fix", ""), "evidence": item.get("evidence", {})} for item in items]
 
 
 def validate_task(draft: Path, artifacts: Path, config: Config, timeout=None) -> dict:

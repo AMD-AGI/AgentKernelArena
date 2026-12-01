@@ -20,6 +20,7 @@ import sys
 from typing import Any
 
 from .deterministic import Finding
+from .report import prompt_finding
 from .rubric import CHECKS, RUBRIC_VERSION
 
 DRAFT_FILENAME = "qa_review.draft.json"
@@ -35,7 +36,7 @@ def build_prompt(*, task_id: str, workspace: Path, context: dict, deterministic:
     summary = {"task_id": task_id, "contract": config.get("contract"),
                "initial_validation": {k: v for k, v in (context.get("initial_validation") or {}).items()
                                       if k != "errors"},
-               "deterministic_findings": deterministic, "controls": controls}
+               "deterministic_findings": [prompt_finding(finding) for finding in deterministic], "controls": controls}
     return f"""You are AgentKernelArena's task QA auditor. Review this task; do not optimize it.
 
 TRUST BOUNDARY

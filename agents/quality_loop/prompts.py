@@ -5,6 +5,7 @@ from pathlib import Path
 import shlex
 
 import yaml
+from agents.qa_auditor.report import prompt_finding, prompt_report
 from src.task_spec import TaskSpec
 
 # The schema-v3 task package as every quality_loop role sees it. The canonical
@@ -55,12 +56,12 @@ package and every retained finding before acceptance.
 
 Retained findings (all must be addressed, including findings from earlier attempts):
 ```yaml
-{yaml.safe_dump(findings or {}, sort_keys=False)}
+{yaml.safe_dump({key: prompt_finding(value) for key, value in (findings or {}).items()}, sort_keys=False)}
 ```
 
 QA report:
 ```yaml
-{yaml.safe_dump(report, sort_keys=False)}
+{yaml.safe_dump(prompt_report(report), sort_keys=False)}
 ```
 """
 
@@ -91,7 +92,7 @@ summary: <concrete evidence and limitations>
 
 Retained findings:
 ```yaml
-{yaml.safe_dump(findings, sort_keys=False)}
+{yaml.safe_dump({key: prompt_finding(value) for key, value in findings.items()}, sort_keys=False)}
 ```
 """
 

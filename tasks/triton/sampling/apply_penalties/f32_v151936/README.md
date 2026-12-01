@@ -19,8 +19,16 @@ current operator no longer has.
 **Scenario.** Vocabulary 151936 (Qwen2/Qwen3 family) with 3 draft tokens per request; the request count
 is the only varying axis (4 rows per request, `n_tokens = 4 * n_reqs`). Request states are visited in
 shuffled order. One request in 8 has every penalty disabled, one in 8 only frequency/presence off, one
-in 8 only repetition off; the rest use all three (repetition 1.05-1.5, frequency 0.1-0.5, presence
+in 8 only repetition off; the rest use all three (repetition 1.05-1.5, frequency 0.1-0.45, presence
 0.1-0.6). Prompt bitsets hold about 3% of the vocabulary and output counts about 1% (values 1-7).
+
+**Revision (2026-12-01).** The frequency penalties were 0.1, 0.3 and 0.5. Since the task moved to
+`triton/sampling/` its case seeds, which the framework derives from the task ID, give different
+draws, and in the r1024 draw the disabled 0 and the value 0.5, both exact in bfloat16, made up half
+of `frequency_penalty`; the QA auditor rejects a float32 input that is mostly exact in bfloat16
+(`QA-INPUTS`). 0.5 is now 0.45, which bfloat16 cannot represent. The other inputs draw the same
+values as before, but results from earlier revisions of this task used different frequency
+penalties and are not comparable.
 
 **Workloads.** 1 to 1024 requests (4 to 4096 rows). Fewer than 10 requests run under the 10 us timing
 floor and are correctness-only; 10 to 1024 requests are the eight performance cases (a 102x span).

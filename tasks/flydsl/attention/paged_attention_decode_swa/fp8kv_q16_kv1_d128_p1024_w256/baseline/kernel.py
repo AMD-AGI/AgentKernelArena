@@ -407,6 +407,11 @@ def _finish_q_fragments(
             lds_rd_base = lds_rd_byte >> fx.Int32(3)
             q_v1 = fx.Vector.load(T.vec(1, T.i64), logits_lds_i64, [fx.Index(lds_rd_base)])
             q_frags.append(q_v1[0])
+    # The query scales share softmax_lds_f32 with the per-warp QK maxima that each warp stores
+    # next (sm_max_off = lane16id * NUM_WARPS + warp_id covers floats 0..63). Without this
+    # barrier a warp that runs ahead overwrites the scales of heads h % NUM_WARPS == warp_id
+    # before a slower warp has read them.
+    gpu.barrier()
     return q_frags, query_scale_lane
 
 

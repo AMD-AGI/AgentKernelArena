@@ -524,6 +524,8 @@ def test_performance_rows_report_the_amortized_time_and_a_short_single_call_time
     # The consistency reference: single-call samples on the 32 timed draws, each draw three times.
     assert row["metadata"]["single_call_timed_draws_ms"] == pytest.approx(SPANS["single"])
     assert row["metadata"]["single_call_timed_draws_samples"] == 3 * 32
+    # A consistent case measures its reference once.
+    assert "single_call_timed_draws_retry_ms" not in row["metadata"]
     assert "empty_cache" in helper.trace
 
     from src.measurement import cold_cache_identity
@@ -539,10 +541,56 @@ def test_an_amortized_time_far_below_the_single_call_time_fails_the_case(helper,
     _performance(helper, monkeypatch, contract)
     # A per-call time of 0.5 us against a 20 us single-call time: the timed calls did less.
     monkeypatch.setitem(SPANS, "operator", SPANS["reference"] + 0.0005)
+    salts = _spy_single_call_salts(monkeypatch)
     report = evaluate.performance_action(contract, "baseline")
     row = report["cases"][0]
     assert report["status"] == "FAIL" and row["failure_kind"] == "unverifiable_measurement"
-    assert "single-call time on the same draws" in row["metadata"]["measured_output_failures"][0]["consistency"]
+    failure = row["metadata"]["measured_output_failures"][0]
+    assert "single-call time on the same draws" in failure["consistency"]
+    # The reference was measured again before the case failed, and both were above the bound.
+    assert salts == [100, 2000, 3000]
+    # Both references stay with the failed case, in the record and in its message.
+    assert failure["single_call_timed_draws_first_ms"] == pytest.approx(SPANS["single"])
+    assert failure["single_call_timed_draws_retry_ms"] == pytest.approx(SPANS["single"])
+    assert failure["single_call_timed_draws_ms"] == min(failure["single_call_timed_draws_first_ms"],
+                                                        failure["single_call_timed_draws_retry_ms"])
+    assert not evaluate._consistent(failure["amortized_median_ms"], failure["single_call_timed_draws_ms"])
+    assert "(first " in failure["consistency"] and "re-measured " in failure["consistency"]
+
+
+def _spy_single_call_salts(monkeypatch, slow_salt=None, slowdown=0.0):
+    """Record the salt of every single-call stage; add ``slowdown`` to the samples of one stage."""
+    real, salts = evaluate._single_call_cold, []
+
+    def spy(*args, **kwargs):
+        samples, metadata, failed = real(*args, **kwargs)
+        salts.append(kwargs.get("salt", 100))
+        if salts[-1] == slow_salt:
+            samples = [sample + slowdown for sample in samples]
+        return samples, metadata, failed
+
+    monkeypatch.setattr(evaluate, "_single_call_cold", spy)
+    return salts
+
+
+def test_a_slow_reference_stage_is_measured_again_before_the_case_fails(helper, draws, monkeypatch):
+    """On MI355X a whole reference stage measured 25 us where three other runs of the same case
+    measured 14 us, and the honest 7 us amortized time failed the bound. The case measures the
+    reference again and the lower of the two decides."""
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+    salts = _spy_single_call_salts(monkeypatch, slow_salt=2000, slowdown=0.05)
+    assert not evaluate._consistent(PER_CALL, SPANS["single"] + 0.05)
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS", report
+    meta = report["cases"][0]["metadata"]
+    assert salts == [100, 2000, 3000]
+    assert meta["single_call_timed_draws_first_ms"] == pytest.approx(SPANS["single"] + 0.05)
+    assert meta["single_call_timed_draws_retry_ms"] == pytest.approx(SPANS["single"])
+    assert meta["single_call_timed_draws_ms"] == pytest.approx(SPANS["single"])
+    assert meta["single_call_timed_draws_samples"] == 2 * 3 * 32
 
 
 def test_an_honest_case_whose_time_depends_on_its_inputs_is_compared_on_the_same_draws(

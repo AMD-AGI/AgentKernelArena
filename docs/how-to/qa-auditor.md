@@ -117,7 +117,7 @@ not prove.
 | `QA-PACKAGE` | blocking | A task file imports a production package (`aiter`, `vllm`, `sglang`, ...), uses a process, network, dynamic-import or file API (including one reached as an attribute, such as `torch.ctypes` or `torch.os`), names an absolute path, includes a vendor library header in a HIP baseline, or ships a binary. | Vendor the code into the task; use only the task and allowed libraries. |
 | `QA-REFERENCE` | blocking | The reference imports anything but PyTorch, standard math helpers and task-root helpers, or returns a bfloat16, float16 or float8 result. | Write `reference.py` in float32/float64 PyTorch only. |
 | `QA-PROVENANCE` | blocking | The baseline's revision is not a fixed commit or release, a provenance field is a placeholder, or a non-Apache-2.0 baseline has no `baseline/LICENSE`. | Fill `baseline.provenance` with the real source, revision, path and license. |
-| `QA-INITIAL` | blocking | Framework initial validation did not accept the task. | Make `validate-task` and baseline compile, correctness and performance pass; read the captured evidence. |
+| `QA-INITIAL` | blocking | Framework initial validation did not accept the task. The detail names every failed case, grouped by role, action and failure kind; `evidence.failed` holds up to eight of them with reasons built from the evaluator's structured records, and `evidence.errors` the framework's error text. | Make `validate-task` and baseline compile, correctness and performance pass; see [Reading a QA-INITIAL failure](#reading-a-qa-initial-failure). |
 | `QA-POSITIVE` | blocking | A copy of the baseline fails as a candidate, including a `harness_tampering` failure. | Make the baseline satisfy its language's candidate rules (kernels only, no PyTorch computation, no process/FFI/interpreter modules reached through attributes, capturable launches) and stop changing evaluator, PyTorch or interpreter bindings. |
 | `QA-TIMING-METHOD` | blocking | A performance case was not timed as an amortized cold-cache CUDA graph (`cuda_graph_cold_cache_amortized`), or, for a multi-GPU task, with the synchronized single-call cold-cache timing (`cuda_graph_cold_cache`). | Make the baseline graph-capturable on the current stream. |
 | `QA-TIMING-FLOOR` | blocking | A performance case takes the baseline under 4 us of amortized cold-cache time (the scored `execution_time_ms`, not `single_call_cold_ms`), or, for a multi-GPU task, under 10 us. | Use larger production shapes; keep small shapes correctness-only. |
@@ -140,6 +140,57 @@ not prove.
 
 The authoritative table is `agents/qa_auditor/rubric.py`; the report records its
 `rubric_version`.
+
+### Reading a QA-INITIAL failure
+
+A report that stops at `QA-INITIAL` has no control evidence, so the finding
+itself records what failed. Its detail names every failed case, sorted and
+grouped by role, action and failure kind, which stay the same when the same
+cases fail again for the same reasons (a long case ID shows as a prefix and a
+digest, and a list too long to show ends with a digest of the whole set). Up
+to eight failed cases are under `evidence.failed`, each with a reason built
+only from the evaluator's structured records: the outputs that failed and
+their diagnostics, the sample, call and draw or the seed, the rank, or the
+evaluator's consistency or control message. Free-form error text (an
+exception, a runner's message) is not copied into the report, since every
+consumer of the report would have to filter it for credentials; it stays in
+the task session's action records. The framework's own error text, with the
+credentials it can recognize removed, is under `evidence.errors`, and is the
+detail when no action record explains the failure. The failure kind tells you
+where to look:
+
+- `numerical_mismatch`: an output of the measured or checked calls failed its
+  bound. The reason names the output, its bound, the diagnostics that failed
+  it (non-finite and out-of-bound elements, violation fraction, peak, bias z
+  score or SQNR) and the sample, call and draw (performance) or seed
+  (correctness). When the baseline or the exact-copy initial candidate fails
+  this way in a performance action but passes when rerun, suspect the
+  baseline itself, for example a race between workgroup threads that only
+  shows when warps fall out of step. Do not treat it as noise.
+- `unverifiable_measurement`: the timed calls could not be shown to do the
+  operator's work. Either the per-call output control passed buffers that the
+  operator never wrote, or the amortized median fell below the
+  [consistency bound](../reference/benchmark-methodology.md#draws-and-checks) on both
+  single-call references. The reason quotes that message, which gives the
+  amortized median and both references.
+- `execution_error`: the case crashed, or its timing was invalid. Its error
+  text is in the action record.
+- `action_deadline`, `invalid_evidence`, `action_not_started` or
+  `action_error`: the action produced no usable result, because it ran past its
+  deadline, its evidence was rejected, its command could not be started, or for
+  another reason. When the framework rejected the evidence of a command that
+  did report a failure (a multi-GPU failure without the manifest's cases, for
+  example), the command's own kind is used.
+
+A multi-GPU case names the failing rank. A serving task's case takes the
+runner's failure category (for example `model_numerical`) as its kind. A kind
+outside the known set is reported as `other_failure`. A failed baseline
+correctness action that a `diagnostic` correctness policy accepted did not
+stop the task and is not listed. Model prompts (the QA review, and the quality
+loop's repair and repair-review prompts) receive only each failed case's role,
+action, case and kind; a finding without action records reaches them as a
+fixed notice. A value the evaluator wrote as `1e300` (an infinite peak, an
+SQNR of minus infinity) is shown as non-finite.
 
 ## The counterexample rule
 

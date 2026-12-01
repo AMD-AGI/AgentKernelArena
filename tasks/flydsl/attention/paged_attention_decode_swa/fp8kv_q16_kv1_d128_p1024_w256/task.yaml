@@ -108,7 +108,9 @@ baseline:
       aux attribute, pointer extraction through the typed iterator), with three further changes:
       buffer_ops reads the architecture from FlyDSL instead of the environment, vector names its
       dialect re-exports explicitly, and meta builds unknown MLIR debug locations instead of
-      inspecting the Python stack.
+      inspecting the Python stack. _finish_q_fragments adds a workgroup barrier after the query
+      scales and Q fragments are read from LDS, because the warps' QK maxima are stored next over
+      the same floats (README, Revision).
 compare:
   out: {bound: baseline_relative}
 workloads: workloads.json

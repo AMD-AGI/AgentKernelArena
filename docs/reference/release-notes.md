@@ -9,6 +9,41 @@ myst:
 
 This topic summarizes the features available in each AgentKernelArena release. For the hardware and software versions validated for a release, see the [Compatibility matrix](compatibility-matrix.md).
 
+## Unreleased
+
+- The amortized timing's consistency bound measures the single-call reference
+  on the timed draws a second time before it fails a case, and the lower of the
+  two references decides (`single_call_timed_draws_first_ms` and
+  `single_call_timed_draws_retry_ms` in the case metadata). On MI355X, a
+  reference stage that ran slow as a whole had failed the exact-copy candidate
+  or the baseline of four kernel tasks. A case fails only when its amortized
+  median is below the bound for both references; its failure record keeps the
+  amortized median and both references. The bound still limits, rather than
+  rules out, timed calls that do less work. See
+  [Performance measurement methodology](benchmark-methodology.md).
+- `triton/sampling/apply_penalties/f32_v151936` draws its frequency penalties
+  from 0.1, 0.3 and 0.45 instead of 0.1, 0.3 and 0.5. Its input seeds changed
+  when the task moved to its schema-v3 path, and the new draws left more than
+  half of one case's frequency penalties exactly representable in bfloat16,
+  which the QA auditor's input check rejects. Its scores are not comparable
+  with 1.0.0.
+- The baseline of `flydsl/attention/paged_attention_decode_swa/fp8kv_q16_kv1_d128_p1024_w256`
+  adds a workgroup barrier to its partition kernel. The kernel stores the
+  per-head query scales and then the warps' QK maxima in the same LDS floats,
+  and a warp that ran ahead could overwrite scales that a slower warp had not
+  read yet. Four heads of a tile then got wrong or NaN results. On MI355X this
+  failed the baseline and exact-copy candidates alike, intermittently and far
+  more often when another process shared the GPU, so the task could fail QA at
+  random. Its scores are not comparable with 1.0.0.
+- A `QA-INITIAL` finding of the QA auditor names each failed case with its
+  role, action and failure kind, and lists them under `evidence.failed` with
+  reasons built from the evaluator's structured records (failing outputs,
+  sample, draw, seed, rank).
+  Before, it gave only the case names, and the report kept no other evidence, so
+  a numerical mismatch could not be told apart from a timing failure without
+  rerunning the task. The rubric and its pass rule are unchanged. See
+  [Reading a QA-INITIAL failure](../how-to/qa-auditor.md#reading-a-qa-initial-failure).
+
 ## AgentKernelArena 1.0.0
 
 AgentKernelArena 1.0.0 rebuilds the kernel suite on schema-v3 tasks. Each task
