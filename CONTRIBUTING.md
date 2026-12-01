@@ -155,12 +155,12 @@ Please include:
 
 If you discover a security issue, do not open a public issue. Contact maintainers through a private channel.
 
-This project executes third-party AI agents permissively inside privileged Docker containers. Per-task workspaces are a reproducibility boundary, not a security sandbox; report unexpected access to mounted credentials, repository files, or host resources privately.
+This project executes third-party AI agents permissively inside privileged Docker containers. By default, a Linux Landlock sandbox confines optimizing agents to their task workspace (see [Agent sandbox](docs/how-to/agents.md#agent-sandbox) for its coverage), but the privileged containers are not a security boundary. Report unexpected access to mounted credentials, repository files, or host resources privately.
 
 ## Suggested Contributions
 
 - Add new agent integrations under `agents/`
-- Extend schema-v3 task coverage across operators and production scenarios, and harden language support (Triton, Gluon, HIP, FlyDSL) beyond MI355X
+- Extend schema-v3 task coverage across operators and production scenarios, and harden language support (Triton, Gluon, HIP, FlyDSL, assembly) beyond MI355X
 - Improve scoring or fairness logic in `src/score.py`
 - Improve A/B comparison, experiment tracking, or visualization (`src/visualization/`)
 - Improve support for additional model providers and local serving backends

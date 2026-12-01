@@ -38,6 +38,7 @@ Schema-v3 kernel tasks are implemented in the language the run selects with
 | Gluon | Verified | Implemented; not verified |
 | HIP | Verified | Implemented; not verified |
 | FlyDSL | Verified | Implemented; not verified |
+| AMDGPU assembly (`asm`) | Verified | Implemented; not verified |
 
 A task's `platform_support` can further restrict the architectures it runs on.
 Report problems on an unverified architecture with the failing configuration.
@@ -64,10 +65,18 @@ The following software versions are required or verified.
 
 ## Evaluation-tool sidecars
 
-Optional Triton FpSan, GPU ASan, rocJITsu Race Detector, rocJITsu Waitcheck,
-rocJITsu ConSan, and HIP-FpSan dependencies are kept out of the scoring image
-and installed in one isolated sidecar image per tool. Enabling a tool does not
-install packages into the scoring image or change its dependency versions.
+The page-fault guard, PyTorch CSAN, TileLens, Triton FpSan, GPU ASan,
+rocJITsu Race Detector, rocJITsu Waitcheck, rocJITsu ConSan, and HIP-FpSan
+dependencies are kept out of the scoring image and installed in one isolated
+sidecar image per tool. Enabling a tool does not install packages into the
+scoring image or change its dependency versions.
+
+On MI355X (`gfx950`), a run configuration without an `evaluation_tools`
+section runs the default set on every schema-v3 kernel task: the page-fault
+guard, PyTorch CSAN, TileLens, rocJITsu Waitcheck, the rocJITsu race detector
+and Triton FpSan. The runner builds missing default images on first use. GPU
+ASan and the other tools stay opt-in. See
+[Default sanitizers](../how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks).
 
 | GPU architecture | Sidecar status | Notes |
 | --- | --- | --- |
@@ -104,6 +113,7 @@ The following templates are selectable in the current `AgentType` registry. See
 | `geak_v4` | Registry alias for `geak`; uses the same launcher, configuration and Workflow runtime. |
 | `forge_operator2flydsl` | Compatibility name for `forge`, using the same launcher and configuration. |
 | `qa_auditor` | Model-review backend `claude_code` or `codex` (or `none` for deterministic checks only), with defaults in `agents/qa_auditor/agent_config.yaml` and run-level `agent` overrides. See [QA auditor](../how-to/qa-auditor.md). |
+| `eval_only` | None: installs the implementation files under `source_dir` and runs no model or credentials. See [Evaluate a given implementation](../how-to/evaluate-solution.md). |
 
 Selectable names are defined in [the registry](https://github.com/AMD-AGI/AgentKernelArena/blob/main/src/module_registration.py).
 This dependency list does not assert that every agent/model/task combination

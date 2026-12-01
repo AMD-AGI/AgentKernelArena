@@ -27,6 +27,7 @@ repository.
    .. grid-item-card:: How to
 
       * :doc:`Run an experiment <how-to/run-evaluation>`
+      * :doc:`Run on Slurm/Spur GPU nodes <how-to/slurm-run>`
       * :doc:`Check kernels with evaluation tools <how-to/use-evaluation-tools>`
       * :doc:`Run tasks in parallel across multiple GPUs <how-to/parallel-run>`
       * :doc:`Configure agents and models <how-to/agents>`
@@ -39,6 +40,7 @@ repository.
       * :doc:`Evaluate on held-out inputs <how-to/held-out-evaluation>`
       * :doc:`Estimate roofline floors <how-to/roofline-floors>`
       * :doc:`Derive task workloads from AgentX traces <how-to/agentx-workloads>`
+      * :doc:`Visualize and compare runs <how-to/visualization>`
 
    .. grid-item-card:: Examples
 
@@ -47,6 +49,7 @@ repository.
    .. grid-item-card:: Reference
 
       * :doc:`Configuration and API reference <reference/api-reference>`
+      * :doc:`Compatibility matrix <reference/compatibility-matrix>`
       * :doc:`Performance measurement methodology <reference/benchmark-methodology>`
       * :doc:`MI355X runtime and compatibility <reference/mi355x-runtime>`
 

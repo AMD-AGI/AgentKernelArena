@@ -4,7 +4,7 @@ flavor defines the site header display, select the flavor for the corresponding 
 flavor options: rocm, rocm-docs-home, rocm-blogs, rocm-ds, instinct, ai-developer-hub, local, generic, hyperloom
 """
 
-version_number = "0.2.0"
+version_number = "1.0.0"
 
 html_theme = "rocm_docs_theme"
 html_theme_options = {

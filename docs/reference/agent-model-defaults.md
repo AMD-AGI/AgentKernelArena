@@ -138,7 +138,7 @@ argv lists, not shell command strings. Each resolved executable is invoked
 directly, including paths with spaces. For stdin, the launcher passes a seekable
 anonymous file containing the complete prompt. This avoids command-line size
 limits and pipe-write stalls before timeout supervision starts. The same
-transport is used by task_validator. Subprocess tests cover large Unicode
+transport is used by the QA auditor's model review. Subprocess tests cover large Unicode
 prompts; the historical live probes below predate this transport change.
 Claude receives `IS_SANDBOX=1` and
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` through its subprocess environment. Existing
