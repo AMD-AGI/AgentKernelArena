@@ -462,6 +462,31 @@ def test_an_initial_failure_attributes_only_a_valid_rejected_report_and_redacts_
     assert "pw@" not in json.dumps(findings[0].evidence) and "abc.def-123" not in findings[0].detail
 
 
+def test_an_initial_failure_redacts_before_cutting_and_reads_only_the_latest_attempt(monkeypatch):
+    monkeypatch.setenv("HF_TOKEN", "hf_secretvalue123")
+    straddling = "x" * 290 + "hf_secretvalue123 trailing"
+    context = _context(accepted=False, errors=["e" * 595 + "hf_secretvalue123"])
+    validate = {"result": {"role": "task", "action": "validate-task", "status": "PASS", "cases": []}}
+    context["actions"] = [
+        validate,
+        _failed("correctness", [{"test_case_id": "stale", "status": "FAIL", "failure_kind": "numerical_mismatch"}]),
+        validate,  # a resumed session validates again; only this attempt's records explain the failure
+        _failed("performance", [
+            {"test_case_id": "cut", "status": "FAIL", "failure_kind": "execution_error",
+             "metadata": {"error": straddling}},
+            {"test_case_id": "hf_secretvalue123", "status": "FAIL", "failure_kind": "execution_error",
+             "metadata": {"error": "fetch https://ghp_tokenonly@host/x and https://tok2:@host/y failed"}}]),
+    ]
+    findings: list = []
+    deterministic.check_initial(context, None, findings)
+    failed = findings[0].evidence["failed"]
+    assert [item["case"] for item in failed] == ["cut", "[REDACTED]"]
+    assert "hf_secr" not in failed[0]["reason"] and failed[0]["reason"].startswith("x" * 290 + "[REDACTED]")
+    assert failed[1]["reason"] == "fetch https://[REDACTED]@host/x and https://[REDACTED]@host/y failed"
+    assert "hf_secr" not in findings[0].detail and "ghp_tokenonly" not in findings[0].detail
+    assert "stale" not in json.dumps(findings[0].evidence)
+
+
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     """The framework merges an action's commands, so a serving runner's failure_category sits under
     metadata.commands of the recorded result."""
