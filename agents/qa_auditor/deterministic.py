@@ -240,33 +240,42 @@ def _rank(rank) -> str:
     return "" if rank is None else f"rank {rank} "
 
 
+def _records(value) -> list:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
 def _measured_failures(value) -> list[tuple]:
     """(rank, record) pairs of measured_output_failures: a list, or a multi-GPU dict keyed by rank."""
     if isinstance(value, dict):
-        return [(rank, item) for rank, items in value.items() if isinstance(items, list)
-                for item in items if isinstance(item, dict)]
-    return [(None, item) for item in value or [] if isinstance(item, dict)]
+        return [(rank, item) for rank, items in value.items() for item in _records(items)]
+    return [(None, item) for item in _records(value)]
 
 
 def _failed_call(row: dict) -> str:
-    """The first failing correctness call (single-GPU, or per rank): its seed and what failed."""
-    metrics = row.get("metrics") or {}
-    per_rank = [(None, metrics)] if "calls" in metrics else list(enumerate(metrics.get("ranks") or []))
-    for rank, rank_metrics in per_rank:
-        for call in (rank_metrics or {}).get("calls") or []:
-            failed = _failed_outputs(call.get("outputs"))
-            failed = f"{failed} failed" if failed else ""
-            if call.get("modified_inputs"):
-                failed = "; ".join(filter(None, [failed, f"modified inputs {call['modified_inputs']}"]))
-            if failed:
-                return f"{_rank(rank)}seed {call.get('seed')}: {failed}"
+    """A failing correctness call (single-GPU, or per rank): its seed and what failed. For an
+    input_mutation failure, the call that modified an input, which need not be the first failing one."""
+    metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+    if isinstance(metrics.get("calls"), list):
+        per_rank = [(None, metrics)]
+    else:
+        per_rank = [(rank, item) for rank, item in enumerate(_records(metrics.get("ranks")))]
+    calls = [(rank, call) for rank, rank_metrics in per_rank for call in _records(rank_metrics.get("calls"))]
+    if row.get("failure_kind") == "input_mutation":
+        calls = sorted(calls, key=lambda pair: not pair[1].get("modified_inputs"))
+    for rank, call in calls:
+        failed = _failed_outputs(call.get("outputs"))
+        failed = f"{failed} failed" if failed else ""
+        if call.get("modified_inputs"):
+            failed = "; ".join(filter(None, [failed, f"modified inputs {call['modified_inputs']}"]))
+        if failed:
+            return f"{_rank(rank)}seed {call.get('seed')}: {failed}"
     return ""
 
 
 def _failure_note(row: dict) -> str:
     """Why a case failed: its error, the control or consistency message, the outputs that failed in the
     measured samples or the checked calls, or a serving runner's reason."""
-    metadata = row.get("metadata") or {}
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
     for text in (metadata.get("error"), row.get("reason")):
         if text:
             return str(text)[:300]
@@ -282,7 +291,9 @@ def _failure_note(row: dict) -> str:
         if first.get("stage"):
             where += f" ({first['stage']})"
         failed = _failed_outputs(first.get("outputs")) or "outputs"
-        return f"{where}: {failed} failed ({len(records)} failing sample(s) recorded)"[:300]
+        # One record per failing call, so several records can come from one sample (at most three are kept).
+        samples = len({(rank, item.get("sample")) for rank, item in records})
+        return f"{where}: {failed} failed ({len(records)} failure record(s) kept, from {samples} sample(s))"[:300]
     note = _failed_call(row)
     if metadata.get("ranks_disagree"):
         note = "; ".join(filter(None, [note, f"ranks disagree: {metadata['ranks_disagree'][:2]}"]))
@@ -291,12 +302,27 @@ def _failure_note(row: dict) -> str:
     return note[:300]
 
 
+def _failure_category(result: dict):
+    """A serving runner's failure category: on its own report, or under each command's metadata once
+    the framework merged the action's commands."""
+    metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+    if metadata.get("failure_category"):
+        return metadata["failure_category"]
+    for command in _records(metadata.get("commands")):
+        if command.get("failure_category"):
+            return command["failure_category"]
+    return None
+
+
 def initial_failures(context: dict, limit: int = 8) -> list[dict]:
     """The failed cases, or failed actions, of initial validation, read from the captured action records.
 
     A report that stops at QA-INITIAL carries no control evidence, so this is where it says which kind
     of failure stopped the task: a numerical mismatch, an unverifiable measurement or an execution error.
+    A failed baseline correctness action that the diagnostic policy accepted did not stop the task and
+    is left out.
     """
+    diagnostic = (context.get("initial_validation") or {}).get("baseline_diagnostic")
     failed = []
     for record in context.get("actions", []):
         result = record.get("result")
@@ -307,13 +333,15 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
             continue
         if result.get("status") != "FAIL":
             continue
-        # A serving runner names its failure category in the action's metadata, not on the case.
-        fallback_kind = (result.get("metadata") or {}).get("failure_category") or result.get("failure_kind")
-        rows = [row for row in result.get("cases") or [] if row.get("status") == "FAIL"]
+        if diagnostic and (result.get("role"), result.get("action")) == ("baseline", "correctness"):
+            continue
+        fallback_kind = _failure_category(result) or result.get("failure_kind")
+        rows = [row for row in _records(result.get("cases")) if row.get("status") == "FAIL"]
         for row in rows:
+            note = _failure_note(row)
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "case": row.get("test_case_id"), "failure_kind": row.get("failure_kind") or fallback_kind,
-                           "reason": _failure_note(row)})
+                           "reason": note or str(result.get("reason") or "")[:300]})
         if not rows:
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "failure_kind": fallback_kind, "reason": str(result.get("reason") or "")[:300]})

@@ -166,7 +166,9 @@ look:
 
 A multi-GPU case names the failing rank. A serving task's case gives its
 runner's reason, with the runner's failure category (for example
-`model_numerical`) as the kind.
+`model_numerical`) as the kind. A failed baseline correctness action that a
+`diagnostic` correctness policy accepted did not stop the task and is not
+listed.
 
 ## The counterexample rule
 
