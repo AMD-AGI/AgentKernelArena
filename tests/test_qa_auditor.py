@@ -456,7 +456,7 @@ def test_an_initial_failure_attributes_only_a_valid_rejected_report_and_redacts_
     assert failed[0]["reason"].startswith("OSError: GET https://[REDACTED]@hub.example/x failed (evidence rejected:")
     assert [item["failure_kind"] for item in failed[1:3]] == ["action_error", "action_error"]
     assert failed[1]["reason"] == failed[2]["reason"] == error
-    assert failed[3]["reason"] == "RuntimeError: Authorization: Bearer [REDACTED] rejected"
+    assert failed[3]["reason"] == "RuntimeError: Authorization: [REDACTED]"  # the header value, to the line end
     assert failed[4]["reason"].startswith("sample 1: out (sqnr, peak_bound_multiple non-finite, sqnr_db non-finite)")
     assert "hf_secretvalue123" not in findings[0].detail and "[REDACTED]" in findings[0].detail
     assert "pw@" not in json.dumps(findings[0].evidence) and "abc.def-123" not in findings[0].detail
@@ -502,6 +502,26 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     context["actions"] = [_rejected("performance", deadline, {"failure_kind": "execution_error", "reason": "x"})]
     assert deterministic.initial_failures(context) == [
         {"role": "candidate", "action": "performance", "failure_kind": "action_error", "reason": deadline}]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("GET /weights?X-Amz-Signature=abc&X-Amz-Credential=k failed", "GET /weights?[REDACTED] failed"),
+    ("https://h/x?access_token=abc failed", "https://h/x?[REDACTED] failed"),
+    ("headers {Authorization: Basic dXNlcjpwYXNzd29yZA==}", "headers {Authorization: [REDACTED]"),
+    ("sent Proxy-Authorization: Negotiate YIIabc123", "sent Proxy-Authorization: [REDACTED]"),
+    ("Cookie: session=abc123; theme=dark", "Cookie: [REDACTED]"),
+    ("retry with Basic dXNlcjpwYXNzd29yZA== header", "retry with Basic [REDACTED] header"),
+    ("config api_key=abc123 hf_token: 'xyz789' password=p", "config api_key=[REDACTED] hf_token: [REDACTED] password=[REDACTED]"),
+    ("max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens", "max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens"),
+    ("sample 3: out (sqnr, sqnr_db 12.5) failed", "sample 3: out (sqnr, sqnr_db 12.5) failed"),
+])
+def test_diagnostics_redact_credential_formats(text, expected):
+    assert deterministic._redact(text) == expected
+
+
+def test_only_the_exact_sentinel_reads_as_non_finite():
+    assert deterministic._output_note("out", {"peak_bound_multiple": 2e299, "sqnr_db": 1e300}) == \
+        "out (peak_bound_multiple 2e+299, sqnr_db non-finite)"
 
 
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():

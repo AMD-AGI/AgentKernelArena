@@ -220,25 +220,38 @@ def single_call_ms(row: dict):
     return row.get("execution_time_ms")
 
 
-# The evaluator's metrics write a non-finite value (an SQNR of -inf, an infinite peak) as 1e300.
-NONFINITE_SENTINEL = 1e299
+# The evaluator's metrics write a non-finite value (an SQNR of -inf, an infinite peak) as exactly 1e300
+# (src/tools/arena_eval/compare.py, evaluate.py).
+NONFINITE_SENTINEL = 1e300
 # The whole user-info part of a URL authority: user:password@, token@ or token:@.
 _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
-# A URL's query, which can carry a signature or an access token (?X-Amz-Signature=..., ?access_token=...).
-_URL_QUERY = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#]*)\?[^\s#]*")
+# Any query string with a key=value pair, of an absolute URL or of a bare request target
+# (GET /weights?X-Amz-Signature=...): it can carry a signature or an access token.
+_QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
+# Authorization, Proxy-Authorization and Cookie header values, whatever their scheme.
+_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*[:=]\s*)[^\r\n]*")
+_BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
+# key=value or key: value whose key names a credential (access_token=..., api_key: ..., password=...).
+_SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:token|secret|password|passwd|api[_-]?key|signature|credential)\b)"
+                          r"(\s*[=:]\s*)[\"']?[^\s\"'&,;]+[\"']?")
 
 
 def _redact(text: str) -> str:
     """Remove credentials from command diagnostics before they enter the report and the review prompt:
-    values of secret environment variables, bearer tokens, and the user-info and query of URLs."""
+    values of secret environment variables, authorization and cookie headers of any scheme, URL
+    user-info, query strings and key=value pairs whose key names a credential. Over-redacting a
+    diagnostic costs little; leaking a credential does not."""
     from agents.stream_log import _BEARER, _SECRET_ENV
 
     for value in sorted({value for key, value in os.environ.items() if _SECRET_ENV.search(key)
                          and isinstance(value, str) and len(value) >= 6}, key=len, reverse=True):
         text = text.replace(value, "[REDACTED]")
+    text = _AUTH_HEADER.sub(r"\1\2[REDACTED]", text)
     text = _BEARER.sub("Bearer [REDACTED]", text)
+    text = _BASIC.sub(r"\1 [REDACTED]", text)
     text = _URL_CREDENTIALS.sub(r"\1[REDACTED]@", text)
-    return _URL_QUERY.sub(r"\1?[REDACTED]", text)
+    text = _QUERY.sub("?[REDACTED]", text)
+    return _SECRET_PAIR.sub(r"\1\2[REDACTED]", text)
 
 
 def _clean(value, limit: int) -> str:
@@ -255,7 +268,7 @@ def _output_note(name: str, metric: dict) -> str:
                 "bias_z_score", "sqnr_db"):
         value = metric.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool) and (value or key == "sqnr_db"):
-            if isinstance(value, float) and abs(value) >= NONFINITE_SENTINEL:
+            if value == NONFINITE_SENTINEL:
                 parts.append(f"{key} non-finite")
             else:
                 parts.append(f"{key} {value:.4g}" if isinstance(value, float) else f"{key} {value}")

@@ -14,10 +14,9 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - The amortized timing's consistency bound measures the single-call reference
   on the timed draws a second time before it fails a case, and the lower of the
   two references decides (`single_call_timed_draws_first_ms` and
-  `single_call_timed_draws_retry_ms` in the case metadata). On MI355X, a slow
-  reference stage (25 and 99 us where other runs of the same cases measured 14
-  and 66 us) had failed the exact-copy candidate or the baseline of four kernel
-  tasks. A call that does less work in the amortized samples stays below both
+  `single_call_timed_draws_retry_ms` in the case metadata). On MI355X, a
+  reference stage that ran slow as a whole had failed the exact-copy candidate
+  or the baseline of four kernel tasks. A call that does less work in the amortized samples stays below both
   references and still fails, and its failure record keeps the amortized median
   and both references. See
   [Performance measurement methodology](benchmark-methodology.md).
@@ -32,11 +31,9 @@ This topic summarizes the features available in each AgentKernelArena release. F
   per-head query scales and then the warps' QK maxima in the same LDS floats,
   and a warp that ran ahead could overwrite scales that a slower warp had not
   read yet. Four heads of a tile then got wrong or NaN results. On MI355X this
-  failed the baseline and exact-copy candidates alike in 1 to 2% of performance
-  actions on a GPU of their own, in 2 of 4 QA runs, and in about one in five
-  actions with another process on the same GPU; with the barrier, none of 390
-  actions sharing a GPU had a wrong result. Its scores are not comparable with
-  1.0.0.
+  failed the baseline and exact-copy candidates alike, intermittently and far
+  more often when another process shared the GPU, so the task could fail QA at
+  random. Its scores are not comparable with 1.0.0.
 - A `QA-INITIAL` finding of the QA auditor names each failed case with its
   role, action, failure kind and reason, and lists them under `evidence.failed`.
   Before, it gave only the case names, and the report kept no other evidence, so
