@@ -456,7 +456,7 @@ def test_an_initial_failure_attributes_only_a_valid_rejected_report_and_redacts_
     failed = findings[0].evidence["failed"]
     assert failed[0]["failure_kind"] == "infrastructure"
     assert failed[0]["reason"].startswith("OSError: GET https://[REDACTED]@hub.example/x failed (evidence rejected:")
-    assert [item["failure_kind"] for item in failed[1:3]] == ["action_error", "action_error"]
+    assert [item["failure_kind"] for item in failed[1:3]] == ["invalid_evidence", "invalid_evidence"]
     assert failed[1]["reason"] == failed[2]["reason"] == error
     assert failed[3]["reason"] == "RuntimeError: Authorization: [REDACTED]"  # the header value, to the line end
     assert failed[4]["reason"].startswith("sample 1: out (sqnr, peak_bound_multiple non-finite, sqnr_db non-finite)")
@@ -504,7 +504,7 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     deadline = "candidate.performance exceeded its 600s action deadline"
     context["actions"] = [_rejected("performance", deadline, {"failure_kind": "execution_error", "reason": "x"})]
     assert deterministic.initial_failures(context) == [
-        {"role": "candidate", "action": "performance", "failure_kind": "action_error", "reason": deadline}]
+        {"role": "candidate", "action": "performance", "failure_kind": "action_deadline", "reason": deadline}]
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -523,6 +523,8 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     ("""[["Authorization", "Basic abc"]]""", """[["Authorization", [REDACTED]"""),
     ("""pairs [('api_key', 'k1')]""", """pairs [('api_key', [REDACTED]"""),
     ("unexpected token, line 3; set cookie, retry", "unexpected token, line 3; set cookie, retry"),
+    ("model-fetch --api-key example-from-file failed", "model-fetch --api-key [REDACTED]"),
+    ("serve --max-tokens 4096 --hf-token=abc --port 1", "serve --max-tokens 4096 --hf-token=[REDACTED]"),
     ("""{'SecretAccessKey': 'wJalr/x', 'Region': 'us'}""", """{'SecretAccessKey': [REDACTED]"""),
     ("""{'AccessKeyId': 'AKIA1', 'SecretAccessKey': 'wJalr/x'}""", """{'AccessKeyId': [REDACTED]"""),
     ("private_key=-----BEGIN KEY-----\nabc\n-----END KEY-----", "private_key=[REDACTED]"),
@@ -587,6 +589,36 @@ def test_the_same_initial_failure_keeps_its_repair_key_across_measurements():
         deterministic.check_initial(context, None, findings)
         keys.add(finding_key(findings[0].to_mapping()))
     assert len(keys) == 1
+
+
+def test_action_errors_keep_their_cause_and_the_review_prompt_gets_no_free_form_text(tmp_path):
+    from agents.quality_loop.repair_policy import finding_key
+
+    keys = set()
+    for error, kind in (("candidate.compile exceeded its 600s action deadline", "action_deadline"),
+                        ("Invalid candidate.compile evidence: Expected exactly one ARENA_EVAL_RESULT= line; found 0",
+                         "invalid_evidence"),
+                        ("Cannot execute candidate.compile: [Errno 2] No such file", "action_not_started")):
+        context = _context(accepted=False, errors=[error])
+        context["actions"] = [{"role": "candidate", "action": "compile", "phase": "task_validation",
+                               "execution_error": error, "commands": []}]
+        findings: list = []
+        deterministic.check_initial(context, None, findings)
+        assert findings[0].evidence["failed"][0]["failure_kind"] == kind
+        keys.add(finding_key(findings[0].to_mapping()))
+    assert len(keys) == 3
+
+    secret = "free-form-secret-from-a-mounted-file"
+    context = _context(accepted=False, errors=[f"Baseline performance: crashed with {secret}"])
+    context["actions"] = [_failed("performance", [{"test_case_id": "c0", "status": "FAIL",
+                                                   "failure_kind": "execution_error",
+                                                   "metadata": {"error": f"RuntimeError: {secret}"}}])]
+    findings = []
+    deterministic.check_initial(context, None, findings)
+    assert secret in json.dumps(findings[0].evidence)  # the private report keeps the reason
+    prompt = review.build_prompt(task_id=PILOT_ID, workspace=tmp_path, context=context,
+                                 deterministic=[item.to_mapping() for item in findings], controls=None)
+    assert secret not in prompt and "execution_error" in prompt and "c0" in prompt
 
 
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():

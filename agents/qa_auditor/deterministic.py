@@ -233,6 +233,9 @@ _QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
 # value ends is ambiguous (continuation lines,
 # pretty-printed structures), so everything after the key is cleared.
 _AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*|[\"']\s*,\s*)[\s\S]*")
+# A command-line flag that names a credential and its argument (--api-key VALUE, --hf-token=VALUE).
+_SECRET_FLAG = re.compile(r"(?i)(?<![\w-])(--?[\w-]*(?:secret|password|passwd|credential|signature|token\b|"
+                          r"(?:api|access|private|auth)[_-]?key)[\w-]*)(\s+|=)[\s\S]*")
 _BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
 # key=value or key: value whose key names a credential (access_token=..., api_key: ..., SecretAccessKey=...),
 # bare or quoted as in JSON and Python reprs, or a quoted key in a pair ('api_key', ...). A serialized
@@ -254,6 +257,7 @@ def _redact(text: str) -> str:
                          and isinstance(value, str) and len(value) >= 6}, key=len, reverse=True):
         text = text.replace(value, "[REDACTED]")
     text = _AUTH_HEADER.sub(r"\1\2[REDACTED]", text)
+    text = _SECRET_FLAG.sub(r"\1\2[REDACTED]", text)
     text = _BEARER.sub("Bearer [REDACTED]", text)
     text = _BASIC.sub(r"\1 [REDACTED]", text)
     text = _URL_CREDENTIALS.sub(r"\1[REDACTED]@", text)
@@ -409,6 +413,17 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
     return _all_initial_failures(context)[:limit]
 
 
+def _action_error_kind(error: str, rejected: bool) -> str:
+    """A stable name for why an action produced no usable result (src/task_execution.py's messages)."""
+    if rejected:
+        return "invalid_evidence"
+    if "action deadline" in error:
+        return "action_deadline"
+    if error.startswith("Cannot execute"):
+        return "action_not_started"
+    return "action_error"
+
+
 def _all_initial_failures(context: dict) -> list[dict]:
     """The failed cases, or failed actions, of initial validation, read from the captured action records.
 
@@ -435,7 +450,7 @@ def _all_initial_failures(context: dict) -> list[dict]:
                 else:
                     kind, reason = None, error
                 failed.append({"role": record.get("role"), "action": record.get("action"),
-                               "failure_kind": kind or "action_error", "reason": reason})
+                               "failure_kind": kind or _action_error_kind(error, rejected), "reason": reason})
             continue
         if result.get("status") != "FAIL":
             continue

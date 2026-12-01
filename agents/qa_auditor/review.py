@@ -27,6 +27,18 @@ MAX_COUNTEREXAMPLES = 3
 COUNTEREXAMPLE_CASE_ID = "qa_counterexample"
 
 
+def _structured(finding: dict) -> dict:
+    """A QA-INITIAL finding for the review prompt: its failed cases' role, action, case and kind only.
+    Their reasons and the framework's error text are free-form command output, which can carry
+    credentials that no redaction recognizes; they stay in the private report."""
+    if finding.get("id") != "QA-INITIAL" or not isinstance(finding.get("evidence"), dict) \
+            or "failed" not in finding["evidence"]:
+        return finding
+    failed = [{key: item.get(key) for key in ("role", "action", "case", "failure_kind")}
+              for item in finding["evidence"]["failed"] if isinstance(item, dict)]
+    return {**finding, "evidence": {"failed": failed}}
+
+
 def build_prompt(*, task_id: str, workspace: Path, context: dict, deterministic: list[dict],
                  controls: dict | None) -> str:
     config = context.get("task_config") or {}
@@ -35,7 +47,7 @@ def build_prompt(*, task_id: str, workspace: Path, context: dict, deterministic:
     summary = {"task_id": task_id, "contract": config.get("contract"),
                "initial_validation": {k: v for k, v in (context.get("initial_validation") or {}).items()
                                       if k != "errors"},
-               "deterministic_findings": deterministic, "controls": controls}
+               "deterministic_findings": [_structured(finding) for finding in deterministic], "controls": controls}
     return f"""You are AgentKernelArena's task QA auditor. Review this task; do not optimize it.
 
 TRUST BOUNDARY

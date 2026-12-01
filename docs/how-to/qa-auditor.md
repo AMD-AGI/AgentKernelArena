@@ -168,19 +168,24 @@ that error text. The failure kind tells you where to look:
   amortized median and both references.
 - `execution_error`: the case crashed, or its timing was invalid. The reason
   holds the error.
-- `action_error`: the action produced no usable result, for example because it
-  timed out. When the framework rejected the evidence of a command that did
-  report a failure (a multi-GPU failure without the manifest's cases, for
+- `action_deadline`, `invalid_evidence`, `action_not_started` or
+  `action_error`: the action produced no usable result, because it ran past its
+  deadline, its evidence was rejected, its command could not be started, or for
+  another reason. When the framework rejected the evidence of a command that
+  did report a failure (a multi-GPU failure without the manifest's cases, for
   example), the command's own kind and reason come first.
 
 A multi-GPU case names the failing rank. A serving task's case gives its
 runner's reason, with the runner's failure category (for example
 `model_numerical`) as the kind. A failed baseline correctness action that a
 `diagnostic` correctness policy accepted did not stop the task and is not
-listed. Every listed field is cleared of known credentials (values of secret
-environment variables, bearer tokens, and the user-info and query of URLs)
-before it is cut and before it enters the report and the review prompt, and a value the evaluator wrote as `1e300` (an infinite
-peak, an SQNR of minus infinity) is shown as non-finite.
+listed. Every listed field is cleared of credentials it can recognize (values
+of secret environment variables, authorization and cookie headers, URL
+user-info and queries, and whatever follows a key or command-line flag that
+names a secret, password, credential, signature, key or token) before it is
+cut. The review prompt receives only each failed case's role, action, case and
+kind, never the free-form reasons or error text. A value the evaluator wrote as
+`1e300` (an infinite peak, an SQNR of minus infinity) is shown as non-finite.
 
 ## The counterexample rule
 
