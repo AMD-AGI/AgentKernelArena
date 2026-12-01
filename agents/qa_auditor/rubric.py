@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-RUBRIC_VERSION = "2026-11-30.1"
+RUBRIC_VERSION = "2026-12-01.1"
 BLOCKING = "blocking"
 WARNING = "warning"
 MIN_BASELINE_CASE_MS = 0.010

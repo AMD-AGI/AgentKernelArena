@@ -161,7 +161,7 @@ as absent. Key fields:
 
 ```yaml
 qa_report_version: 1
-rubric_version: "2026-11-30.1"
+rubric_version: "2026-12-01.1"
 task_id: triton/normalization/rms_norm/bf16_h8192
 task_package_sha256: ...        # the exact task package audited
 target_language: triton         # the candidate language used for the positive control

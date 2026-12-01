@@ -45,7 +45,7 @@ This topic summarizes the features available in each AgentKernelArena release. F
   (`performance_span: {policy: production_range}`); the QA auditor reports it.
   A range narrowed to the shapes that take the baseline at least 10 µs must be
   measured, and the QA auditor times the nearest production shape outside it.
-- The QA rubric is `2026-11-30.1` (the span-probe check), so earlier QA
+- The QA rubric is `2026-12-01.1` (the span-probe check), so earlier QA
   reports are stale.
 - 53 tasks from production kernels add 28 operators and the first Gluon
   baselines. They cover convolution (conv2d, conv3d), attention backward,
