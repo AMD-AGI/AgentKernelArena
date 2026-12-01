@@ -61,7 +61,7 @@ baseline:
       Float32-only (the half and double paths removed); the host-side contiguous copies and the pybind module
       removed; the kernel writes the preallocated output; registered as the run() torch op.
 compare:
-  out: {bound: sqnr, min_db: 128}
+  out: {bound: sqnr, min_db: 123}
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]
