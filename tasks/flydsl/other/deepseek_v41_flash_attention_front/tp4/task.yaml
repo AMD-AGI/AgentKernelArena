@@ -156,9 +156,10 @@ baseline:
 compare:
   q: {bound: baseline_relative, k: 4, max_violation_fraction: 0.01}
   res_out: {bound: baseline_relative}
-  post_out: {bound: baseline_relative, k: 4}
-  comb_out: {bound: baseline_relative, k: 4}
-  pre_out: {bound: baseline_relative, k: 4}
+  # The mHC mixes: a float32 evaluation's SQNR, not the baseline's near-exact error, sets the bound (README.md)
+  post_out: {bound: sqnr, min_db: 75}
+  comb_out: {bound: sqnr, min_db: 75}
+  pre_out: {bound: sqnr, min_db: 75}
   kt: {bound: exact}
   klen: {bound: exact}
   swa: {bound: exact}

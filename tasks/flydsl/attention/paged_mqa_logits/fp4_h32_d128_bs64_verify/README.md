@@ -166,14 +166,15 @@ sums in another order exceeds twice the baseline's per-row error on a few elemen
 evaluation of the sibling's reference failed the default bound at violation fractions up to 1.3e-4, about 8x
 below 1e-3). Elements admitted by the allowance must still lie within 16x the bound; non-finite elements (the
 -inf columns) must match exactly, so zeroed, half-written and stale outputs are rejected
-independently of it. The fraction has not been measured for this task yet.
+independently of it. A float32 evaluation of the reference passes the bound in every case (QA auditor, MI355X).
 
-## Unverified
+## Verified on MI355X
 
-The first MI355X audit (job 279635, previous revision) compiled the scorer and the walk plan on FlyDSL 0.3.2
-and passed baseline correctness on every case but `r1_c513` (SQNR about 160 dB against the reference), which
-led to the domain change above; it stopped before timing. Unverified until the next audit: the new
-`tail_fill.py` kernel, graph capture, the timing estimates (and so the 10 us margins) and the bound's
-violation fraction. Checked on the CPU: the contract (including the span exemption) loads, the reference
-equals the plugin test's own fp64 `ref_logits` bit for bit on generated inputs, the generator's shapes, page
-ownership and every row's bound above 512, and the walk-plan lane program against the host plan.
+The QA auditor passed the task on MI355X (FlyDSL 0.3.2), compiling the scorer, the walk plan and `tail_fill.py`:
+the baseline passes correctness on every case under the bound above (no float32 calibration warning), and its
+cold-cache times on the performance cases are 23.2 us (`r1_c4096`) to 109.2 us (`r8_c524288`), so every case is
+above the 10 us floor: `r1_c4096` 23.2, `r2_c65536` 25.9, `r1_c131072` 25.8, `r8_c65536` 35.6, `r4_c131072`
+36.5, `r2_c262144` 36.4, `r1_c524288` 37.5, `r3_c220000` 40.2, `r8_c131072` 46.0, `r4_c327680` 51.3,
+`r8_c262144` 69.0, `r8_c524288` 109.2 us. Checked on the CPU: the contract loads, the reference equals the
+plugin test's own fp64 `ref_logits` bit for bit on generated inputs, the generator's shapes, page ownership and
+every row's bound above 512, and the walk-plan lane program against the host plan.

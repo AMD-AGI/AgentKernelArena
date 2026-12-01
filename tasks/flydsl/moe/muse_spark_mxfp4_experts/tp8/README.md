@@ -113,9 +113,14 @@ slices a distinct expert, ~57 / 102 / 163 / 222 distinct experts at 8 / 16 / 32 
 
 ## Comparison
 
-- `attn_out`: the default `baseline_relative` bound. With the exact gate / up products above, a correct
-  implementation with float32 accumulation in another order stays within it: the two float32 evaluations, each
-  as the other's baseline, passed at r8 and r64 with peaks of 0.43-0.50 of the bound.
+- `attn_out`: `baseline_relative` with `max_violation_fraction: 1e-3` (**loosens** the default 0). With the exact
+  gate / up products above, a correct implementation with float32 accumulation in another order stays within the
+  default bound almost everywhere: the two float32 evaluations, each as the other's baseline, passed at r8 and r64
+  with peaks of 0.43-0.50 of the bound. Against the baseline itself, the QA auditor's float32 evaluation of the
+  reference (MI355X, every case and rank) exceeded it on 3.8e-6 to 6.1e-5 of the elements, by at most 1.41x (r64):
+  the bf16 branch of `res` below, where one implementation's rounding goes the other way. The allowance admits
+  those few elements; an admitted element must still lie within 16x the bound, and every control below fails
+  far more of them.
 - `res`: `sqnr` >= 60 dB. The stream is fp32 but carries beta times the bf16-rounded post norm nb, so wherever
   one implementation's nb rounds differently from the reference's (a one-ulp difference of a bf16 tensor) its
   error is thousands of times the other's fp32-level error at that element: the float32 evaluations failed

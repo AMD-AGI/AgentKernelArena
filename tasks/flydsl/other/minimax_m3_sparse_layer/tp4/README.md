@@ -102,9 +102,18 @@ Estimated baseline time (bytes a rank reads at ~5 TB/s cold: 30 MB of attention 
 128 B of index K a context token; the in-kernel synchronization adds more): rows 1, 16K / 64K / 128K: 14 / 15 /
 17 us; rows 4 (17 experts), 52K / 108K / 128K: 33 / 34 / 35 us; rows 16 (~51 experts), 64K / 128K: 88 / 93 us.
 
-## Not verified
+## Comparison
 
-No GPU was available when this task was written: the FlyDSL compile of the vendored kernel on FlyDSL 0.3.2, its
-numerics against the reference, the bounds (default `baseline_relative`), multi-rank timing and the 10-minute budget
-are unverified and need `validate-task` and a QA audit on a 4-GPU MI355X group. The CPU checks covered `check_task`,
-the generator, reference, shard, layout and expected on CPU for the small and medium cases.
+Every output uses the default `baseline_relative` bound except `ar_out`, which uses `k: 4` (**loosens** the
+default 2). `ar_out` is the second rank-ordered all-reduce of the layer: each rank's bf16 partial sums are added
+in rank order, so a correct implementation that accumulates a partial in another order rounds it differently,
+and the sum carries that rounding from every rank. The QA auditor's float32 evaluation of the reference
+exceeded the default bound on `ar_out` in every case on every rank, on up to 0.77% of the elements
+(`r1_ctx65537`) and by at most 1.57x; with `k: 4` its peak is about 0.8 of the bound.
+
+## Verified on MI355X
+
+The QA auditor passes the task on a 4-GPU MI355X group (FlyDSL 0.3.2): the kernel compiles and runs, the bounds
+above hold for the baseline, and the measured cold-cache times (slowest rank) are 56.3-66.2 us at rows 1, 81.8-90.3
+us at rows 4 and 154.4-162.5 us at rows 16, every performance case above the 10 us floor. The CPU checks cover
+`check_task`, the generator, reference, shard, layout and expected for the small and medium cases.

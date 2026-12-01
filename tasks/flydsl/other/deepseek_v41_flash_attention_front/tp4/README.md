@@ -60,13 +60,12 @@ without an exemption, while every case still runs the context's positions and ke
 cover a one-token context, partial windows and top-k lists, and the 4K bucket at 8 rows; all cases reuse the four
 compiled widths. Derived from corpus statistics; not yet confirmed by a live capture.
 
-**Estimated baseline time and the 10 us floor (risk)**: by bytes alone K1 is ~4.3 us at 5 TB/s, for every row count.
-Its serial chain (seam slices -> gate / norm -> MXFP8 publish -> wqkv GEMV -> q / kv norms and the record ->
-q publish -> wq_b GEMV, each hand-off a device-scope mailbox wait of ~1-2 us, the weights prefetched behind them)
-suggests ~9-14 us. **If the GPU QA measures the rows-1 case (or more than one case) below 10 us, this task must be
-dropped** (fewer than 4 performance cases would remain above the floor; the brief forbids batching). Evaluation
-budget (estimated): 4 compiled widths a role, 9 cases x 2 seeds of light input generation, 4 x 110 timed samples:
-about 2-4 minutes for baseline and candidate.
+**Measured baseline time** (MI355X, cold-cache CUDA graph, slowest rank, QA auditor): 24.6-25.6 us at rows 1, 2
+and 4 and 28.0 us at rows 8, the same at every context (`r1_ctx4096` 24.6, `r1_ctx262144` 24.9, `r2_ctx131072`
+24.6, `r2_ctx1048576` 24.7, `r4_ctx262144` 25.6, `r4_ctx524288` 25.6, `r8_ctx65536` 28.0, `r8_ctx262144` 28.0 us),
+so every performance case is above the 10 us floor. The serial chain (seam slices -> gate / norm -> MXFP8 publish ->
+wqkv GEMV -> q / kv norms and the record -> q publish -> wq_b GEMV, each hand-off a device-scope mailbox wait)
+dominates; by bytes alone K1 would take ~4.3 us. One baseline performance action of the audit takes about 10 s.
 
 ## Reference and its assumptions
 
@@ -79,9 +78,19 @@ compares bitwise against SGLang's ops (`hc_boundary_fused_deferred`, `mxfp8_nati
 
 `q` uses `baseline_relative` with `k = 4` and `max_violation_fraction = 0.01`: q_norm's output is requantized to MXFP8
 before wq_b, so another accumulation order moves a few E4M3 codes at other elements than the baseline's, and a
-correct candidate's errors are not correlated with the baseline's. The float32 mixes (`pre_out`, `post_out`,
-`comb_out`, a few values a row, compared against the whole output's RMS) use `k = 4` for the same reason at float32
-precision (20,480-term projections and 20 Sinkhorn iterations). `res_out` keeps the default (its error is its own bf16
+correct candidate's errors are not correlated with the baseline's.
+
+The float32 mixes (`pre_out`, `post_out`, `comb_out`, 4, 4 and 16 values a row) use `sqnr` with `min_db: 75`
+(a different criterion; it **loosens** the bound for these outputs). The baseline computes them almost exactly
+(its error is near the float32 rounding of the output), while a correct float32 implementation in another order
+is not: the 20,480-term projections feed 20 Sinkhorn iterations, which amplify the rounding on ill-conditioned
+rows. Against the earlier `baseline_relative` bound with `k = 4`, the QA auditor's float32 evaluation of the
+reference failed in 12 of 12 cases, with up to 75% of a row's elements over the bound and peaks of 103x (an error
+about 400 times the baseline's). Over 160 CPU float32 evaluations (40 draws each of rows 1, 2, 4 and 8; framework
+seeds), the SQNR against the float64 reference was 81.3-141.8 dB for `comb_out` (5th percentile 96 dB), 89.2-142.5
+dB for `post_out` and 93.5-142.1 dB for `pre_out`, with element errors up to 3.3e-4 relative. The bound is the
+lowest of these, 81 dB, minus 6 dB; it rejects a 1e-3 relative shift of a mix (about 60 dB), 1% noise (about
+40 dB) and a zeroed column. `res_out` keeps the default (its error is its own bf16
 rounding). bf16 outputs are compared before their final rounding (the reference returns the unrounded value).
 `kt`, `klen` and the cache `swa` compare exactly (integers and packed bytes).
 
@@ -99,11 +108,11 @@ and slot addressing, but not the accumulation of dense kv rows (the q rows test 
 
 ## What is verified and what is not
 
-Verified on CPU (Mac, home minipc): the contract and the span exemption load (`src.tools.check_task --smoke-limit
+Verified on CPU (Mac, home minipc): the contract loads (`src.tools.check_task --smoke-limit
 2000000`: the smallest and largest cases, every rank's shard / expected), the generator plants the record margins
 (56 seeds over rows 1, 2, 8 on the Mac, every perf width on the minipc; under 1 s a case, 0.9 GB), the reference
 runs and its outputs are finite, the record encode / decode round-trips, the baseline passes the candidate-rule audit
 and imports with FlyDSL stubbed.
-**Not verified (no GPU in this build session): that the vendored kernel compiles and runs on FlyDSL 0.3.2, the
-bit-exactness of the record under the planted margins, the `baseline_relative` bounds, the timing and the 10 us
-floor.**
+On MI355X (FlyDSL 0.3.2, 4 GPUs) the QA auditor passes the task: the vendored kernel compiles and runs, the
+record is bit-exact under the planted margins, the bounds above hold for the baseline, and every performance case
+is above the floor (times above).

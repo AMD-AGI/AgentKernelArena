@@ -220,7 +220,7 @@ baseline:
       source tag moved to aka-vendored-v2. No numeric change to the device code.
 compare:
   # the baseline's own out is 24.9-29.5 dB from the float64 reference (README.md, Correctness bounds)
-  out: {bound: baseline_relative, k: 4, baseline_min_sqnr_db: 21}
+  out: {bound: baseline_relative, k: 4, max_violation_fraction: 1.0e-3, baseline_min_sqnr_db: 21}
   kv_cache: {bound: baseline_relative, k: 4}
   kv_rope: {bound: baseline_relative, k: 4}
   c_state: {bound: baseline_relative}

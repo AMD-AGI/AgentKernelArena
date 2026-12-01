@@ -92,10 +92,9 @@ performance cases up to 8 x 632K it took about 14 minutes): 2 x 426K (p75), 8 x 
 and the cap (4 x 1048000). Correctness also adds the minimum (2 x 2048), a non-power-of-two (4 x 3072) and
 an unaligned (8 x 5000) case. Prefill does not apply: the monokernel serves decode and verify steps only.
 
-Estimated baseline time per perf case (bytes at ~5 TB/s, one rank; not measured): weights ~47 MB of attention +
-4.7 MB a distinct expert (17 / 33 / ~60 experts at 2 / 4 / 8 rows), the index cache scan (132 B a key per
-request) and the per-row index scores (8 B a key written and read back): about 30 us (2 x 11K) to 130 us
-(8 x 632K); every case is above 10 us.
+The baseline's time grows with the experts touched (17 / 33 / ~60 at 2 / 4 / 8 rows, 4.7 MB each beside ~47 MB
+of attention weights) and with the index cache scan (132 B a key per request); measured times are under
+"Verified on MI355X".
 
 ## Provenance
 
@@ -103,14 +102,11 @@ sgl-amd-mono 52486703 (`sgl_amd_mono/glm53/gfx950/kernel.py`, adapted there from
 with ROCm/ATOM-derived helpers (MIT); see `baseline/LICENSE` and `task.yaml` for the files and modifications.
 SGLang ROCm images pin sgl-amd-mono e52803f9 (11 commits older).
 
-## Unverified (no GPU was available when this task was written)
+## Verified on MI355X
 
-* GPU compile of the vendored kernel on FlyDSL 0.3.2: the FlyDSL >= 0.3.4 entry points are replaced by llvm
-  dialect forms in `baseline/compat.py` (lds atomics, global loads, the guard's stop store); other API gaps,
-  if any, appear only at compile time. The signature change (seven indexer pointers as arguments) and the
-  `reload_args` rewrite are untested.
-* Numerics against the reference, the planted margins as the kernel computes them, timing, and the 10-minute
-  budget (three FlyDSL compiles of a 7000-line kernel plus 9.7 GB of logical expert weights a draw).
-* Since this list was written, the task passed the QA auditor on MI355X with the decoded `index_cache`
-  bound (about 9 minutes for the whole audit, close to the 10-minute budget); see "Compare bounds" for the
-  measured run-to-run evidence.
+The QA auditor passes the task on an 8-GPU MI355X group (FlyDSL 0.3.2) with the decoded `index_cache` bound; see
+"Compare bounds" for the measured run-to-run evidence. The vendored kernel compiles with the llvm-dialect forms of
+`baseline/compat.py` (lds atomics, global loads, the guard's stop store). With the earlier ten performance cases
+(up to 8 x 632K and 4 x 890K) the auditor's evaluation-budget check estimated the evaluation at 847 s, over the
+600 s budget, hence the seven performance cases above. Measured baseline times of the performance cases
+(slowest rank): 75.3 us (2 x 11K) to 168.5 us (8 x 220K); every case is above the 10 us floor.

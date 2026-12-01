@@ -175,7 +175,8 @@ baseline:
 compare:
   h_out: {bound: baseline_relative}
   h_mid: {bound: baseline_relative}
-  ar_out: {bound: baseline_relative}
+  # k 4: a float32 evaluation exceeds the default on up to 0.77% of elements by 1.57x (README.md, Comparison)
+  ar_out: {bound: baseline_relative, k: 4}
   k_cache: {bound: baseline_relative}
   v_cache: {bound: baseline_relative}
   index_cache: {bound: baseline_relative}

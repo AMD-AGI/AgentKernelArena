@@ -97,7 +97,8 @@ baseline:
       regions, as the local scratch (the runner's ordinary device buffer; here uncached memory that the
       framework zeroes before every call, in place of the runner's per-step epoch advance).
 compare:
-  attn_out: {bound: baseline_relative}
+  # max_violation_fraction: a float32 evaluation exceeds the default bound on <= 6.1e-5 of elements (README.md)
+  attn_out: {bound: baseline_relative, max_violation_fraction: 1.0e-3}
   # fp32 stream holding a bf16-rounded branch: see README.md (Comparison)
   res: {bound: sqnr, min_db: 60}
 workloads: workloads.json

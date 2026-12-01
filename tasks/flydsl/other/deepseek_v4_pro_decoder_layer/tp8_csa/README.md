@@ -90,6 +90,10 @@ reference's values before the kernel's own rounding (the KV codes as `clamp(nv /
 plane and the compressor projections unrounded), so the kernel's rounding is within the bound. The
 e8m0 bytes are exact.
 
+`out` also sets `max_violation_fraction: 1e-3` (**loosens** the default 0): the QA auditor's float32 evaluation
+of the reference exceeded the `k: 4` bound on 8.7e-6 of the elements of one case (r4_c1000, every rank), by
+1.0006x; an admitted element must still lie within 16x the bound.
+
 `out` also sets `baseline_min_sqnr_db: 21` (default 25), which **loosens** only the sanity floor that the
 baseline itself must clear against the float64 reference, not the candidate bound. Measured on MI355X with the
 planted indexer selection, over every correctness case, both seeds and all 8 ranks on two nodes (224 baseline

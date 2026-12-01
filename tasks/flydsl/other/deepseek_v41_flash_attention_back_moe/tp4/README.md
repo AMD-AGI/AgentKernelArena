@@ -91,13 +91,11 @@ rule without an exemption, and every case still runs the context's key table and
 cases cover one key, a partial window, kv_len < 640 and the 4K bucket at 8 rows; all cases reuse the four compiled
 widths. Derived from corpus statistics; not yet confirmed by a live capture.
 
-Estimated baseline time (bytes a rank from cold HBM at ~5 TB/s, plus the launch's serial mailbox chain of ~8-12 us):
-weights read every step 33 MB (wo_a 8.4, wo_b 10.5, router 3.9, shared expert 8.8, mHC 2.0) plus about 5.2 MB a
-distinct routed expert (6 picks a row, 384 experts) and 0.37 MB of KV records a row: rows 1 ~65 MB (~13 + 8 us), 2
-~97 MB (~19 + 8 us), 4 ~155 MB (~31 + 10 us), 8 ~277 MB (~55 + 12 us). Every performance case is expected above
-10 us. Evaluation budget (estimated, not measured): 4 distinct compiled widths a role (K2 compiles in ~5-15 s a
-width), 9 cases x 2 seeds of GPU input generation (~7 GB of logical expert banks a draw) and float64 reference, 4 x
-110 timed samples (each reloads ~2.3 GB of rank inputs, ~1 ms): about 4-7 minutes for baseline and candidate.
+Measured baseline time (MI355X, cold-cache CUDA graph, slowest rank, QA auditor): 61.9 us at rows 1, 66.4-66.9
+us at rows 2, 78.4-79.0 us at rows 4 and 98.5-99.5 us at rows 8, the same at every context (the key set is
+fixed), so every performance case is above the 10 us floor. The weights read every step are 33 MB (wo_a 8.4,
+wo_b 10.5, router 3.9, shared expert 8.8, mHC 2.0) plus about 5.2 MB a distinct routed expert (6 picks a row,
+384 experts) and 0.37 MB of KV records a row. One baseline performance action of the audit takes about 12 s.
 
 ## Reference and its assumptions
 
@@ -140,8 +138,7 @@ roundings and MXFP8 flips (~1e-3 relative), which moves a logit by ~1e-2.
 ## What is verified and what is not
 
 Verified on CPU (Mac and the home minipc, `src.tools.check_task --smoke-limit 2000000`, `py_compile`, the
-candidate-rule audit of the baseline, an import of the baseline with FlyDSL stubbed): the contract and the span
-exemption load; the generator (with its routing-margin check), the reference and every rank's shard / layout /
+candidate-rule audit of the baseline, an import of the baseline with FlyDSL stubbed): the contract loads; the generator (with its routing-margin check), the reference and every rank's shard / layout /
 expected run for the smallest (r1_ctx1) and largest (r2_ctx1048576) cases and for r8_ctx262144 and r4_ctx1000
 (minipc: 15 s generation, 7 s float64 reference, 17.3 GB peak RSS on 4 CPU threads; the logical expert banks are
 ~7 GB and every rank's shard clones them); the MXFP4 layouts match the kernel's `mx.scale_index` / `fp4_tile_load`
@@ -153,6 +150,5 @@ reference's attention at ~50 dB (NoPE and RoPE dims alike), its chunk partials a
 bitwise; the float64 seam of its own wo_b partials matches its `res_out` at 55 dB and the mixes at 71-84 dB; the
 float64 MoE of its own h matches `out` at 55 dB; repeated calls are bitwise equal. The QA run before the RoPE fix
 failed every case with a position > 0 (see the reference assumptions). The fix changes the generator's planted
-router (it plants on the reference's h). **Not verified: a QA run of this revision (the baseline's error against the
-fixed reference, so the `baseline_relative` bounds), the timing, the 10 us floor of the rows-1 case and the
-evaluation budget.**
+router (it plants on the reference's h). The QA auditor passes this revision on MI355X: the baseline's error against the fixed reference is within the
+bounds, and every performance case is above the floor (times above).
