@@ -330,12 +330,12 @@ def _failed_call(row: dict) -> str:
 
 
 def _failure_note(row: dict) -> str:
-    """Why a case failed (not yet redacted or cut): its error, the control or consistency message, the
-    outputs that failed in the measured samples or the checked calls, or a serving runner's reason."""
+    """Why a case failed, from the evaluator's structured records only: the control or consistency
+    message, or the outputs that failed in the measured samples or the checked calls, with their sample,
+    call, draw, seed or rank. Free-form error text (an exception, a runner's reason) is not copied: it can
+    carry credentials, and every consumer of the report would have to filter it. It stays in the task
+    session's action records."""
     metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-    for text in (metadata.get("error"), row.get("reason")):
-        if text:
-            return str(text)
     records = _measured_failures(metadata.get("measured_output_failures"))
     # A control or consistency record decides the failure kind wherever it sits among the records.
     for key in ("control", "consistency"):
@@ -413,6 +413,26 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
     return _all_initial_failures(context)[:limit]
 
 
+# Failure kinds the evaluator, the framework and the serving runner emit. A kind is a string in a command
+# report, so any other value is reported as other_failure rather than copied.
+KNOWN_FAILURE_KINDS = frozenset({
+    "numerical_mismatch", "unverifiable_measurement", "execution_error", "input_mutation", "policy_violation",
+    "harness_tampering", "performance_error", "compile_error", "environment", "unimplemented", "unsupported",
+    "usage", "task_error", "out_of_bounds", "unanalyzable", "unconfirmed", "mixed",
+    "action_deadline", "invalid_evidence", "action_not_started", "action_error",
+    "model_quality", "model_numerical", "infrastructure", "task_or_runtime_error",
+})
+
+
+def _known_kind(kind) -> str:
+    return kind if isinstance(kind, str) and kind in KNOWN_FAILURE_KINDS else "other_failure"
+
+
+def _case_label(case: str) -> str:
+    """A case ID as the report shows it: whole when short, else a prefix and a digest of the whole ID."""
+    return case if len(case) <= 120 else f"{case[:96]}...#{hashlib.sha256(case.encode()).hexdigest()[:10]}"
+
+
 def _action_error_kind(error: str, rejected: bool) -> str:
     """A stable name for why an action produced no usable result (src/task_execution.py's messages)."""
     if rejected:
@@ -443,14 +463,10 @@ def _all_initial_failures(context: dict) -> list[dict]:
                 # that expired after a valid report stays an action error.
                 rejected = error.startswith(f"Invalid {record.get('role')}.{record.get('action')} evidence:")
                 reported = _reported_result(record, context) if rejected else None
+                # The command's own kind, when the framework rejected an otherwise valid report.
                 kind = reported and (reported.get("failure_kind") or _failure_category(reported))
-                if reported and (reported.get("reason") or kind):
-                    # Lead with the command's own failure; the framework's rejection can be a long case list.
-                    reason = f"{_clean(reported.get('reason') or '', 200)} (evidence rejected: {_clean(error, 300)})"
-                else:
-                    kind, reason = None, error
                 failed.append({"role": record.get("role"), "action": record.get("action"),
-                               "failure_kind": kind or _action_error_kind(error, rejected), "reason": reason})
+                               "failure_kind": kind or _action_error_kind(error, rejected), "reason": ""})
             continue
         if result.get("status") != "FAIL":
             continue
@@ -465,13 +481,14 @@ def _all_initial_failures(context: dict) -> list[dict]:
                 note = ""
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "case": row.get("test_case_id"), "failure_kind": row.get("failure_kind") or fallback_kind,
-                           "reason": note or result.get("reason") or ""})
+                           "reason": note})
         if not rows:
             failed.append({"role": result.get("role"), "action": result.get("action"),
-                           "failure_kind": fallback_kind, "reason": result.get("reason") or ""})
+                           "failure_kind": fallback_kind, "reason": ""})
     for item in failed:
-        # Case IDs stay whole: the detail's digest of a long list must tell different IDs apart.
-        for key, width in (("role", 40), ("action", 40), ("case", None), ("failure_kind", 80), ("reason", 300)):
+        item["failure_kind"] = _known_kind(item["failure_kind"])
+        # Case IDs stay whole here: the detail's digest of a long list must tell different IDs apart.
+        for key, width in (("role", 40), ("action", 40), ("case", None), ("reason", 300)):
             if item.get(key) is not None:
                 item[key] = _clean(item[key], width)
     return failed
@@ -488,10 +505,11 @@ def _initial_detail(failed: list[dict]) -> str:
     keys."""
     groups: dict[tuple, list] = {}
     for item in failed:
-        groups.setdefault((item["role"], item["action"], item["failure_kind"] or "failed"), []).append(item.get("case"))
+        groups.setdefault((str(item["role"]), str(item["action"]), item["failure_kind"]), []).append(item.get("case"))
     parts = []
-    for (role, action, kind), cases in groups.items():
-        named = [case or "(action)" for case in cases]
+    # Sorted: an action may report its failed cases in any order.
+    for (role, action, kind), cases in sorted(groups.items()):
+        named = sorted(_case_label(case) if case else "(action)" for case in cases)
         parts.append(f"{role} {action} {kind}" + ("" if named == ["(action)"] else f": {', '.join(named)}"))
     detail = f"Initial validation failed ({len(failed)}): " + "; ".join(parts)
     suffix = " (reasons under evidence.failed)"
@@ -513,8 +531,9 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
         if not failed:
             findings.append(Finding("QA-INITIAL", "; ".join(errors)[:2000]))
             return
-        findings.append(Finding("QA-INITIAL", _initial_detail(failed),
-                                {"failed": failed[:INITIAL_EVIDENCE_LIMIT], "errors": errors}))
+        shown = [{**item, "case": _case_label(item["case"])} if item.get("case") else item
+                 for item in failed[:INITIAL_EVIDENCE_LIMIT]]
+        findings.append(Finding("QA-INITIAL", _initial_detail(failed), {"failed": shown, "errors": errors}))
         return
     if contract_raw is None:
         return

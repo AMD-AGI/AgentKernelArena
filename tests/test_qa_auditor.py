@@ -313,10 +313,11 @@ def test_an_initial_failure_names_each_failed_case_and_its_kind():
         (None, "action_error")]
     assert failed[0]["reason"] == ("sample 7, call 2, draw 1: out (nonfinite_mismatches 2048, mismatched_elements 4096) failed "
                                    "(1 failure record(s) kept, from 1 sample(s))")
-    assert failed[1]["reason"] == consistency and failed[2]["reason"] == "RuntimeError: invalid replay time"
-    assert detail == ("Initial validation failed (4): candidate performance numerical_mismatch: a; candidate "
-                      "performance unverifiable_measurement: b; candidate performance execution_error: c; candidate "
-                      "compile action_error (reasons under evidence.failed)")
+    # The evaluator's own messages are kept; free-form error text stays in the action records.
+    assert failed[1]["reason"] == consistency and failed[2]["reason"] == failed[3]["reason"] == ""
+    assert detail == ("Initial validation failed (4): candidate compile action_error; candidate performance "
+                      "execution_error: c; candidate performance numerical_mismatch: a; candidate performance "
+                      "unverifiable_measurement: b (reasons under evidence.failed)")
     assert findings[0].evidence["errors"] == ["Initial candidate performance: 3 case(s) failed: ['a', 'b', 'c']"]
 
     findings = []
@@ -372,9 +373,10 @@ def test_an_initial_failure_reads_every_report_shape():
     assert by_case["one"]["reason"] == "seed 6: out (nonfinite_mismatches 2) failed"
     assert by_case["mutated"]["reason"] == "seed 6: modified inputs ['x']"
     assert by_case["ranked"]["reason"] == "rank 1 seed 7: modified inputs ['x']"
-    assert by_case["odd"]["reason"] == "5 case(s) failed"
-    assert findings[0].detail.startswith("Initial validation failed (8): baseline performance numerical_mismatch: "
-                                         "tp8, burst; ")
+    assert by_case["odd"]["reason"] == ""  # an unfamiliar shape: no structured reason, no free-form fallback
+    assert findings[0].detail.startswith("Initial validation failed (8): baseline correctness input_mutation: "
+                                         "mutated, ranked; ")
+    assert "baseline performance numerical_mismatch: burst, tp8;" in findings[0].detail  # sorted
     assert len(findings[0].evidence["failed"]) == 8  # the detail names every failure, the evidence keeps eight
 
 
@@ -414,8 +416,7 @@ def test_an_initial_failure_explains_bias_ranks_rejected_evidence_and_odd_shapes
     assert failed[1]["reason"] == ("rank 0 sample 7: out (mismatched_elements 4) failed "
                                    "(2 failure record(s) kept, from 1 sample(s) on ranks 0, 1)")
     assert failed[2]["reason"].startswith("sample {'x': 1}: outputs failed")
-    assert failed[3]["failure_kind"] == "execution_error"
-    assert failed[3]["reason"].startswith("rank 3: HIP error (evidence rejected: Invalid candidate.performance")
+    assert failed[3]["failure_kind"] == "execution_error" and failed[3]["reason"] == ""
 
     # A diagnostic that cannot read a row, or the records at all, never replaces the blocking finding.
     def broken(row):
@@ -424,7 +425,7 @@ def test_an_initial_failure_explains_bias_ranks_rejected_evidence_and_odd_shapes
     monkeypatch.setattr(deterministic, "_failure_note", broken)
     findings = []
     deterministic.check_initial(context, None, findings)
-    assert [item["reason"] for item in findings[0].evidence["failed"][:3]] == ["3 case(s) failed"] * 3
+    assert [item["reason"] for item in findings[0].evidence["failed"][:3]] == [""] * 3
     monkeypatch.setattr(deterministic, "_all_initial_failures", lambda context: broken(None))
     findings = []
     deterministic.check_initial(context, None, findings)
@@ -455,10 +456,8 @@ def test_an_initial_failure_attributes_only_a_valid_rejected_report_and_redacts_
     deterministic.check_initial(context, None, findings)
     failed = findings[0].evidence["failed"]
     assert failed[0]["failure_kind"] == "infrastructure"
-    assert failed[0]["reason"].startswith("OSError: GET https://[REDACTED]@hub.example/x failed (evidence rejected:")
     assert [item["failure_kind"] for item in failed[1:3]] == ["invalid_evidence", "invalid_evidence"]
-    assert failed[1]["reason"] == failed[2]["reason"] == error
-    assert failed[3]["reason"] == "RuntimeError: Authorization: [REDACTED]"  # the header value, to the line end
+    assert [item["reason"] for item in failed[:4]] == ["", "", "", ""]  # free-form text is not copied
     assert failed[4]["reason"].startswith("sample 1: out (sqnr, peak_bound_multiple non-finite, sqnr_db non-finite)")
     assert "hf_secretvalue123" not in json.dumps(findings[0].to_mapping())
     assert findings[0].evidence["errors"] == ["Initial candidate correctness: fetch failed with [REDACTED]"]
@@ -484,9 +483,9 @@ def test_an_initial_failure_redacts_before_cutting_and_reads_only_the_latest_att
     deterministic.check_initial(context, None, findings)
     failed = findings[0].evidence["failed"]
     assert [item["case"] for item in failed] == ["cut", "[REDACTED]"]
-    assert "hf_secr" not in failed[0]["reason"] and failed[0]["reason"].startswith("x" * 290 + "[REDACTED]")
-    assert failed[1]["reason"] == "fetch https://[REDACTED]@host/x and https://[REDACTED]@host/y failed"
-    assert "hf_secr" not in findings[0].detail and "ghp_tokenonly" not in findings[0].detail
+    assert findings[0].evidence["errors"] == ["e" * 595 + "[REDA"]  # redacted, then cut
+    report = json.dumps(findings[0].to_mapping())
+    assert "hf_secr" not in report and "ghp_tokenonly" not in report and "tok2" not in report
     assert "stale" not in json.dumps(findings[0].evidence)
 
 
@@ -498,13 +497,12 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     context["actions"] = [_failed("performance", rows)]
     assert len(deterministic.initial_failures(context)) == 8 and len(deterministic.initial_failures(context, 1)) == 1
     failed = deterministic.initial_failures(context)
-    assert failed[0]["reason"] == "GET https://store.example/w0?[REDACTED] failed"
-    assert not any("abc" in item["reason"] or "token=" in item["reason"] for item in failed)
+    assert not any("abc" in json.dumps(item) or "token=" in json.dumps(item) for item in failed)
 
     deadline = "candidate.performance exceeded its 600s action deadline"
     context["actions"] = [_rejected("performance", deadline, {"failure_kind": "execution_error", "reason": "x"})]
     assert deterministic.initial_failures(context) == [
-        {"role": "candidate", "action": "performance", "failure_kind": "action_deadline", "reason": deadline}]
+        {"role": "candidate", "action": "performance", "failure_kind": "action_deadline", "reason": ""}]
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -650,6 +648,22 @@ def test_no_model_prompt_receives_free_form_initial_failure_text(tmp_path):
             assert ("c0" in prompt) if case_context is context else (INITIAL_WITHHELD[:40] in prompt)
 
 
+def test_the_detail_ignores_case_order_and_unknown_kinds_are_not_copied():
+    from agents.quality_loop.repair_policy import finding_key
+
+    def finding(order, kind="numerical_mismatch"):
+        context = _context(accepted=False, errors=["failed"])
+        context["actions"] = [_failed("performance", [
+            {"test_case_id": case, "status": "FAIL", "failure_kind": kind} for case in order])]
+        findings: list = []
+        deterministic.check_initial(context, None, findings)
+        return findings[0]
+
+    assert finding_key(finding(["a", "b"]).to_mapping()) == finding_key(finding(["b", "a"]).to_mapping())
+    odd = finding(["a"], kind="RuntimeError: secret-from-file")
+    assert odd.evidence["failed"][0]["failure_kind"] == "other_failure" and "secret" not in odd.detail
+
+
 def test_long_case_ids_that_share_a_prefix_keep_distinct_repair_keys():
     from agents.quality_loop.repair_policy import finding_key
 
@@ -663,6 +677,13 @@ def test_long_case_ids_that_share_a_prefix_keep_distinct_repair_keys():
         return finding_key(findings[0].to_mapping())
 
     assert key("_left") != key("_right")
+    context = _context(accepted=False, errors=["failed"])
+    context["actions"] = [_failed("performance", [{"test_case_id": "y" * 500, "status": "FAIL",
+                                                   "failure_kind": "numerical_mismatch"}])]
+    findings: list = []
+    deterministic.check_initial(context, None, findings)
+    shown = findings[0].evidence["failed"][0]["case"]
+    assert len(shown) < 120 and shown.startswith("y" * 96 + "...#") and len(findings[0].detail) < 250
 
 
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
@@ -678,8 +699,7 @@ def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     findings: list = []
     deterministic.check_initial(context, None, findings)
     assert findings[0].evidence["failed"] == [{"role": "baseline", "action": "correctness", "case": "serve",
-                                               "failure_kind": "model_numerical",
-                                               "reason": "AssertionError: bad tokens"}]
+                                               "failure_kind": "model_numerical", "reason": ""}]
     assert findings[0].detail == ("Initial validation failed (1): baseline correctness model_numerical: serve "
                                   "(reasons under evidence.failed)")
 
@@ -694,7 +714,7 @@ def test_an_accepted_diagnostic_baseline_failure_does_not_crowd_out_the_blocker(
     findings: list = []
     deterministic.check_initial(context, None, findings)
     assert findings[0].evidence["failed"] == [{"role": "candidate", "action": "compile",
-                                               "failure_kind": "compile_error", "reason": "compile failed"}]
+                                               "failure_kind": "compile_error", "reason": ""}]
 
 
 def test_missing_revision_is_a_contract_failure(workspace, tmp_path):

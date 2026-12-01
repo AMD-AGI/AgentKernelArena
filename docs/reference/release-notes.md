@@ -36,8 +36,9 @@ This topic summarizes the features available in each AgentKernelArena release. F
   more often when another process shared the GPU, so the task could fail QA at
   random. Its scores are not comparable with 1.0.0.
 - A `QA-INITIAL` finding of the QA auditor names each failed case with its
-  role, action and failure kind, and lists them with their reasons under
-  `evidence.failed`.
+  role, action and failure kind, and lists them under `evidence.failed` with
+  reasons built from the evaluator's structured records (failing outputs,
+  sample, draw, seed, rank).
   Before, it gave only the case names, and the report kept no other evidence, so
   a numerical mismatch could not be told apart from a timing failure without
   rerunning the task. The rubric and its pass rule are unchanged. See
