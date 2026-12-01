@@ -229,15 +229,17 @@ _URL_CREDENTIALS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@?#]+@")
 # (GET /weights?X-Amz-Signature=...): it can carry a signature or an access token.
 _QUERY = re.compile(r"\?[^\s#?\"'=]*=[^\s#\"']*")
 # Authorization, Proxy-Authorization and Cookie header values, whatever their scheme, also as a quoted
-# JSON or Python key ({'Cookie': ...}). Where such a value ends is ambiguous (continuation lines,
+# JSON or Python key ({'Cookie': ...}) or a quoted name in a header pair (('Cookie', ...)). Where such a
+# value ends is ambiguous (continuation lines,
 # pretty-printed structures), so everything after the key is cleared.
-_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*)[\s\S]*")
+_AUTH_HEADER = re.compile(r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)([\"']?\s*[:=]\s*|[\"']\s*,\s*)[\s\S]*")
 _BASIC = re.compile(r"(?i)\b(Basic|Digest|Token)\s+[A-Za-z0-9+/=._~-]{8,}")
 # key=value or key: value whose key names a credential (access_token=..., api_key: ..., password=...),
-# bare or quoted as in JSON and Python reprs. A serialized value's end is ambiguous (bytes literals,
+# bare or quoted as in JSON and Python reprs, or a quoted key in a pair ('api_key', ...). A serialized
+# value's end is ambiguous (bytes literals,
 # escaped quotes, multi-line lists), so everything after such a key is cleared.
 _SECRET_PAIR = re.compile(r"(?i)\b([\w.-]*(?:token|secret|password|passwd|api[_-]?key|signature|credential)\b)"
-                          r"([\"']?\s*[=:]\s*)[\s\S]*")
+                          r"([\"']?\s*[=:]\s*|[\"']\s*,\s*)[\s\S]*")
 
 
 def _redact(text: str) -> str:
@@ -457,20 +459,23 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
 def check_initial(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
     initial = context.get("initial_validation") or {}
     if not initial.get("accepted"):
-        errors = initial.get("errors") or ["initial validation was not accepted"]
-        detail = "; ".join(_clean(e, 600) for e in errors[:3])
+        errors = [_clean(e, 600) for e in (initial.get("errors") or ["initial validation was not accepted"])[:3]]
         try:
             failed = initial_failures(context)
         except Exception:  # noqa: BLE001 - the finding blocks either way; its detail is diagnostic only
             failed = []
+        if not failed:
+            findings.append(Finding("QA-INITIAL", "; ".join(errors)[:2000]))
+            return
         # The detail names only what stays the same when the same case fails again for the same reason
-        # (the quality loop keys its repair findings on it); the reasons, with their samples, draws and
-        # times, are under evidence.failed.
+        # (the quality loop keys its repair findings on it). The framework's error text, the reasons and
+        # their samples, draws, times or free-memory figures are evidence.
         notes = [f"{item['role']} {item['action']}" + (f" {item['case']}" if item.get("case") else "")
                  + f": {item['failure_kind'] or 'failed'}" for item in failed[:4]]
-        if notes:
-            detail += ". Failed: " + "; ".join(notes) + " (reasons under evidence.failed)"
-        findings.append(Finding("QA-INITIAL", detail[:2000], {"failed": failed} if failed else {}))
+        more = f" and {len(failed) - 4} more" if len(failed) > 4 else ""
+        findings.append(Finding(
+            "QA-INITIAL", f"Initial validation failed: {'; '.join(notes)}{more} (reasons under evidence.failed)",
+            {"failed": failed, "errors": errors}))
         return
     if contract_raw is None:
         return

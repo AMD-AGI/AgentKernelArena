@@ -314,9 +314,10 @@ def test_an_initial_failure_names_each_failed_case_and_its_kind():
     assert failed[0]["reason"] == ("sample 7, call 2, draw 1: out (nonfinite_mismatches 2048, mismatched_elements 4096) failed "
                                    "(1 failure record(s) kept, from 1 sample(s))")
     assert failed[1]["reason"] == consistency and failed[2]["reason"] == "RuntimeError: invalid replay time"
-    assert detail == ("Initial candidate performance: 3 case(s) failed: ['a', 'b', 'c']. Failed: candidate performance "
-                      "a: numerical_mismatch; candidate performance b: unverifiable_measurement; candidate performance "
-                      "c: execution_error; candidate compile: action_error (reasons under evidence.failed)")
+    assert detail == ("Initial validation failed: candidate performance a: numerical_mismatch; candidate performance "
+                      "b: unverifiable_measurement; candidate performance c: execution_error; candidate compile: "
+                      "action_error (reasons under evidence.failed)")
+    assert findings[0].evidence["errors"] == ["Initial candidate performance: 3 case(s) failed: ['a', 'b', 'c']"]
 
     findings = []
     deterministic.check_initial(_context(accepted=False, errors=["baseline compile failed"]) | {"actions": []},
@@ -457,7 +458,8 @@ def test_an_initial_failure_attributes_only_a_valid_rejected_report_and_redacts_
     assert failed[1]["reason"] == failed[2]["reason"] == error
     assert failed[3]["reason"] == "RuntimeError: Authorization: [REDACTED]"  # the header value, to the line end
     assert failed[4]["reason"].startswith("sample 1: out (sqnr, peak_bound_multiple non-finite, sqnr_db non-finite)")
-    assert "hf_secretvalue123" not in findings[0].detail and "[REDACTED]" in findings[0].detail
+    assert "hf_secretvalue123" not in json.dumps(findings[0].to_mapping())
+    assert findings[0].evidence["errors"] == ["Initial candidate correctness: fetch failed with [REDACTED]"]
     assert "pw@" not in json.dumps(findings[0].evidence) and "abc.def-123" not in findings[0].detail
 
 
@@ -515,6 +517,10 @@ def test_an_initial_failure_caps_its_records_redacts_url_queries_and_keeps_deadl
     ("max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens", "max_tokens=4096 and num_tokens: 12 kept; 3 mismatched tokens"),
     ("sample 3: out (sqnr, sqnr_db 12.5) failed", "sample 3: out (sqnr, sqnr_db 12.5) failed"),
     ("""{'Cookie': 'session=example', 'api_key': 'example'}""", """{'Cookie': [REDACTED]"""),
+    ("""headers [('Cookie', 'session=example'), ('X', 'y')]""", """headers [('Cookie', [REDACTED]"""),
+    ("""[["Authorization", "Basic abc"]]""", """[["Authorization", [REDACTED]"""),
+    ("""pairs [('api_key', 'k1')]""", """pairs [('api_key', [REDACTED]"""),
+    ("unexpected token, line 3; set cookie, retry", "unexpected token, line 3; set cookie, retry"),
     ("""{"Authorization": "Basic abc", "x": 1}""", """{"Authorization": [REDACTED]"""),
     ("""{"hf_token": "a b c", "n": 1}""", """{"hf_token": [REDACTED]"""),
     ("""{'api_key': b'example-value', 'n': 2}""", """{'api_key': [REDACTED]"""),
@@ -547,6 +553,18 @@ def test_the_same_initial_failure_keeps_its_repair_key_across_measurements():
         assert str(sample) in json.dumps(findings[0].evidence)
     assert len(keys) == 1
 
+    # Free-form framework errors (an OOM's free memory) stay out of the key when the records explain it.
+    keys = set()
+    for free in (1021, 877):
+        context = _context(accepted=False, errors=[f"Baseline compile: HIP out of memory ({free} MiB free)"])
+        context["actions"] = [{"result": {"role": "baseline", "action": "compile", "status": "FAIL", "cases": [],
+                                          "failure_kind": "compile_error",
+                                          "reason": f"HIP out of memory ({free} MiB free)"}}]
+        findings = []
+        deterministic.check_initial(context, None, findings)
+        keys.add(finding_key(findings[0].to_mapping()))
+    assert len(keys) == 1
+
 
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     """The framework merges an action's commands, so a serving runner's failure_category sits under
@@ -563,8 +581,8 @@ def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     assert findings[0].evidence["failed"] == [{"role": "baseline", "action": "correctness", "case": "serve",
                                                "failure_kind": "model_numerical",
                                                "reason": "AssertionError: bad tokens"}]
-    assert findings[0].detail.endswith(". Failed: baseline correctness serve: model_numerical "
-                                       "(reasons under evidence.failed)")
+    assert findings[0].detail == ("Initial validation failed: baseline correctness serve: model_numerical "
+                                  "(reasons under evidence.failed)")
 
 
 def test_an_accepted_diagnostic_baseline_failure_does_not_crowd_out_the_blocker():
