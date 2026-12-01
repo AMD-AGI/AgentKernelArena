@@ -196,6 +196,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   resume that no longer launches the agent keeps the earlier evidence, and a
   task confined only in part reports `mixed`. Run summaries and the CSV report
   show the status.
+- `make docker-run` now gives agents a private HOME in the container, as
+  `make docker-parallel-run` already did. The agents' configuration is mounted
+  read-only and copied in, so an agent can no longer change the host's
+  `~/.claude`, `~/.codex` or Cursor configuration, and serial runs no longer
+  record `home_isolated: false`. Logins refreshed inside a run are not written
+  back to the host.
 - The final evaluation compiles into new private build caches (Triton, PyTorch
   extensions, TorchInductor, the HIP kernel cache, MIOpen, `XDG_CACHE_HOME`, the
   AITER JIT directory, the FlyDSL runtime and autotune caches, and Python

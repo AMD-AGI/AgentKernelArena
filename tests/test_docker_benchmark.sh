@@ -397,6 +397,24 @@ for mode in check-agents preflight run parallel-run; do
     fi
 done
 
+# A serial run gives agents a private HOME in both of its containers, as
+# parallel workers have: the agents' configuration is mounted read-only for
+# copying, and the host's HOME and agent state are never mounted writable.
+mapfile -t args < "$TEST_HOME/deepseek-run.args"
+assert_has "HOME=/tmp/aka-home-serial-preflight" "${args[@]}"
+assert_has "HOME=/tmp/aka-home-serial" "${args[@]}"
+assert_has "CODEX_HOME=/tmp/aka-home-serial/.codex" "${args[@]}"
+assert_not_has "HOME=$IMAGE_TEST_HOME" "${args[@]}"
+[[ "$(awk '$0 == "AGENT_KERNEL_ARENA_ISOLATED_HOME=1" {n++} END {print n+0}' \
+    "$TEST_HOME/deepseek-run.args")" == 2 ]] \
+    || fail "serial run did not isolate HOME in its preflight and run containers"
+assert_has "$IMAGE_TEST_HOME/.claude:/opt/aka-agent-state/.claude:ro" "${args[@]}"
+assert_has "$IMAGE_TEST_HOME/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
+assert_not_has "$IMAGE_TEST_HOME/.claude:$IMAGE_TEST_HOME/.claude" "${args[@]}"
+assert_not_has "$IMAGE_TEST_HOME/.claude.json:$IMAGE_TEST_HOME/.claude.json" "${args[@]}"
+assert_before "HOME=/tmp/aka-home-serial-preflight" "_container_preflight" "${args[@]}"
+assert_before "HOME=/tmp/aka-home-serial" "main.py" "${args[@]}"
+
 # Global and architecture overrides retain their established priority.
 mapfile -t args < <(run_check_args "$IMAGE_TEST_HOME" "$DEEPSEEK_CONFIG" \
     AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX" AKA_DOCKER_IMAGE_GFX950=example.invalid/arch:override)
