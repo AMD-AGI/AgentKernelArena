@@ -32,9 +32,11 @@ CASES = [
 EVIDENCE = {
     "source": "AgentX corpus rev 23f152f6 + model serving config (test fixture)",
     "method": "corpus_statistics",
-    "axes": {"n_tokens": {"observed_min": 1, "observed_max": 65536, "perf_min": 2048, "perf_max": 16384,
-                          "frequency": {"1": 0.3, "2048": 0.3, "4096": 0.2, "8192": 0.1, "16384": 0.1}}},
+    "axes": {"n_tokens": {"observed_min": 1, "observed_max": 16384, "perf_min": 2048, "perf_max": 16384,
+                          "frequency": {"1": 0.3, "2048": 0.3, "4096": 0.2, "8192": 0.1, "16384": 0.1},
+                          "measured_us": {"1": 4.0, "2048": 11.0}}},
     "fixed_dimensions": "hidden_size is fixed by the model",
+    "measured_on": "MI355X, cold-cache CUDA-graph baseline timing (test fixture)",
     "notes": "test fixture",
 }
 
@@ -69,9 +71,10 @@ def test_an_exempt_task_with_evidence_loads(tmp_path):
     contract = _load(_package(tmp_path))
     span = contract.performance_span
     assert span["policy"] == "production_range" and span["evidence"] == "workload_evidence.json"
-    assert span["perf_span"] == 8.0 and span["observed_span"] == 65536.0  # the observed range may span >= 100x
-    assert span["axes"]["n_tokens"] == {"observed_min": 1, "observed_max": 65536, "perf_min": 2048,
-                                        "perf_max": 16384, "perf_frequency": pytest.approx(0.7)}
+    assert span["perf_span"] == 8.0 and span["observed_span"] == 16384.0  # the observed range may span >= 100x
+    assert span["axes"]["n_tokens"] == {"observed_min": 1, "observed_max": 16384, "perf_min": 2048,
+                                        "perf_max": 16384, "perf_frequency": pytest.approx(0.7),
+                                        "probe_below": 1, "probe_above": None}
     resolved = contract.resolved_contract("triton")
     assert resolved["performance_span"]["axes"]["n_tokens"]["perf_max"] == 16384
     spec = load_task_spec(_package(tmp_path / "b") / "task.yaml", task_id=PILOT_ID, target_language="hip")
@@ -92,21 +95,55 @@ def test_the_declaration_requires_its_evidence_file(tmp_path):
 def test_a_perf_range_spanning_100x_is_refused(tmp_path):
     cases = CASES[:3] + [
         {"id": f"t{n}", "axes": {"n_tokens": n}, "checks": ["correctness", "performance"]} for n in (128, 1024, 4096, 16384)]
-    evidence = _evidence(perf_min=128, frequency={"128": 0.5, "16384": 0.5})
+    evidence = _evidence(perf_min=128, frequency={"128": 0.5, "16384": 0.5}, measured_us={"1": 4.0, "128": 10.5})
     with pytest.raises(TaskConfigError, match=r"spans 128x .* rule is reachable"):
         _load(_package(tmp_path, workloads=_workloads(cases), evidence=evidence))
 
 
 def test_perf_cases_must_include_both_endpoints(tmp_path):
     with pytest.raises(TaskConfigError, match="No performance case has n_tokens at perf_max=32768"):
-        _load(_package(tmp_path, evidence=_evidence(perf_max=32768, frequency={"2048": 0.5, "32768": 0.5})))
+        _load(_package(tmp_path, evidence=_evidence(perf_max=32768, observed_max=32768,
+                                                    frequency={"2048": 0.5, "32768": 0.5})))
     with pytest.raises(TaskConfigError, match="No performance case has n_tokens at perf_min=1024"):
-        _load(_package(tmp_path / "b", evidence=_evidence(perf_min=1024, frequency={"1024": 1.0})))
+        _load(_package(tmp_path / "b", evidence=_evidence(perf_min=1024, frequency={"1024": 1.0},
+                                                          measured_us={"1": 4.0, "1024": 10.5})))
 
 
 def test_a_perf_case_outside_the_range_fails(tmp_path):
     with pytest.raises(TaskConfigError, match="t2048: n_tokens=2048 lies outside the evidenced perf range 4096..16384"):
-        _load(_package(tmp_path, evidence=_evidence(perf_min=4096, frequency={"4096": 1.0})))
+        _load(_package(tmp_path, evidence=_evidence(perf_min=4096, frequency={"4096": 1.0},
+                                                    measured_us={"1": 4.0, "4096": 12.0})))
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"measured_us": None}, "must be measured"),
+    ({"measured_us": {"2048": 11.0}}, "needs perf_min 2048 and its probe 1"),
+    ({"measured_us": {"1": 10.0, "2048": 11.0}}, "probe 1 outside perf_min measured 10 us, at or above"),
+    ({"measured_us": {"1": 4.0, "2048": 9.5}}, "perf_min 2048 measured 9.5 us, under the 10 us floor"),
+    ({"measured_us": {"1": 4.0, "2048": "fast"}}, "must be a finite number"),
+])
+def test_a_narrowed_perf_range_must_be_measured_with_its_probe(tmp_path, change, message):
+    evidence = _evidence(**change)
+    if evidence["axes"]["n_tokens"]["measured_us"] is None:
+        del evidence["axes"]["n_tokens"]["measured_us"]
+    with pytest.raises(TaskConfigError, match=message):
+        _load(_package(tmp_path, evidence=evidence))
+
+
+def test_the_probe_is_the_nearest_observed_value_outside_the_endpoint(tmp_path):
+    evidence = _evidence(frequency={"1": 0.2, "512": 0.1, "2048": 0.3, "4096": 0.2, "8192": 0.1, "16384": 0.1},
+                         measured_us={"512": 7.0, "2048": 11.0})
+    assert _load(_package(tmp_path, evidence=evidence)).performance_span["axes"]["n_tokens"]["probe_below"] == 512
+    # An unnarrowed perf range needs no measurement and must not carry one.
+    full = _evidence(observed_min=2048, frequency={"2048": 0.5, "16384": 0.5})
+    del full["axes"]["n_tokens"]["measured_us"]
+    contract = _load(_package(tmp_path / "b", evidence=full))
+    assert contract.performance_span["axes"]["n_tokens"]["probe_below"] is None
+    with pytest.raises(TaskConfigError, match="measured_us is only for a perf range narrower"):
+        _load(_package(tmp_path / "c", evidence=_evidence(observed_min=2048, frequency={"2048": 1.0})))
+    unlabelled = {k: v for k, v in EVIDENCE.items() if k != "measured_on"}
+    with pytest.raises(TaskConfigError, match="measured_on"):
+        _load(_package(tmp_path / "d", evidence=unlabelled))
 
 
 def test_an_undeclared_task_below_100x_still_fails(tmp_path):
@@ -198,7 +235,7 @@ def test_qa_reports_the_exemption_and_checks_the_endpoints_against_the_floor(tmp
     check_span_exemption(contract.performance_span, contract.workloads, good, findings)
     assert [f.check_id for f in findings] == ["QA-SPAN-EXEMPTION"]
     detail = findings[0].detail
-    assert "observed 1..65536, perf 2048..16384" in detail and "AgentX corpus" in detail
+    assert "observed 1..16384, perf 2048..16384" in detail and "AgentX corpus" in detail
     assert findings[0].to_mapping()["severity"] == WARNING
 
     slow_floor = _context({"t2048": 0.006, "t4096": 0.02, "t8192": 0.04})  # t16384 was never measured
@@ -211,6 +248,35 @@ def test_qa_reports_the_exemption_and_checks_the_endpoints_against_the_floor(tmp
     findings = []
     check_initial(slow_floor, contract.raw, findings)
     assert any(f.check_id == "QA-TIMING-FLOOR" and "t2048" in f.detail for f in findings)
+
+
+def test_qa_times_the_probe_outside_each_narrowed_endpoint(tmp_path):
+    from agents.qa_auditor.deterministic import run_span_probes, span_probe_cases
+
+    contract = _load(_package(tmp_path))
+    probes = span_probe_cases(contract.performance_span, contract.workloads)
+    assert [(p["id"], p["axes"], p["endpoint_case"]) for p in probes] == [
+        ("span_probe_n_tokens_perf_min", {"n_tokens": 1}, "t2048")]
+    seen = []
+
+    def timer(workspace, cases, timeout_s):
+        seen.append([case["id"] for case in cases])
+        return {"span_probe_n_tokens_perf_min": 0.004}
+
+    findings = []
+    run_span_probes(tmp_path, contract.performance_span, contract.workloads, 60, findings, timer=timer)
+    assert findings == [] and seen == [["span_probe_n_tokens_perf_min"]]
+    for times in ({"span_probe_n_tokens_perf_min": 0.012}, {"error": "boom"}):
+        findings = []
+        run_span_probes(tmp_path, contract.performance_span, contract.workloads, 60, findings,
+                        timer=lambda workspace, cases, timeout_s, times=times: times)
+        assert [f.check_id for f in findings] == ["QA-SPAN-EVIDENCE"]
+        assert findings[0].evidence["probe"] == {"n_tokens": 1}
+    unnarrowed = _evidence(observed_min=2048, frequency={"2048": 1.0})
+    del unnarrowed["axes"]["n_tokens"]["measured_us"]
+    plain = _load(_package(tmp_path / "b", evidence=unnarrowed))
+    assert span_probe_cases(plain.performance_span, plain.workloads) == []
+    assert run_span_probes(tmp_path, plain.performance_span, plain.workloads, 60, [], timer=None) is None
 
 
 def test_qa_reports_nothing_for_tasks_without_the_exemption():
@@ -227,16 +293,46 @@ def test_held_out_cases_of_an_exempt_task_stay_in_the_production_range(tmp_path)
 
     contract = _load(_package(tmp_path)).resolved_contract("triton")
     inside = [{"id": "h12288", "axes": {"n_tokens": 12288}, "checks": ["correctness", "performance"]},
-              {"id": "h40000", "axes": {"n_tokens": 40000}, "checks": ["correctness"]}]
+              {"id": "h1500", "axes": {"n_tokens": 1500}, "checks": ["correctness"]}]
     extended = heldout_contract(contract, salt="s", extra_cases=inside)
-    assert [case["id"] for case in extended["cases"][-2:]] == ["h12288", "h40000"]
+    assert [case["id"] for case in extended["cases"][-2:]] == ["h12288", "h1500"]
     with pytest.raises(ValueError, match="outside the task's perf range 2048..16384"):
         heldout_contract(contract, salt="s", extra_cases=[
             {"id": "h1024", "axes": {"n_tokens": 1024}, "checks": ["correctness", "performance"]}])
-    with pytest.raises(ValueError, match="outside the task's observed production range 1..65536"):
+    with pytest.raises(ValueError, match="outside the task's observed production range 1..16384"):
         heldout_contract(contract, salt="s", extra_cases=[
             {"id": "h100000", "axes": {"n_tokens": 100000}, "checks": ["correctness"]}])
     # A task without the exemption keeps the plain axis-domain rule.
     plain = load_task_contract(PILOT / "task.yaml", task_id=PILOT_ID).resolved_contract("triton")
     heldout_contract(plain, salt="s", extra_cases=[
         {"id": "h100000", "axes": {"n_tokens": 100000}, "checks": ["correctness", "performance"]}])
+
+
+def _timed_context(seconds: dict) -> dict:
+    actions = []
+    for (role, action), elapsed in seconds.items():
+        actions.append({"phase": "task_validation", "commands": [{"elapsed_s": elapsed}],
+                        "result": {"role": role, "action": action, "cases": []}})
+    return {"actions": actions}
+
+
+def test_qa_holds_a_multi_gpu_evaluation_to_its_budget():
+    from agents.qa_auditor.deterministic import check_evaluation_budget
+
+    raw = {"distributed": {"world_size": 4}}
+    quick = {("baseline", "compile"): 40.0, ("baseline", "correctness"): 30.0, ("baseline", "performance"): 20.0,
+             ("candidate", "compile"): 40.0, ("candidate", "correctness"): 30.0, ("candidate", "performance"): 20.0}
+    findings = []
+    check_evaluation_budget(_timed_context(quick), raw, findings)
+    assert findings == []  # 2 x (40 + 30 + 2 x 20) = 220 s
+    slow = {**quick, ("baseline", "performance"): 120.0, ("candidate", "performance"): 120.0}
+    check_evaluation_budget(_timed_context(slow), raw, findings)
+    assert [f.check_id for f in findings] == ["QA-EVAL-BUDGET"] and findings[0].evidence["estimated_s"] == 620.0
+    # Without candidate actions the baseline's times stand in for them.
+    baseline_only = {key: value for key, value in slow.items() if key[0] == "baseline"}
+    findings = []
+    check_evaluation_budget(_timed_context(baseline_only), raw, findings)
+    assert findings[0].evidence["estimated_s"] == 620.0
+    findings = []
+    check_evaluation_budget(_timed_context(slow), {}, findings)  # single-GPU tasks have no such budget
+    assert findings == []

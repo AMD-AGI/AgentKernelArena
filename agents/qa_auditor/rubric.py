@@ -10,10 +10,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-RUBRIC_VERSION = "2026-11-10.1"
+RUBRIC_VERSION = "2026-11-30.1"
 BLOCKING = "blocking"
 WARNING = "warning"
 MIN_BASELINE_CASE_MS = 0.010
+# A multi-GPU task's whole evaluation (compile, correctness and two interleaved performance rounds,
+# baseline and candidate) holds a node's GPU group; it must fit this budget (docs/how-to/add-task.md).
+MULTI_GPU_EVALUATION_BUDGET_S = 600.0
 
 
 @dataclass(frozen=True)
@@ -50,9 +53,14 @@ CHECKS = {check.check_id: check for check in (
           "Make the baseline graph-capturable on the current stream."),
     Check("QA-TIMING-FLOOR", BLOCKING, "Every performance case takes the baseline at least 10 us",
           "Use larger production shapes for performance cases; keep small shapes as correctness-only."),
+    Check("QA-EVAL-BUDGET", BLOCKING, "A multi-GPU task's evaluation fits its 10-minute budget",
+          "Compile fewer specializations (vary an axis that does not need a new build instead), or use fewer "
+          "or smaller performance cases, until the evaluation estimated from the audit's own actions fits."),
     Check("QA-SPAN-EVIDENCE", BLOCKING, "The span-exemption evidence agrees with the measured baseline",
           "Remeasure and correct perf_min/perf_max in the evidence file so that both endpoints, and every "
-          "performance case, take the baseline at least 10 us; keep faster shapes correctness-only."),
+          "performance case, take the baseline at least 10 us, and the nearest observed value outside a "
+          "narrowed endpoint takes it under 10 us; otherwise widen the perf range (or drop the exemption "
+          "and meet the 100x rule). Keep faster shapes correctness-only."),
     Check("QA-CONTROLS", BLOCKING, "Correctness rejects every known-wrong control implementation",
           "Strengthen inputs, cases or the error bound so the surviving control fails."),
     Check("QA-CONTROLS-RUN", BLOCKING, "The control suite ran to completion",

@@ -59,6 +59,7 @@ MIN_SIZE_SPAN = 100
 SPAN_POLICY = "production_range"
 SPAN_EVIDENCE_METHODS = ("corpus_statistics", "live_capture")
 SPAN_FREQUENCY_SUM = (0.9, 1.1)  # rounded production weights need not sum to exactly 1
+SPAN_FLOOR_US = 10.0  # the perf range is the part of the production range at or above the timing floor
 # A weighted task's performance cases must cover at least this share of the
 # operator's GPU time in the recorded workload (``weight_provenance.coverage``).
 MIN_WEIGHT_COVERAGE = 0.8
@@ -588,12 +589,16 @@ def _validate_span_evidence(evidence: Any, declaration: dict, axes: dict, var: l
     The exemption is for model-specialized kernels whose >= 10 us production shapes span less than
     100x. The perf range (perf_min..perf_max) is the part of the observed production range whose
     baseline takes at least 10 us; the observed range is recorded for transparency and may itself
-    span more. Returns the summary carried into the resolved contract.
+    span more. A perf range narrower than the observed range must be measured, not estimated: the
+    axis records ``measured_us`` (baseline microseconds by axis value) for each narrowed endpoint and
+    for the nearest observed value just outside it (its probe), which must take the baseline under
+    10 us; the QA auditor times every probe again. Returns the summary carried into the resolved
+    contract.
     """
     where = declaration["evidence"]
     if evidence is None:
         raise TaskConfigError(f"workloads.performance_span names {where}, which the task package does not contain")
-    obj = _mapping(evidence, where, {"source", "method", "axes", "fixed_dimensions", "notes"},
+    obj = _mapping(evidence, where, {"source", "method", "axes", "fixed_dimensions", "notes", "measured_on"},
                    {"source", "method", "axes", "fixed_dimensions"})
     _text(obj["source"], f"{where}.source")
     _text(obj["fixed_dimensions"], f"{where}.fixed_dimensions")
@@ -609,7 +614,7 @@ def _validate_span_evidence(evidence: Any, declaration: dict, axes: dict, var: l
     for name in var:
         label = f"{where}.axes.{name}"
         entry = _mapping(evidence_axes[name], label,
-                         {"observed_min", "observed_max", "perf_min", "perf_max", "frequency"},
+                         {"observed_min", "observed_max", "perf_min", "perf_max", "frequency", "measured_us"},
                          {"observed_min", "observed_max", "perf_min", "perf_max", "frequency"})
         values = {key: _int(entry[key], f"{label}.{key}", 1)
                   for key in ("observed_min", "perf_min", "perf_max", "observed_max")}
@@ -639,8 +644,13 @@ def _validate_span_evidence(evidence: Any, declaration: dict, axes: dict, var: l
         if not SPAN_FREQUENCY_SUM[0] <= total <= SPAN_FREQUENCY_SUM[1]:
             raise TaskConfigError(f"{label}.frequency weights sum to {total:.3g}; they are production fractions "
                                   "and must sum to about 1")
+        probes = _span_probes(values, sorted(int(key) for key in frequency), axis, label)
+        _check_span_measurements(entry.get("measured_us"), values, probes, label)
         ranges[name] = {**values, "perf_frequency": sum(w for k, w in frequency.items()
-                                                       if values["perf_min"] <= int(k) <= values["perf_max"])}
+                                                       if values["perf_min"] <= int(k) <= values["perf_max"]),
+                        "probe_below": probes.get("perf_min"), "probe_above": probes.get("perf_max")}
+    if any(r["probe_below"] is not None or r["probe_above"] is not None for r in ranges.values()):
+        _text(obj.get("measured_on"), f"{where}.measured_on (the GPU and method of the measured_us times)")
     perf_span = math.prod(r["perf_max"] for r in ranges.values()) / math.prod(r["perf_min"] for r in ranges.values())
     observed_span = (math.prod(r["observed_max"] for r in ranges.values())
                      / math.prod(r["observed_min"] for r in ranges.values()))
@@ -662,8 +672,56 @@ def _validate_span_evidence(evidence: Any, declaration: dict, axes: dict, var: l
     return {"policy": SPAN_POLICY, "evidence": where, "source": obj["source"], "method": obj["method"],
             "perf_span": perf_span, "observed_span": observed_span,
             "axes": {name: {key: bounds[key] for key in ("observed_min", "observed_max", "perf_min", "perf_max",
-                                                          "perf_frequency")}
+                                                          "perf_frequency", "probe_below", "probe_above")}
                      for name, bounds in ranges.items()}}
+
+
+def _span_probes(values: dict, observed: list[int], axis: dict, label: str) -> dict:
+    """The probe of each narrowed perf endpoint: the nearest observed value outside it, on the axis grid."""
+    step = axis.get("multiple_of", 1)
+    probes = {}
+    if values["perf_min"] > values["observed_min"]:
+        nearest = max((value for value in observed if value < values["perf_min"]), default=values["observed_min"])
+        probe = max(axis["min"], nearest // step * step)
+        if probe >= values["perf_min"]:
+            raise TaskConfigError(f"{label}: no value of the axis grid lies below perf_min {values['perf_min']}")
+        probes["perf_min"] = probe
+    if values["perf_max"] < values["observed_max"]:
+        nearest = min((value for value in observed if value > values["perf_max"]), default=values["observed_max"])
+        probe = -(-nearest // step) * step
+        if probe > axis["max"] or probe <= values["perf_max"]:
+            raise TaskConfigError(f"{label}: no value of the axis grid lies above perf_max {values['perf_max']}")
+        probes["perf_max"] = probe
+    return probes
+
+
+def _check_span_measurements(measured: Any, values: dict, probes: dict, label: str) -> None:
+    """A narrowed endpoint is measured at or above the floor, and its probe below it."""
+    if not probes:
+        if measured is not None:
+            raise TaskConfigError(f"{label}.measured_us is only for a perf range narrower than the observed range")
+        return
+    if not isinstance(measured, dict) or not measured:
+        raise TaskConfigError(f"{label}: the perf range is narrower than the observed range, so it must be measured: "
+                              f"give measured_us (baseline microseconds by axis value) for each narrowed endpoint and "
+                              f"its probe {sorted(probes.values())}, not an estimate")
+    times = {}
+    for key, value in measured.items():
+        if not isinstance(key, str) or not key.isdigit():
+            raise TaskConfigError(f"{label}.measured_us: {key!r} is not an axis value")
+        times[int(key)] = _number(value, f"{label}.measured_us.{key}")
+        if times[int(key)] <= 0:
+            raise TaskConfigError(f"{label}.measured_us.{key} must be positive")
+    for endpoint, probe in probes.items():
+        inside, outside = times.get(values[endpoint]), times.get(probe)
+        if inside is None or outside is None:
+            raise TaskConfigError(f"{label}.measured_us needs {endpoint} {values[endpoint]} and its probe {probe}")
+        if inside < SPAN_FLOOR_US:
+            raise TaskConfigError(f"{label}: {endpoint} {values[endpoint]} measured {inside:g} us, under the "
+                                  f"{SPAN_FLOOR_US:g} us floor of the perf range")
+        if outside >= SPAN_FLOOR_US:
+            raise TaskConfigError(f"{label}: the probe {probe} outside {endpoint} measured {outside:g} us, at or above "
+                                  f"the {SPAN_FLOOR_US:g} us floor: the perf range must include it")
 
 
 def _validate_workloads(workloads: Any, axes: dict, var: list[str], inputs: dict,

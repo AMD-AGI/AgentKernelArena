@@ -36,11 +36,17 @@ This topic summarizes the features available in each AgentKernelArena release. F
   others are multi-GPU tasks: a `distributed` block in `task.yaml` runs one kernel call
   per rank on 4 or 8 GPUs with framework-owned symmetric peer memory, checks
   every rank against its part of the reference and times the slowest rank of
-  each synchronized cold-cache sample. See
+  each cold-cache sample. A device barrier right before every start event
+  starts the ranks together on their GPUs, so a rank's time does not include
+  waiting for a peer that started late. See
   [Multi-GPU tasks](../how-to/add-task.md#multi-gpu-tasks).
-- A model-specialized task whose observed production range spans less than
-  100× may use that range with recorded evidence
+- A model-specialized task whose production range spans less than 100× may use
+  that range with recorded evidence
   (`performance_span: {policy: production_range}`); the QA auditor reports it.
+  A range narrowed to the shapes that take the baseline at least 10 µs must be
+  measured, and the QA auditor times the nearest production shape outside it.
+- The QA rubric is `2026-11-30.1` (the span-probe check), so earlier QA
+  reports are stale.
 - 53 tasks from production kernels add 28 operators and the first Gluon
   baselines. They cover convolution (conv2d, conv3d), attention backward,
   HSTU, sliding-window and sparse MLA attention, fused GEMM epilogues

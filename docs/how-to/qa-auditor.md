@@ -121,7 +121,8 @@ not prove.
 | `QA-POSITIVE` | blocking | A copy of the baseline fails as a candidate, including a `harness_tampering` failure. | Make the baseline satisfy its language's candidate rules (kernels only, no PyTorch computation, no process/FFI/interpreter modules reached through attributes, capturable launches) and stop changing evaluator, PyTorch or interpreter bindings. |
 | `QA-TIMING-METHOD` | blocking | A performance case was not timed as a cold-cache CUDA graph. | Make the baseline graph-capturable on the current stream. |
 | `QA-TIMING-FLOOR` | blocking | A performance case takes the baseline under 10 us. | Use larger production shapes; keep small shapes correctness-only. |
-| `QA-SPAN-EVIDENCE` | blocking | A task with the [production-range span exemption](add-task.md#production-range-span-exemption) has a `perf_min` or `perf_max` endpoint case that the baseline run did not measure or that takes under 10 us. | Remeasure and correct the evidence's perf range; keep faster shapes correctness-only. |
+| `QA-EVAL-BUDGET` | blocking | A multi-GPU task's final evaluation, estimated from the audit's own actions (each role's compile and correctness once, performance twice), takes more than 600 s. | Compile fewer specializations or use fewer or smaller performance cases. |
+| `QA-SPAN-EVIDENCE` | blocking | A task with the [production-range span exemption](add-task.md#production-range-span-exemption) has a `perf_min` or `perf_max` endpoint case that the baseline run did not measure or that takes under 10 us, or a narrowed endpoint whose probe (the nearest observed value just outside it, which the auditor times in a scratch copy of the workspace) takes 10 us or more. | Remeasure and correct the evidence's perf range, or drop the exemption and meet the 100× rule; keep faster shapes correctness-only. |
 | `QA-CONTROLS` | blocking | A known-wrong control implementation passes correctness. | Strengthen inputs, cases or the error bound. |
 | `QA-CONTROLS-RUN` | blocking | The control suite timed out, wrote no report or did not complete. | Fix the input, reference or baseline failure it reports. |
 | `QA-INPUTS` | blocking | An input draw is degenerate (constant, or exactly representable in a lower precision than declared). | Use a distribution whose values vary. |
@@ -160,7 +161,7 @@ as absent. Key fields:
 
 ```yaml
 qa_report_version: 1
-rubric_version: "2026-11-10.1"
+rubric_version: "2026-11-30.1"
 task_id: triton/normalization/rms_norm/bf16_h8192
 task_package_sha256: ...        # the exact task package audited
 target_language: triton         # the candidate language used for the positive control

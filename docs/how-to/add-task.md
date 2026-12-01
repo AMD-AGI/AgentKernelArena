@@ -361,23 +361,46 @@ part of the task package:
 | `axes.<axis>.frequency` | Production weight of each observed value (keys are values, weights sum to about 1). |
 | `notes` | Optional derivation notes. |
 
+A performance range narrower than the observed range must be **measured, not
+estimated**. For each narrowed endpoint, its *probe* is the nearest observed value
+(frequency key) just outside it, on the axis's `multiple_of` grid. The axis then
+records `measured_us`, the baseline's cold-cache time in microseconds by axis
+value, for the endpoint (at least 10 µs) and for its probe (under 10 µs), and the
+evidence names the GPU and method in `measured_on`:
+
+```json
+"n_tokens": {"observed_min": 1, "observed_max": 16384, "perf_min": 2048, "perf_max": 16384,
+             "frequency": {"1": 0.3, "2048": 0.3, "4096": 0.2, "8192": 0.1, "16384": 0.1},
+             "measured_us": {"1": 4.1, "2048": 11.3}}
+```
+
+A larger shape rarely runs faster, so a range is normally narrowed only at its
+lower end. An axis whose range is not narrowed carries no `measured_us`.
+
 When it loads the task the framework requires: the evidence names exactly the
 var axes; `observed_min <= perf_min <= perf_max <= observed_max`, inside each
 axis domain, with perf endpoints on the axis's `multiple_of`; frequency keys
-inside the observed range and weights summing to 0.9-1.1; the performance range
-spans **less than 100×** in var-axis size (otherwise the 100× rule is reachable
-and the exemption is refused); and, for every var axis, a performance case at
-`perf_min` and one at `perf_max`, with every performance case inside
-`[perf_min, perf_max]`. The 4-16 performance-case count and the boundary
+inside the observed range and weights summing to 0.9-1.1; the measurements of
+every narrowed endpoint and its probe; the performance range spans **less than
+100×** in var-axis size (otherwise the 100× rule is reachable and the exemption
+is refused); and, for every var axis, a performance case at `perf_min` and one
+at `perf_max`, with every performance case inside `[perf_min, perf_max]`. The 4-16 performance-case count and the boundary
 correctness cases are unchanged; weight the performance cases toward the
 high-frequency values. Shapes below 10 µs stay correctness-only. Never batch
 calls or add warm replays to reach the floor: a kernel with fewer than four
 performance shapes at 10 µs or more is not a task.
 
+An axis whose work does not depend on its value (a context length that only
+moves positions, for example) is no reason to narrow: vary it across its
+production range in the performance cases, which then usually meet the 100×
+rule without the exemption.
+
 The CPU pre-check reports the exemption. The QA auditor reports it as the
 warning `QA-SPAN-EXEMPTION` (observed range, perf range and evidence source)
 and fails the task with `QA-SPAN-EVIDENCE` when a `perf_min` or `perf_max`
-endpoint case was not measured or takes the baseline under 10 µs;
+endpoint case was not measured or takes the baseline under 10 µs, or when it
+times a narrowed endpoint's probe (the endpoint case with that axis at the
+probe) and the baseline takes 10 µs or more there;
 `QA-TIMING-FLOOR` still applies to every performance case. Held-out cases of an
 exempt task stay inside the observed range, and held-out performance cases
 inside the performance range.
@@ -643,18 +666,33 @@ passes and the ranks agree.
 outputs and zero the symmetric buffer; run the read-only 1 GiB eviction sweep on
 the rank's own device; synchronize the device, then a host barrier; rank 0
 broadcasts a `CLOCK_MONOTONIC` deadline 2 ms ahead and every rank spins until it,
-records its start event, replays its captured graph (one complete call) and
-records its end event. The sample's time is **the maximum over ranks of the
-per-rank event spans**, and a case's time is the median of those maxima (10
-warm-ups, 100 samples). A barrier after every sample keeps the next sample's
-zeroing behind every rank's replay. A collective finishes when its slowest rank
-finishes, so the maximum is conservative and applies one rule to baseline and
-candidate; the shared deadline keeps launch skew to microseconds, where a
-barrier alone leaves tens. The row metadata keeps every rank's raw samples
-(`benchmark_rank_samples_ms`), the release skew of each sample
-(`benchmark_release_skew_us`) and how often each rank was the slowest. Graphs are
-captured per rank before timing, and a capture failure on any rank fails every
-rank. Every timed sample's outputs are checked on every rank.
+enqueues the **device start barrier**, records its start event, replays its
+captured graph (one complete call) and records its end event. The sample's time
+is **the maximum over ranks of the per-rank event spans**, and a case's time is
+the median of those maxima (10 warm-ups, 100 samples). A barrier after every
+sample keeps the next sample's zeroing behind every rank's replay. A collective
+finishes when its slowest rank finishes, so the maximum is conservative and
+applies one rule to baseline and candidate.
+
+The shared deadline releases the hosts together, but the devices still start
+tens of microseconds apart, and an early rank's span would then include waiting
+inside the collective for its peers. The device start barrier removes that skew:
+a one-thread kernel on the sample's stream first holds the stream for 200 µs (so
+the host has queued the start event and the replay behind it), then stores its
+epoch into every rank's flag array (uncached memory mapped into every peer) and
+spins until every rank's flag has arrived. The start events of all ranks then
+fire together. A barrier that does not complete within 5 s fails every rank.
+
+The row metadata keeps every rank's raw samples (`benchmark_rank_samples_ms`),
+the spread between the slowest and fastest rank of each sample
+(`benchmark_rank_spread_us`), how long each sample's barrier waited for the last
+rank (`benchmark_start_barrier_wait_us`, the device start skew it removed), the
+host's queueing time (`benchmark_host_enqueue_us_max`, and per rank the samples
+whose queueing outlasted the barrier's hold, `benchmark_late_enqueue_samples`),
+the host release skew (`benchmark_release_skew_us`) and how often each rank was
+the slowest. Graphs are captured per rank before timing, and a capture failure
+on any rank fails every rank. Every timed sample's outputs are checked on every
+rank.
 
 **Process model and failures.** A correctness or performance action (and the QA
 control suite) starts `world_size` processes. They form a gloo group over a
@@ -677,7 +715,8 @@ a mismatch, including an allocation with fewer GPUs than `world_size`, fails
 before any container starts. One run cannot mix world sizes, or
 multi-GPU with single-GPU tasks. Each task's full evaluation (compile,
 correctness and performance, baseline and candidate) must finish in 10 minutes
-of wall time on one node. Kernels that compile per specialization (FlyDSL
+of wall time on one node; the QA auditor estimates it from its own timed
+actions and fails the task with `QA-EVAL-BUDGET` above 600 s. Kernels that compile per specialization (FlyDSL
 persistent kernels compile per row count) should keep the number of distinct
 compiled shapes small (two or three) and vary another axis, such as the context
 length, instead.
