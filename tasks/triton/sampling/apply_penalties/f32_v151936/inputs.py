@@ -2,7 +2,7 @@
 import torch
 
 _REP = (1.05, 1.1, 1.2, 1.5)
-_FREQ = (0.1, 0.3, 0.5)
+_FREQ = (0.1, 0.3, 0.45)   # 0.5 is exact in bfloat16 (see README, Revision)
 _PRES = (0.1, 0.3, 0.6)
 _PROMPT_DENSITY = 0.03     # fraction of the vocabulary present in a prompt
 _OUTPUT_DENSITY = 0.01     # fraction of the vocabulary generated so far
