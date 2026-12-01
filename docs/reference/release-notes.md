@@ -37,9 +37,9 @@ sandbox. Scores are not comparable with 0.4.0.
   baselines vendored from vLLM, SGLang, sgl-amd-mono, AITER and FlyDSL (278
   Triton, 76 FlyDSL, 38 HIP, 7 Gluon, 4 assembly and one TileLang), plus the 52
   end-to-end serving tasks. Each kernel task passed the QA auditor on MI355X
-  when it was added. Under the timing below, the 384 tasks that predate the
-  multi-GPU tasks were measured on MI355X as the baseline and as an exact-copy
-  candidate. No QA reports under rubric `2026-12-01.2` exist yet.
+  when it was added. Under the timing below, every kernel task was measured on
+  MI355X as the baseline and as an exact-copy candidate. No QA reports under
+  rubric `2026-12-01.2` exist yet.
 - 53 tasks from production kernels add 28 operators and the first Gluon
   baselines: convolution (conv2d, conv3d), attention backward, HSTU,
   sliding-window and sparse MLA attention, fused GEMM epilogues (gated,
