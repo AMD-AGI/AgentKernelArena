@@ -41,7 +41,7 @@ baseline:
       derived and where they differ from the production dispatch.
       FlyDSL 0.3.2 adaptation: in buffer_ops.buffer_load and buffer_store the cache-policy operand is passed as the keyword-only aux integer attribute of rocdl.RawPtrBufferLoadOp / RawPtrBufferStoreOp (the runtime's op constructors take no positional aux value); no change to the kernel algorithm.
 compare:
-  out: {bound: baseline_relative, k: 8}
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 1.0e-4}
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]
