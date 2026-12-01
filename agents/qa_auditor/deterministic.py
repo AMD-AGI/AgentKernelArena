@@ -265,7 +265,7 @@ def _redact(text: str) -> str:
     return _SECRET_PAIR.sub(r"\1\2[REDACTED]", text)
 
 
-def _clean(value, limit: int) -> str:
+def _clean(value, limit: int | None) -> str:
     """A command-derived string for the report: redacted first, then cut, so a cut never splits a
     credential out of reach of the redaction."""
     return _redact(str(value))[:limit]
@@ -470,7 +470,8 @@ def _all_initial_failures(context: dict) -> list[dict]:
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "failure_kind": fallback_kind, "reason": result.get("reason") or ""})
     for item in failed:
-        for key, width in (("role", 40), ("action", 40), ("case", 200), ("failure_kind", 80), ("reason", 300)):
+        # Case IDs stay whole: the detail's digest of a long list must tell different IDs apart.
+        for key, width in (("role", 40), ("action", 40), ("case", None), ("failure_kind", 80), ("reason", 300)):
             if item.get(key) is not None:
                 item[key] = _clean(item[key], width)
     return failed

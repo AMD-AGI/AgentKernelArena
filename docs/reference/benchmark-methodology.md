@@ -196,8 +196,7 @@ draws and the lower of the two decides (`single_call_timed_draws_first_ms`,
 `single_call_timed_draws_retry_ms`). A case that still fails keeps the amortized
 median and both references in its `measured_output_failures` record. A slowdown of a whole reference stage once
 raised the references of honest cases to 25 and 99 us on MI355X, where three
-other runs of the same cases measured 14 and 66 us; a call that does less work in
-the amortized samples stays below both references. The bound limits a cheat confined to the timed stage: a review of this
+other runs of the same cases measured 14 and 66 us. A case fails only when its amortized median is below the bound for both references: the re-measurement lets a case through only when its median clears the bound of the lower reference. The bound limits a cheat confined to the timed stage: a review of this
 method estimated that such a cheat can stay under it with at most about 1.3 to
 1.9x fake speedup. It does not stop an implementation that cheats the same way
 in both stages (below).

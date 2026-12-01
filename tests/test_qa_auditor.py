@@ -621,6 +621,50 @@ def test_action_errors_keep_their_cause_and_the_review_prompt_gets_no_free_form_
     assert secret not in prompt and "execution_error" in prompt and "c0" in prompt
 
 
+def test_no_model_prompt_receives_free_form_initial_failure_text(tmp_path):
+    """The QA review prompt and both quality-loop repair prompts show a QA-INITIAL finding's failed cases
+    without their reasons or the framework's error text; the report keeps them."""
+    from agents.qa_auditor.report import INITIAL_WITHHELD
+    from agents.quality_loop.prompts import repair_prompt, repair_review_prompt
+    from agents.quality_loop.repair_policy import blocking_findings
+
+    secret = "free-form-secret-from-a-mounted-file"
+    context = _context(accepted=False, errors=[f"Baseline performance: {secret}"])
+    context["actions"] = [_failed("performance", [{"test_case_id": "c0", "status": "FAIL",
+                                                   "failure_kind": "execution_error",
+                                                   "metadata": {"error": f"RuntimeError: {secret}"}}])]
+    fallback = _context(accepted=False, errors=[f"Baseline compile: {secret}"]) | {"actions": []}
+    for case_context in (context, fallback):
+        findings: list = []
+        deterministic.check_initial(case_context, None, findings)
+        report = report_for([item.to_mapping() for item in findings])
+        assert secret in json.dumps(report)  # the private report keeps the text
+        retained = blocking_findings(report)
+        prompts = [repair_prompt(report, PILOT_ID, findings=retained),
+                   repair_review_prompt(PILOT_ID, tmp_path, retained, "review.json"),
+                   review.build_prompt(task_id=PILOT_ID, workspace=tmp_path, context=case_context,
+                                       deterministic=report["findings"], controls=None)]
+        for prompt in prompts:
+            assert secret not in prompt
+            # YAML folds long strings, so look for the start of the withheld notice.
+            assert ("c0" in prompt) if case_context is context else (INITIAL_WITHHELD[:40] in prompt)
+
+
+def test_long_case_ids_that_share_a_prefix_keep_distinct_repair_keys():
+    from agents.quality_loop.repair_policy import finding_key
+
+    def key(suffix):
+        cases = [("x" * 300) + f"_{i}" for i in range(40)] + [("x" * 300) + suffix]
+        context = _context(accepted=False, errors=["Baseline performance failed"])
+        context["actions"] = [_failed("performance", [
+            {"test_case_id": case, "status": "FAIL", "failure_kind": "numerical_mismatch"} for case in cases])]
+        findings: list = []
+        deterministic.check_initial(context, None, findings)
+        return finding_key(findings[0].to_mapping())
+
+    assert key("_left") != key("_right")
+
+
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     """The framework merges an action's commands, so a serving runner's failure_category sits under
     metadata.commands of the recorded result."""

@@ -16,9 +16,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
   two references decides (`single_call_timed_draws_first_ms` and
   `single_call_timed_draws_retry_ms` in the case metadata). On MI355X, a
   reference stage that ran slow as a whole had failed the exact-copy candidate
-  or the baseline of four kernel tasks. A call that does less work in the amortized samples stays below both
-  references and still fails, and its failure record keeps the amortized median
-  and both references. See
+  or the baseline of four kernel tasks. A case fails only when its amortized
+  median is below the bound for both references; its failure record keeps the
+  amortized median and both references. The bound still limits, rather than
+  rules out, timed calls that do less work. See
   [Performance measurement methodology](benchmark-methodology.md).
 - `triton/sampling/apply_penalties/f32_v151936` draws its frequency penalties
   from 0.1, 0.3 and 0.45 instead of 0.1, 0.3 and 0.5. Its input seeds changed

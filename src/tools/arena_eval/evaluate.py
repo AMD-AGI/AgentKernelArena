@@ -673,8 +673,8 @@ def _amortized_cold(contract: Contract, role: str, call, case: Case, data: _Case
             # One re-measurement before the case fails the consistency bound. A slowdown
             # of the whole reference stage (on MI355X, references of 25 and 99 us where
             # three other runs of the same case measured 14 and 66 us) raises the bound
-            # above an honest amortized time. A call that does less work in the
-            # amortized samples stays below both references, so the lower one decides.
+            # above an honest amortized time. The lower reference decides, so a case fails
+            # only when its amortized median is below the bound for both.
             again, again_metadata, again_failed = _single_call_cold(
                 contract, role, call, draws, references, baselines, working, outputs, flush, check,
                 repetition=repetition, warmup=2, salt=3000)

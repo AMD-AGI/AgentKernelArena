@@ -183,8 +183,10 @@ listed. Every listed field is cleared of credentials it can recognize (values
 of secret environment variables, authorization and cookie headers, URL
 user-info and queries, and whatever follows a key or command-line flag that
 names a secret, password, credential, signature, key or token) before it is
-cut. The review prompt receives only each failed case's role, action, case and
-kind, never the free-form reasons or error text. A value the evaluator wrote as
+cut. Model prompts (the QA review, and the quality loop's repair and
+repair-review prompts) receive only each failed case's role, action, case and
+kind, never the free-form reasons or error text; a finding without action
+records reaches them as a fixed notice. A value the evaluator wrote as
 `1e300` (an infinite peak, an SQNR of minus infinity) is shown as non-finite.
 
 ## The counterexample rule
