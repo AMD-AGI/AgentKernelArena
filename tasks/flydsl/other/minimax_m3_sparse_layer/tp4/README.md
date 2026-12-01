@@ -117,7 +117,8 @@ admitted element must still lie within 16x the bound).
 The price is resolution: a correct implementation's error on `ar_out` is as large, relative to the baseline's,
 as 1% noise. Single-output mutants of a baseline run (every case, all ranks, 60 each): zeroing the first eighth
 of the last dimension is rejected 60/60 under every bound tried; a 1% relative shift is rejected 52/60 under the
-default bound but 4/60 under `k: 4`, and 1% Gaussian noise 57/60 against 4/60. Errors of about 1% on `ar_out`
+default bound but 0/60 under the declared one (4/60 under `k: 4` without the allowance), and 1% Gaussian noise
+57/60 against 2/60. Errors of about 1% on `ar_out`
 are therefore below what a bound that accepts correct implementations can resolve; `h_out` and the caches,
 compared under the default bound, still see the layer's other errors.
 
