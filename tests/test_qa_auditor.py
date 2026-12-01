@@ -376,6 +376,53 @@ def test_an_initial_failure_reads_every_report_shape():
     assert findings[0].detail.count("; baseline ") == 3  # the detail names the first four, the evidence eight
 
 
+def test_an_initial_failure_explains_bias_ranks_rejected_evidence_and_odd_shapes(monkeypatch):
+    bias = {"passed": False, "bound": "baseline_relative", "nonfinite_mismatches": 0, "mismatched_elements": 0,
+            "violation_fraction": 0.0, "peak_bound_multiple": 0.8, "bias_z_score": 9.5}
+    synchronized = {"sample": 7, "outputs": {"out": {"passed": False, "mismatched_elements": 4}}}
+    rejected = ("Invalid candidate.performance evidence: missing cases " + ", ".join(f"c{i}" for i in range(60))
+                + "; action reported: rank 3: HIP error")
+    context = _context(accepted=False, errors=["Baseline performance: 3 case(s) failed"])
+    context["actions"] = [
+        _failed("performance", [
+            {"test_case_id": "biased", "status": "FAIL", "failure_kind": "numerical_mismatch",
+             "metadata": {"measured_output_failures": [{"sample": 2, "outputs": {"out": bias}}]}},
+            {"test_case_id": "both", "status": "FAIL", "failure_kind": "numerical_mismatch",
+             "metadata": {"failed_ranks": [0, 1], "measured_output_failures": {"0": [synchronized],
+                                                                               "1": [synchronized]}}},
+            {"test_case_id": "odd", "status": "FAIL", "failure_kind": "numerical_mismatch",
+             "metadata": {"ranks_disagree": True, "measured_output_failures": [{"sample": {"x": 1}, "outputs": []}]}}],
+                reason="3 case(s) failed"),
+        {"role": "candidate", "action": "performance", "phase": "task_validation", "execution_error": rejected,
+         "commands": [{"stdout": "warming up\nARENA_EVAL_RESULT=" + json.dumps(
+             {"status": "FAIL", "failure_kind": "execution_error", "reason": "rank 3: HIP error"}), "stderr": ""}]},
+    ]
+    findings: list = []
+    deterministic.check_initial(context, None, findings)
+    failed = findings[0].evidence["failed"]
+    assert failed[0]["reason"] == ("sample 2: out (baseline_relative, peak_bound_multiple 0.8, bias_z_score 9.5) failed "
+                                   "(1 failure record(s) kept, from 1 sample(s))")
+    assert failed[1]["reason"] == ("rank 0 sample 7: out (mismatched_elements 4) failed "
+                                   "(2 failure record(s) kept, from 1 sample(s) on ranks 0, 1)")
+    assert failed[2]["reason"].startswith("sample {'x': 1}: outputs failed")
+    assert failed[3]["failure_kind"] == "execution_error"
+    assert failed[3]["reason"].startswith("rank 3: HIP error (evidence rejected: Invalid candidate.performance")
+
+    # A diagnostic that cannot read a row, or the records at all, never replaces the blocking finding.
+    def broken(row):
+        raise TypeError("unfamiliar shape")
+
+    monkeypatch.setattr(deterministic, "_failure_note", broken)
+    findings = []
+    deterministic.check_initial(context, None, findings)
+    assert [item["reason"] for item in findings[0].evidence["failed"][:3]] == ["3 case(s) failed"] * 3
+    monkeypatch.setattr(deterministic, "initial_failures", lambda context: broken(None))
+    findings = []
+    deterministic.check_initial(context, None, findings)
+    assert [item.check_id for item in findings] == ["QA-INITIAL"]
+    assert findings[0].detail == "Baseline performance: 3 case(s) failed" and findings[0].evidence == {}
+
+
 def test_an_initial_failure_takes_a_serving_category_from_the_merged_commands():
     """The framework merges an action's commands, so a serving runner's failure_category sits under
     metadata.commands of the recorded result."""

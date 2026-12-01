@@ -148,11 +148,13 @@ itself records what failed. The failure kind of each case tells you where to
 look:
 
 - `numerical_mismatch`: an output of the measured or checked calls failed its
-  bound. The reason names the output, its mismatched and non-finite element
-  counts and the sample (performance) or seed (correctness). When the baseline or the exact-copy initial candidate
-  fails this way in a performance action but passes when rerun, suspect the
-  baseline itself, for example a race between workgroup threads that only
-  shows when warps fall out of step. Do not treat it as noise.
+  bound. The reason names the output, its bound, the diagnostics that failed
+  it (non-finite and out-of-bound elements, violation fraction, peak, bias z
+  score or SQNR) and the sample (performance) or seed (correctness). When the
+  baseline or the exact-copy initial candidate fails this way in a performance
+  action but passes when rerun, suspect the baseline itself, for example a
+  race between workgroup threads that only shows when warps fall out of step.
+  Do not treat it as noise.
 - `unverifiable_measurement`: the timed calls could not be shown to do the
   operator's work. Either the per-call output control passed buffers that the
   operator never wrote, or the amortized median fell below the
@@ -161,8 +163,10 @@ look:
   amortized median and both references.
 - `execution_error`: the case crashed, or its timing was invalid. The reason
   holds the error.
-- `action_error`: the action produced no result, for example because it timed
-  out.
+- `action_error`: the action produced no usable result, for example because it
+  timed out. When the framework rejected the evidence of a command that did
+  report a failure (a multi-GPU failure without the manifest's cases, for
+  example), the command's own kind and reason come first.
 
 A multi-GPU case names the failing rank. A serving task's case gives its
 runner's reason, with the runner's failure category (for example

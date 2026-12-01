@@ -221,10 +221,13 @@ def single_call_ms(row: dict):
 
 
 def _output_note(name: str, metric: dict) -> str:
-    parts = []
-    for key in ("nonfinite_mismatches", "mismatched_elements", "sqnr_db"):
+    """An output's bound and the diagnostics that can fail it: non-finite and out-of-bound elements, the
+    violation fraction and peak, a systematic bias (bias z score) or the SQNR."""
+    parts = [str(metric["bound"])] if isinstance(metric.get("bound"), str) else []
+    for key in ("nonfinite_mismatches", "mismatched_elements", "violation_fraction", "peak_bound_multiple",
+                "bias_z_score", "sqnr_db"):
         value = metric.get(key)
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and (value or key == "sqnr_db"):
             parts.append(f"{key} {value:.4g}" if isinstance(value, float) else f"{key} {value}")
     return f"{name} ({', '.join(parts)})" if parts else name
 
@@ -291,11 +294,15 @@ def _failure_note(row: dict) -> str:
         if first.get("stage"):
             where += f" ({first['stage']})"
         failed = _failed_outputs(first.get("outputs")) or "outputs"
-        # One record per failing call, so several records can come from one sample (at most three are kept).
-        samples = len({(rank, item.get("sample")) for rank, item in records})
-        return f"{where}: {failed} failed ({len(records)} failure record(s) kept, from {samples} sample(s))"[:300]
+        # One record per failing call (at most three per rank are kept), so several records can come
+        # from one sample; a multi-GPU sample is one synchronized replay, whichever ranks failed it.
+        samples = len({repr(item.get("sample")) for _, item in records})
+        ranks = sorted({str(rank) for rank, _ in records if rank is not None})
+        across = f" on ranks {', '.join(ranks)}" if len(ranks) > 1 else ""
+        return (f"{where}: {failed} failed ({len(records)} failure record(s) kept, from {samples} "
+                f"sample(s){across})")[:300]
     note = _failed_call(row)
-    if metadata.get("ranks_disagree"):
+    if isinstance(metadata.get("ranks_disagree"), list) and metadata["ranks_disagree"]:
         note = "; ".join(filter(None, [note, f"ranks disagree: {metadata['ranks_disagree'][:2]}"]))
     if not note and metadata.get("failed_ranks"):
         note = f"ranks {metadata['failed_ranks']} failed"
@@ -314,6 +321,22 @@ def _failure_category(result: dict):
     return None
 
 
+def _reported_result(record: dict) -> dict | None:
+    """The result a command printed, when the framework rejected the action's evidence (a failure
+    without the manifest's case rows, for example) and recorded only its own error."""
+    from src.task_protocol import RESULT_PREFIX
+
+    for command in reversed(_records(record.get("commands"))):
+        lines = [line for line in str(command.get("stdout") or "").splitlines() if line.startswith(RESULT_PREFIX)]
+        if lines:
+            try:
+                value = json.loads(lines[-1][len(RESULT_PREFIX):])
+            except ValueError:
+                return None
+            return value if isinstance(value, dict) else None
+    return None
+
+
 def initial_failures(context: dict, limit: int = 8) -> list[dict]:
     """The failed cases, or failed actions, of initial validation, read from the captured action records.
 
@@ -328,8 +351,18 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
         result = record.get("result")
         if result is None:
             if record.get("execution_error"):
-                failed.append({"role": record.get("role"), "action": record.get("action"),
-                               "failure_kind": "action_error", "reason": str(record["execution_error"])[:300]})
+                error = str(record["execution_error"])
+                reported = _reported_result(record)
+                if reported and reported.get("status") == "FAIL" and (reported.get("reason")
+                                                                      or reported.get("failure_kind")):
+                    # Lead with the command's own failure; the framework's rejection can be a long case list.
+                    failed.append({"role": record.get("role"), "action": record.get("action"),
+                                   "failure_kind": reported.get("failure_kind") or "action_error",
+                                   "reason": f"{str(reported.get('reason') or '')[:200]} "
+                                             f"(evidence rejected: {error})"[:300]})
+                else:
+                    failed.append({"role": record.get("role"), "action": record.get("action"),
+                                   "failure_kind": "action_error", "reason": error[:300]})
             continue
         if result.get("status") != "FAIL":
             continue
@@ -338,7 +371,10 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
         fallback_kind = _failure_category(result) or result.get("failure_kind")
         rows = [row for row in _records(result.get("cases")) if row.get("status") == "FAIL"]
         for row in rows:
-            note = _failure_note(row)
+            try:
+                note = _failure_note(row)
+            except Exception:  # noqa: BLE001 - a diagnostic of an unfamiliar row shape must not abort the audit
+                note = ""
             failed.append({"role": result.get("role"), "action": result.get("action"),
                            "case": row.get("test_case_id"), "failure_kind": row.get("failure_kind") or fallback_kind,
                            "reason": note or str(result.get("reason") or "")[:300]})
@@ -353,7 +389,10 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
     if not initial.get("accepted"):
         errors = initial.get("errors") or ["initial validation was not accepted"]
         detail = "; ".join(str(e)[:600] for e in errors[:3])
-        failed = initial_failures(context)
+        try:
+            failed = initial_failures(context)
+        except Exception:  # noqa: BLE001 - the finding blocks either way; its detail is diagnostic only
+            failed = []
         notes = []
         for item in failed[:4]:
             where = f"{item['role']} {item['action']}" + (f" {item['case']}" if item.get("case") else "")
