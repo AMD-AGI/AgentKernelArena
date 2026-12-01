@@ -545,9 +545,17 @@ def test_an_amortized_time_far_below_the_single_call_time_fails_the_case(helper,
     report = evaluate.performance_action(contract, "baseline")
     row = report["cases"][0]
     assert report["status"] == "FAIL" and row["failure_kind"] == "unverifiable_measurement"
-    assert "single-call time on the same draws" in row["metadata"]["measured_output_failures"][0]["consistency"]
+    failure = row["metadata"]["measured_output_failures"][0]
+    assert "single-call time on the same draws" in failure["consistency"]
     # The reference was measured again before the case failed, and both were above the bound.
     assert salts == [100, 2000, 3000]
+    # Both references stay with the failed case, in the record and in its message.
+    assert failure["single_call_timed_draws_first_ms"] == pytest.approx(SPANS["single"])
+    assert failure["single_call_timed_draws_retry_ms"] == pytest.approx(SPANS["single"])
+    assert failure["single_call_timed_draws_ms"] == min(failure["single_call_timed_draws_first_ms"],
+                                                        failure["single_call_timed_draws_retry_ms"])
+    assert not evaluate._consistent(failure["amortized_median_ms"], failure["single_call_timed_draws_ms"])
+    assert "(first " in failure["consistency"] and "re-measured " in failure["consistency"]
 
 
 def _spy_single_call_salts(monkeypatch, slow_salt=None, slowdown=0.0):

@@ -149,7 +149,7 @@ look:
 
 - `numerical_mismatch`: an output of the measured or checked calls failed its
   bound. The reason names the output, its mismatched and non-finite element
-  counts and the sample. When the baseline or the exact-copy initial candidate
+  counts and the sample (performance) or seed (correctness). When the baseline or the exact-copy initial candidate
   fails this way in a performance action but passes when rerun, suspect the
   baseline itself, for example a race between workgroup threads that only
   shows when warps fall out of step. Do not treat it as noise.
@@ -157,11 +157,16 @@ look:
   operator's work. Either the per-call output control passed buffers that the
   operator never wrote, or the amortized median fell below the
   [consistency bound](../reference/benchmark-methodology.md#draws-and-checks) on both
-  single-call references.
+  single-call references. The reason quotes that message, which gives the
+  amortized median and both references.
 - `execution_error`: the case crashed, or its timing was invalid. The reason
   holds the error.
 - `action_error`: the action produced no result, for example because it timed
   out.
+
+A multi-GPU case names the failing rank. A serving task's case gives its
+runner's reason, with the runner's failure category (for example
+`model_numerical`) as the kind.
 
 ## The counterexample rule
 

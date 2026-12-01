@@ -325,6 +325,54 @@ def test_an_initial_failure_names_each_failed_case_and_its_kind():
     assert findings[0].detail == "baseline compile failed" and findings[0].evidence == {}
 
 
+def _failed(action: str, rows: list, **result) -> dict:
+    return {"result": {"role": "baseline", "action": action, "status": "FAIL", "cases": rows, **result}}
+
+
+def test_an_initial_failure_reads_every_report_shape():
+    """Multi-GPU rows (failures keyed by rank, per-rank correctness calls), a control record after the
+    mismatches that set the kind, correctness calls and a serving runner's case reason."""
+    mismatch = {"sample": 3, "outputs": {"out": {"passed": False, "mismatched_elements": 12}}}
+    control = "4 of 32 calls without the operator passed the output checks; per-call work cannot be verified"
+    context = _context(accepted=False, errors=["Baseline performance: 2 case(s) failed"])
+    context["actions"] = [
+        _failed("performance", [
+            {"test_case_id": "tp8", "status": "FAIL", "failure_kind": "numerical_mismatch",
+             "metadata": {"failed_ranks": [3], "measured_output_failures": {"3": [mismatch]}}},
+            {"test_case_id": "ctl", "status": "FAIL", "failure_kind": "unverifiable_measurement",
+             "metadata": {"measured_output_failures": [mismatch, {"control": control}]}},
+            {"test_case_id": "crash8", "status": "FAIL", "failure_kind": "execution_error",
+             "metadata": {"failed_ranks": [0, 1], "measured_output_failures": {"0": None, "1": None}}}]),
+        _failed("correctness", [
+            {"test_case_id": "one", "status": "FAIL", "failure_kind": "numerical_mismatch",
+             "metrics": {"calls": [{"seed": 5, "outputs": {"out": {"passed": True}}},
+                                   {"seed": 6, "outputs": {"out": {"passed": False, "nonfinite_mismatches": 2}}}]}},
+            {"test_case_id": "ranked", "status": "FAIL", "failure_kind": "input_mutation",
+             "metadata": {"failed_ranks": [1]},
+             "metrics": {"ranks": [{"calls": [{"seed": 7, "outputs": {"out": {"passed": True}}}]},
+                                   {"calls": [{"seed": 7, "outputs": {"out": {"passed": True}},
+                                               "modified_inputs": ["x"]}]}]}}]),
+        _failed("correctness", [{"test_case_id": "serve", "status": "FAIL", "reason": "AssertionError: bad tokens"}],
+                reason="AssertionError: bad tokens", metadata={"failure_category": "model_numerical"}),
+    ]
+    findings: list = []
+    deterministic.check_initial(context, None, findings)
+    by_case = {item["case"]: item for item in findings[0].evidence["failed"]}
+    assert by_case["tp8"]["reason"] == ("rank 3 sample 3: out (mismatched_elements 12) failed "
+                                        "(1 failing sample(s) recorded)")
+    assert by_case["ctl"]["reason"] == control
+    assert by_case["crash8"]["reason"] == "ranks [0, 1] failed"
+    assert by_case["one"]["reason"] == "seed 6: out (nonfinite_mismatches 2) failed"
+    assert by_case["ranked"]["reason"] == "rank 1 seed 7: modified inputs ['x']"
+    assert by_case["serve"] == {"role": "baseline", "action": "correctness", "case": "serve",
+                                "failure_kind": "model_numerical", "reason": "AssertionError: bad tokens"}
+    assert findings[0].detail.count("; baseline ") == 3  # the detail names the first four, the evidence all
+    findings = []
+    deterministic.check_initial(context | {"actions": context["actions"][-1:]}, None, findings)
+    assert findings[0].detail.endswith(". Failed: baseline correctness serve: model_numerical "
+                                       "(AssertionError: bad tokens)")
+
+
 def test_missing_revision_is_a_contract_failure(workspace, tmp_path):
     edit_task(workspace, lambda raw: raw["baseline"]["provenance"].pop("revision"))
     with pytest.raises(TaskConfigError, match="revision"):

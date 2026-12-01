@@ -856,9 +856,18 @@ def performance_action(contract: Contract, role: str, rank=None) -> dict:
             if not failed:
                 same_ms = metadata["single_call_timed_draws_ms"]
                 if not _consistent(statistics.median(samples), same_ms):
+                    # Both references stay with the failed case: its metadata is replaced below.
+                    times = {key: metadata[key] for key in (
+                        "single_call_timed_draws_ms", "single_call_timed_draws_first_ms",
+                        "single_call_timed_draws_retry_ms") if key in metadata}
+                    measured = (f" (first {times['single_call_timed_draws_first_ms'] * 1e3:.2f} us, re-measured "
+                                f"{times['single_call_timed_draws_retry_ms'] * 1e3:.2f} us)"
+                                if "single_call_timed_draws_retry_ms" in times else "")
                     failed = [{"consistency": f"amortized median {statistics.median(samples) * 1e3:.2f} us is below "
                                               f"{CONSISTENCY_RATIO} x the single-call time on the same draws "
-                                              f"{same_ms * 1e3:.2f} us - {CONSISTENCY_SLACK_MS * 1e3:.0f} us"}]
+                                              f"{same_ms * 1e3:.2f} us{measured} - "
+                                              f"{CONSISTENCY_SLACK_MS * 1e3:.0f} us",
+                               "amortized_median_ms": statistics.median(samples), **times}]
             if failed:
                 control = any("control" in failure or "consistency" in failure for failure in failed)
                 row.update(status="FAIL",

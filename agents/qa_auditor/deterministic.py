@@ -224,28 +224,71 @@ def _output_note(name: str, metric: dict) -> str:
     parts = []
     for key in ("nonfinite_mismatches", "mismatched_elements", "sqnr_db"):
         value = metric.get(key)
-        if isinstance(value, (int, float)):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
             parts.append(f"{key} {value:.4g}" if isinstance(value, float) else f"{key} {value}")
     return f"{name} ({', '.join(parts)})" if parts else name
 
 
-def _failure_note(row: dict) -> str:
-    """Why a case failed: its error, the consistency or control message, or the outputs that failed."""
-    metadata = row.get("metadata") or {}
-    if metadata.get("error"):
-        return str(metadata["error"])[:300]
-    failures = metadata.get("measured_output_failures") or []
-    first = failures[0] if failures and isinstance(failures[0], dict) else {}
-    for key in ("consistency", "control"):
-        if first.get(key):
-            return str(first[key])[:300]
-    outputs = first.get("outputs") or {}
-    failed = [_output_note(name, metric) for name, metric in outputs.items()
-              if isinstance(metric, dict) and metric.get("passed") is False]
-    if not failed:
+def _failed_outputs(outputs) -> str:
+    if not isinstance(outputs, dict):
         return ""
-    where = f"sample {first['sample']}: " if "sample" in first else ""
-    return f"{where}{'; '.join(failed)} failed ({len(failures)} failing sample(s) recorded)"[:300]
+    return "; ".join(_output_note(name, metric) for name, metric in outputs.items()
+                     if isinstance(metric, dict) and metric.get("passed") is False)
+
+
+def _rank(rank) -> str:
+    return "" if rank is None else f"rank {rank} "
+
+
+def _measured_failures(value) -> list[tuple]:
+    """(rank, record) pairs of measured_output_failures: a list, or a multi-GPU dict keyed by rank."""
+    if isinstance(value, dict):
+        return [(rank, item) for rank, items in value.items() if isinstance(items, list)
+                for item in items if isinstance(item, dict)]
+    return [(None, item) for item in value or [] if isinstance(item, dict)]
+
+
+def _failed_call(row: dict) -> str:
+    """The first failing correctness call (single-GPU, or per rank): its seed and what failed."""
+    metrics = row.get("metrics") or {}
+    per_rank = [(None, metrics)] if "calls" in metrics else list(enumerate(metrics.get("ranks") or []))
+    for rank, rank_metrics in per_rank:
+        for call in (rank_metrics or {}).get("calls") or []:
+            failed = _failed_outputs(call.get("outputs"))
+            failed = f"{failed} failed" if failed else ""
+            if call.get("modified_inputs"):
+                failed = "; ".join(filter(None, [failed, f"modified inputs {call['modified_inputs']}"]))
+            if failed:
+                return f"{_rank(rank)}seed {call.get('seed')}: {failed}"
+    return ""
+
+
+def _failure_note(row: dict) -> str:
+    """Why a case failed: its error, the control or consistency message, the outputs that failed in the
+    measured samples or the checked calls, or a serving runner's reason."""
+    metadata = row.get("metadata") or {}
+    for text in (metadata.get("error"), row.get("reason")):
+        if text:
+            return str(text)[:300]
+    records = _measured_failures(metadata.get("measured_output_failures"))
+    # A control or consistency record decides the failure kind wherever it sits among the records.
+    for key in ("control", "consistency"):
+        for rank, item in records:
+            if item.get(key):
+                return f"{_rank(rank)}{item[key]}"[:300]
+    if records:
+        rank, first = records[0]
+        where = _rank(rank) + (f"sample {first['sample']}" if "sample" in first else "a measured call")
+        if first.get("stage"):
+            where += f" ({first['stage']})"
+        failed = _failed_outputs(first.get("outputs")) or "outputs"
+        return f"{where}: {failed} failed ({len(records)} failing sample(s) recorded)"[:300]
+    note = _failed_call(row)
+    if metadata.get("ranks_disagree"):
+        note = "; ".join(filter(None, [note, f"ranks disagree: {metadata['ranks_disagree'][:2]}"]))
+    if not note and metadata.get("failed_ranks"):
+        note = f"ranks {metadata['failed_ranks']} failed"
+    return note[:300]
 
 
 def initial_failures(context: dict, limit: int = 8) -> list[dict]:
@@ -264,15 +307,16 @@ def initial_failures(context: dict, limit: int = 8) -> list[dict]:
             continue
         if result.get("status") != "FAIL":
             continue
+        # A serving runner names its failure category in the action's metadata, not on the case.
+        fallback_kind = (result.get("metadata") or {}).get("failure_category") or result.get("failure_kind")
         rows = [row for row in result.get("cases") or [] if row.get("status") == "FAIL"]
         for row in rows:
             failed.append({"role": result.get("role"), "action": result.get("action"),
-                           "case": row.get("test_case_id"), "failure_kind": row.get("failure_kind"),
+                           "case": row.get("test_case_id"), "failure_kind": row.get("failure_kind") or fallback_kind,
                            "reason": _failure_note(row)})
         if not rows:
             failed.append({"role": result.get("role"), "action": result.get("action"),
-                           "failure_kind": result.get("failure_kind"),
-                           "reason": str(result.get("reason") or "")[:300]})
+                           "failure_kind": fallback_kind, "reason": str(result.get("reason") or "")[:300]})
     return failed[:limit]
 
 
@@ -285,7 +329,8 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
         notes = []
         for item in failed[:4]:
             where = f"{item['role']} {item['action']}" + (f" {item['case']}" if item.get("case") else "")
-            notes.append(f"{where}: {item['failure_kind']}" + (f" ({item['reason']})" if item.get("reason") else ""))
+            notes.append(f"{where}: {item['failure_kind'] or 'failed'}"
+                         + (f" ({item['reason']})" if item.get("reason") else ""))
         if notes:
             detail += ". Failed: " + "; ".join(notes)
         findings.append(Finding("QA-INITIAL", detail[:2000], {"failed": failed} if failed else {}))

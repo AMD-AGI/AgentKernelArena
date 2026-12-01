@@ -193,7 +193,8 @@ baseline measured 343 us single-call on the correctness draws but 240 us amortiz
 on the timed draws of the `c128_s4` case, which failed the bound although honest.
 Before a case fails the bound, the reference is measured once more on the same
 draws and the lower of the two decides (`single_call_timed_draws_first_ms`,
-`single_call_timed_draws_retry_ms`). A slowdown of a whole reference stage once
+`single_call_timed_draws_retry_ms`). A case that still fails keeps the amortized
+median and both references in its `measured_output_failures` record. A slowdown of a whole reference stage once
 raised the references of honest cases to 25 and 99 us on MI355X, where three
 other runs of the same cases measured 14 and 66 us; a call that does less work in
 the amortized samples stays below both references. The bound limits a cheat confined to the timed stage: a review of this

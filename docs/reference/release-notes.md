@@ -18,7 +18,8 @@ This topic summarizes the features available in each AgentKernelArena release. F
   reference stage (25 and 99 us where other runs of the same cases measured 14
   and 66 us) had failed the exact-copy candidate or the baseline of four kernel
   tasks. A call that does less work in the amortized samples stays below both
-  references and still fails. See
+  references and still fails, and its failure record keeps the amortized median
+  and both references. See
   [Performance measurement methodology](benchmark-methodology.md).
 - `triton/sampling/apply_penalties/f32_v151936` draws its frequency penalties
   from 0.1, 0.3 and 0.45 instead of 0.1, 0.3 and 0.5. Its input seeds changed
