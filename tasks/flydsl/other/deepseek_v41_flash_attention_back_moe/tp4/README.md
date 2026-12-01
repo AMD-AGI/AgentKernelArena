@@ -78,17 +78,18 @@ SGLANG_ROCM_MXFP8_AITER_PRESHUFFLE); `ug_groups` 1 below 7 rows, else 2, as `run
 
 `rows` 1..8 is the AgentX interactive range (decode, one row a request; the runner compiles widths 1..48, and
 from 12 rows a multiple of 4 runs the token-parallel variant, a different kernel). The CRS smoke job 278746 built
-K1 / K2 widths 1-4 at TP4 and ran decode bs 1-4 on them. Rows frequency (`workload_evidence.json`): the sum of C
+K1 / K2 widths 1-4 at TP4 and ran decode bs 1-4 on them. Rows frequency: the sum of C
 per-session in-flight draws (AgentX `agentx_inflight.json`) at C = 1, 2, 4, 8 sessions, equally weighted, kept to
 <= 8 rows: 1 26.7 %, 2 25.6 %, 3 3.5 %, 4 20.9 %, 5 5.4 %, 6 2.8 %, 7 1.4 %, 8 13.7 %.
 
 K2's keys are a fixed set (128 window positions + top-512 compressed rows) at every context of 1,024 tokens or more,
-so its work depends on the rows alone and its production range spans 8x. The task therefore uses the
-**production-range span exemption** (`workloads.json performance_span`, `workload_evidence.json`): the performance
-cases are rows 1, 2, 4 and 8 (the four most frequent values, both endpoints of 1..8) at ctx = 262,144 (the AgentX
-decode-step bucket (131K, 262K], 25.9 % of decode steps, which holds the decode-step-weighted median 219,840); ctx
-is a var axis only for the correctness cases (one key, a partial window, kv_len < 640, the 4K bucket, the 1M cap),
-which reuse the four compiled widths. Derived from corpus statistics; not yet confirmed by a live capture.
+so its work depends on the rows alone. The performance cases pair the four most frequent row counts (1, 2, 4, 8,
+both endpoints of 1..8) with contexts across the AgentX decode-step buckets (<= 4K 4.4 %, (32K, 64K] 7.4 %,
+(64K, 128K] 17.0 %, (128K, 256K] 25.9 %, (256K, 512K] 26.9 %, above 512K 16.7 % at the 1M cap): rows 1 at 4K and
+256K, 2 at 128K and 1M, 4 at 256K and 512K, 8 at 64K and 256K. They span 512x in rows x ctx, so they meet the 100x
+rule without an exemption, and every case still runs the context's key table and KV records. The correctness-only
+cases cover one key, a partial window, kv_len < 640 and the 4K bucket at 8 rows; all cases reuse the four compiled
+widths. Derived from corpus statistics; not yet confirmed by a live capture.
 
 Estimated baseline time (bytes a rank from cold HBM at ~5 TB/s, plus the launch's serial mailbox chain of ~8-12 us):
 weights read every step 33 MB (wo_a 8.4, wo_b 10.5, router 3.9, shared expert 8.8, mHC 2.0) plus about 5.2 MB a

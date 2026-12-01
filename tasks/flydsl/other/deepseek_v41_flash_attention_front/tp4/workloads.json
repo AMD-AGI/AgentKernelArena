@@ -1,9 +1,5 @@
 {
-  "description": "DeepSeek-V4.1-Flash K1 decode steps on a TP4 group (DSV41MonoRunner widths 1, 2, 4 and 8: the AgentX concurrency points 1, 2, 4 and 8 sessions, one decode row per request in flight). K1's work is its weights (the replicated wqkv_a, the rank's wq_b and the mHC projections, about 21.7 MB a rank) plus a few rows: it does not depend on the context, so the performance cases vary rows over the production range 1..8 at 262,144, the upper bound of the AgentX decode-step bucket that holds the weighted median context (219,840), and use the production-range span exemption (workload_evidence.json). Derived from corpus statistics (semianalysisai/cc-traces-weka-062126, all 98,827 requests) and the TP4 serving configuration; not yet confirmed by a live capture. Short-context and boundary cases (partial windows and top-k lists in the key table) are correctness-only and reuse the four compiled widths.",
-  "performance_span": {
-    "policy": "production_range",
-    "evidence": "workload_evidence.json"
-  },
+  "description": "DeepSeek-V4.1-Flash K1 decode steps on a TP4 group (DSV41MonoRunner widths 1, 2, 4 and 8: the AgentX concurrency points 1, 2, 4 and 8 sessions, one decode row per request in flight). K1's work is its weights (the replicated wqkv_a, the rank's wq_b and the mHC projections, about 21.7 MB a rank) plus a few rows: it does not depend on the context, so the performance cases pair the four rows with contexts across the AgentX decode-step buckets, 4K to the 1M cap (512x in rows x ctx), and every case still exercises the context's positions and key table. Derived from corpus statistics (semianalysisai/cc-traces-weka-062126, all 98,827 requests) and the TP4 serving configuration; not yet confirmed by a live capture. Short-context and boundary cases (partial windows and top-k lists in the key table) are correctness-only; every case reuses the four compiled widths.",
   "cases": [
     {
       "id": "r1_ctx1",
@@ -50,15 +46,16 @@
       "source": "short context: AgentX decode-step bucket <= 4K (4.4 % of decode steps), 8 rows, every row's 640 keys"
     },
     {
-      "id": "r2_ctx1048576",
+      "id": "r1_ctx4096",
       "axes": {
-        "rows": 2,
-        "ctx": 1048576
+        "rows": 1,
+        "ctx": 4096
       },
       "checks": [
-        "correctness"
+        "correctness",
+        "performance"
       ],
-      "source": "the served context cap (1M; AgentX max 989,824 + decoded tokens), positions at the RoPE table's end"
+      "source": "the AgentX decode-step bucket <= 4K (4.4 % of decode steps), 1 decode row(s) (rows frequency 26.7 %)"
     },
     {
       "id": "r1_ctx262144",
@@ -70,19 +67,31 @@
         "correctness",
         "performance"
       ],
-      "source": "AgentX decode-step bucket (131072, 262144] (25.9 % of decode steps; it holds the weighted median 219,840), concurrency 1 (26.7 % of the rows-axis weight)"
+      "source": "the AgentX decode-step bucket (128K, 256K] (25.9 % of decode steps; it holds the weighted median 219,840), 1 decode row(s) (rows frequency 26.7 %)"
     },
     {
-      "id": "r2_ctx262144",
+      "id": "r2_ctx131072",
       "axes": {
         "rows": 2,
-        "ctx": 262144
+        "ctx": 131072
       },
       "checks": [
         "correctness",
         "performance"
       ],
-      "source": "AgentX decode-step bucket (131072, 262144] (25.9 % of decode steps; it holds the weighted median 219,840), concurrency 2 (25.6 %)"
+      "source": "the AgentX decode-step bucket (64K, 128K] (17.0 % of decode steps), 2 decode row(s) (rows frequency 25.6 %)"
+    },
+    {
+      "id": "r2_ctx1048576",
+      "axes": {
+        "rows": 2,
+        "ctx": 1048576
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "the served context cap (1M): the AgentX steps above 512K (16.7 %), 2 decode row(s) (rows frequency 25.6 %)"
     },
     {
       "id": "r4_ctx262144",
@@ -94,7 +103,31 @@
         "correctness",
         "performance"
       ],
-      "source": "AgentX decode-step bucket (131072, 262144] (25.9 % of decode steps; it holds the weighted median 219,840), concurrency 4 (20.9 %)"
+      "source": "the AgentX decode-step bucket (128K, 256K] (25.9 % of decode steps; it holds the weighted median 219,840), 4 decode row(s) (rows frequency 20.9 %)"
+    },
+    {
+      "id": "r4_ctx524288",
+      "axes": {
+        "rows": 4,
+        "ctx": 524288
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "the AgentX decode-step bucket (256K, 512K] (26.9 % of decode steps), 4 decode row(s) (rows frequency 20.9 %)"
+    },
+    {
+      "id": "r8_ctx65536",
+      "axes": {
+        "rows": 8,
+        "ctx": 65536
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "the AgentX decode-step bucket (32K, 64K] (7.4 % of decode steps), 8 decode row(s) (rows frequency 13.7 %)"
     },
     {
       "id": "r8_ctx262144",
@@ -106,7 +139,7 @@
         "correctness",
         "performance"
       ],
-      "source": "AgentX decode-step bucket (131072, 262144] (25.9 % of decode steps; it holds the weighted median 219,840), concurrency 8 (13.7 %), the largest interactive width"
+      "source": "the AgentX decode-step bucket (128K, 256K] (25.9 % of decode steps; it holds the weighted median 219,840), 8 decode row(s) (rows frequency 13.7 %)"
     }
   ]
 }

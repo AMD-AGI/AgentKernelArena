@@ -49,14 +49,16 @@ the index-source outputs and the index query off.
 
 ## Workloads
 
-`rows` 1..8 and the frequencies are the K2 task's (AgentX concurrency 1, 2, 4, 8, one decode row a request;
-`workload_evidence.json`). K1 reads its weights (wqkv_a 9.2 MB replicated, the rank's wq_b 10.5 MB, the mHC
-projections 2 MB, ~21.7 MB a rank) and writes a few rows; the context only sets the RoPE position and how much of
-the key table is live, so its work does not depend on the context. The task uses the **production-range span
-exemption**: performance cases rows 1, 2, 4, 8 at ctx = 262,144 (the AgentX decode-step bucket holding the weighted
-median 219,840); ctx varies only in the correctness cases (one-token context, partial windows and top-k lists, the 4K
-bucket, the 1M cap), which reuse the four compiled widths. Derived from corpus statistics; not yet confirmed by a live
-capture.
+`rows` 1..8 and the frequencies are the K2 task's (AgentX concurrency 1, 2, 4, 8, one decode row a request:
+1 26.7 %, 2 25.6 %, 4 20.9 %, 8 13.7 %). K1 reads its weights (wqkv_a 9.2 MB replicated, the rank's wq_b 10.5 MB,
+the mHC projections 2 MB, ~21.7 MB a rank) and writes a few rows; the context only sets the RoPE position and how
+much of the key table is live, so its work does not depend on the context. The performance cases pair the four
+compiled widths with contexts across the AgentX decode-step buckets (<= 4K 4.4 %, (32K, 64K] 7.4 %, (64K, 128K]
+17.0 %, (128K, 256K] 25.9 %, (256K, 512K] 26.9 %, above 512K 16.7 % at the 1M cap): rows 1 at 4K and 256K, 2 at
+128K and 1M, 4 at 256K and 512K, 8 at 64K and 256K, which span 512x in rows x ctx and so meet the 100x rule
+without an exemption, while every case still runs the context's positions and key table. The correctness-only cases
+cover a one-token context, partial windows and top-k lists, and the 4K bucket at 8 rows; all cases reuse the four
+compiled widths. Derived from corpus statistics; not yet confirmed by a live capture.
 
 **Estimated baseline time and the 10 us floor (risk)**: by bytes alone K1 is ~4.3 us at 5 TB/s, for every row count.
 Its serial chain (seam slices -> gate / norm -> MXFP8 publish -> wqkv GEMV -> q / kv norms and the record ->

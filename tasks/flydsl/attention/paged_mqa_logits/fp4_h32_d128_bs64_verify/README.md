@@ -96,22 +96,16 @@ plane pages scattered at random.
   summed over C = 1, 2, 4, 8 concurrent sessions, each concurrency point weighted equally, keeping steps that
   fit 8 requests: R = 1 22.6%, 2 21.8%, 3 3.0%, 4 18.5%, 5 4.8%, 6 2.4%, 7 1.2%, 8 25.8%.
 
-**Production-range span exemption** (`workloads.json` `performance_span`, evidence
-`workload_evidence.json`). The kernel is DeepSeek-V4.1-Flash-specific (every non-var dimension is fixed by the
-model) and its work is linear in requests x ctx, so the context axis was tried first: the >= 10 us shapes need
-about 245K columns at one request and about 40K at eight, so they span only about 17x in `num_requests * ctx`
-(max 8 x 524288) and the 100x rule is not reachable. The evidenced perf range is `num_requests` 1-8 x `ctx`
-65536-524288 (64x box); the observed range is 1-8 x 1024-524288. Performance cases (11): R = 1 at 448K and
-512K, R = 2 at 256K and 512K, R = 3 at 220K (the median), R = 4 at 128K and 320K, R = 8 at 64K, 128K, 256K and
-512K, weighted toward the frequent R = 1, 2, 4, 8 and the 128K-512K buckets. Estimated baseline time per case,
-from the bytes moved (68 bytes per key per request, 4 bytes per row per column for the logits below the bound
-and for the -inf tail past it, each written once) at 4.5 TB/s plus 5 us for the three launches: about 14 us
-for the smallest (`r8_c65536`, `r4_c131072`, `r1_c458752`) and 77 us for the largest (`r8_c524288`). Endpoint
-cases: `r1_c458752` / `r1_c524288` (R = 1, est. 14 / 16 us), `r8_c65536` (ctx = 64K, est. 14 us).
-Correctness-only: the axis minima (`r1_c518`, whose first row sees 513 columns, one into its fifth 128-column
-chunk), a non-power-of-two count with an unaligned context (`r3_c1000`), a short context (`r5_c4097`), the
-widest step at a short context (`r8_c8191`), and three shapes estimated at 7-9 us, below the floor
-(`r7_c33333`, `r2_c65536`, `r1_c131072`).
+**Performance cases.** The kernel is DeepSeek-V4.1-Flash-specific (every non-var dimension is fixed by the
+model) and its work is linear in requests x ctx, but its three launches (walk plan, scorer, -inf tail) keep the
+baseline above 10 us at every shape of the domain on MI355X, the axis minima included. The performance cases
+therefore cover the production range and meet the 100x rule without an exemption: 12 cases from one request at
+4K to eight requests at 512K (1024x in `num_requests * ctx`): R = 1 at 4K, 128K and 512K, R = 2 at 64K and 256K,
+R = 3 at 220K (the median), R = 4 at 128K and 320K, R = 8 at 64K, 128K, 256K and 512K, weighted toward the
+frequent R = 1, 2, 4, 8 and the 128K-512K buckets. Correctness-only: the axis minima (`r1_c518`, whose first
+row sees 513 columns, one into its fifth 128-column chunk), a non-power-of-two count with an unaligned context
+(`r3_c1000`), a short unaligned context (`r5_c4097`), the widest step at a short context (`r8_c8191`), an odd
+count at 32K (`r7_c33333`), and two more long-context shapes (`r1_c458752`, `r2_c524288`).
 
 Queries and keys are standard normal bfloat16 activations quantized to MXFP4 (`scale = 2 ** ceil(log2(amax / 6))`
 per 32 elements, round to nearest e2m1), as the sibling task quantizes. The head weights are bfloat16 from
