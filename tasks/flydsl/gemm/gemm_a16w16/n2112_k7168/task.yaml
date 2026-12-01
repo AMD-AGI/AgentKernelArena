@@ -44,7 +44,7 @@ baseline:
       configuration for M from the tuned table and launches it on the current stream; the
       split-K semaphores are allocated once per device.
 compare:
-  out: {bound: baseline_relative, k: 8}
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 1.0e-4}
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]

@@ -53,7 +53,8 @@ differ from run to run, and an occasional element lands just outside 8 times the
 draw. On MI355X an exact copy of the baseline, checked on every call of the amortized timing, failed 7 of 8
 performance actions on `m = 8` with one element out of 49152 at 1.01 to 1.32 times the bound (on 7 of its
 draws). A fraction of `1.0e-4` admits at most four such elements per output of `m = 8`, each still within
-16 times the bound; a wrong kernel moves far more elements than that.
+16 times the bound; a wrong kernel moves far more elements than that. The same fraction is set for every
+gemm_a16w16 scenario of this kernel family.
 
 ## Risks for the GPU audit
 

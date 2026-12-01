@@ -39,7 +39,8 @@ FlyDSL 0.3.2 adaptation: in buffer_ops.buffer_load and buffer_store the cache-po
 
 ## Split-K nondeterminism and the bound (k = 8)
 
-`compare.out` is `baseline_relative` with `k` = 8 and no violation fraction. The baseline dispatches split-K for part of
+`compare.out` is `baseline_relative` with `k` = 8 and `max_violation_fraction` 1.0e-4 (see the end of
+this section). The baseline dispatches split-K for part of
 the M range and combines the partial sums into the bfloat16 output with atomic adds, so its result depends on the
 order in which the partial blocks arrive: an exact copy of the baseline differs from the baseline's own run on a few
 elements. At the default `k` = 2 that copy fails; the violating elements are dominated by the baseline-error term of
@@ -50,3 +51,10 @@ of a bfloat16 output is about 6% relative error and fp8 rounding is larger, so b
 `k` = 8 bound of a baseline whose error is one bfloat16 rounding plus the split-K roundings.
 
 Measured for this scenario (MI355X QA audit r2a, initial candidate = exact copy of the baseline): 10 case(s) failed the default bound, up to 0.37% of the elements over it, peak 2.36x at `k` = 2, about 0.59x at `k` = 8.
+
+`max_violation_fraction` is `1.0e-4` for every gemm_a16w16 scenario of this kernel family. The amortized
+cold-cache timing checks every timed call of every sample, ten or more times as many outputs as the earlier
+single-call timing, and on MI355X an exact copy of the baseline then failed on single elements: one element per
+output at 1.01 to 1.32 times the `k` = 8 bound, in `n6144_k16384` (7 of 8 performance actions), `n2112_k7168` and
+`n64_k4096`. The fraction admits at most 1 element in 10000 of an output, each still within 16 times the bound;
+the 16-ulp shift and low-precision controls move every element far outside it.
