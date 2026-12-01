@@ -10,12 +10,12 @@ AgentKernelArena (AKA) provides GPU optimization tasks, controlled execution and
 
 | Task scope | What the agent can change | What Arena measures |
 | --- | --- | --- |
-| **Kernel tasks** | Implement and optimize one operator in one scenario in the language the run selects (`target_language`: Triton, Gluon, HIP or FlyDSL). | Correctness against a high-precision PyTorch reference and cold-cache CUDA-graph GPU time against the task's vendored baseline. |
+| **Kernel tasks** | Implement and optimize one operator in one scenario in the language the run selects (`target_language`: Triton, Gluon, HIP, FlyDSL or AMDGPU assembly). | Correctness against a high-precision PyTorch reference and cold-cache CUDA-graph GPU time against the task's vendored baseline. |
 | **End-to-end tasks** | Rewrite kernel implementations and fuse computation across the model's declared source trees. | Model correctness and serving throughput under a fixed workload. |
 
 For end-to-end tasks, model weights, precision, TP/EP/PP, serving flags and workload settings stay fixed. Gains must come from valid compute implementation changes. The supplied example kernels are starting points; they do not limit optimization to those operators. Implementations must satisfy the task's input contract; hard-coded answers and evaluator changes are outside the allowed scope. Profiling the actual workload is encouraged, and agents choose their own tools.
 
-A kernel task is a schema-v3 package, `tasks/<baseline_language>/<category>/<operator>/<scenario>/`: `task.yaml` (interface), `reference.py`, a vendored `baseline/`, `workloads.json` taken from production use, and a README. The first directory is the language of the vendored baseline (`triton`, `flydsl`, `hip` or `tilelang`). The task itself names no implementation language, so the same task can be run in any supported language and scored against the same baseline. Categories include activation, attention, convolution, elementwise, embedding, gemm, kv_cache, moe, normalization, other, positional, quantization, reduction, sampling, sorting and state_space. See the [task contract](docs/how-to/add-task.md).
+A kernel task is a schema-v3 package, `tasks/<baseline_language>/<category>/<operator>/<scenario>/`: `task.yaml` (interface), `reference.py`, a vendored `baseline/`, `workloads.json` taken from production use, and a README. The first directory is the language of the vendored baseline (`triton`, `flydsl`, `hip`, `gluon`, `asm` or `tilelang`). The task itself names no implementation language, so the same task can be run in any supported language and scored against the same baseline. Categories include activation, attention, convolution, elementwise, embedding, gemm, kv_cache, moe, normalization, other, positional, quantization, reduction, sampling, sorting and state_space. See the [task contract](docs/how-to/add-task.md).
 
 Browse [kernel tasks](tasks/) or the [Magpie workload catalog](tasks/e2e/magpie/README.md). The catalog includes text, multimodal and AgentX workloads, with one selectable task directory per recipe. End-to-end runs require a prepared runtime binding; use the [e2e guide](docs/how-to/e2e-kernel-tasks.md) before launching them. A catalog entry alone does not establish GPU qualification.
 
@@ -45,7 +45,7 @@ Choose a quickstart matching your physical GPU:
 | RDNA4 (`gfx1201`) | [quickstart_claude_rdna4.yaml](example_configs/quickstart_claude_rdna4.yaml) |
 | Radeon PRO W7900 (`gfx1100`) | [quickstart_claude_w7900.yaml](example_configs/quickstart_claude_w7900.yaml) |
 
-Triton, Gluon, HIP and FlyDSL are verified on MI355X (`gfx950`). Other architectures are implemented but unverified, and the shipped task declares `gfx950`; select a task whose `platform_support` includes your GPU. Check the [compatibility matrix](docs/reference/compatibility-matrix.md) for runtime requirements, additional hardware profiles and task-specific limits. GPU experiments run through Docker; Slurm/Spur launches that same workflow on an allocated compute node.
+Triton, Gluon, HIP, FlyDSL and assembly (`asm`) are verified on MI355X (`gfx950`). Other architectures are implemented but unverified, and the shipped task declares `gfx950`; select a task whose `platform_support` includes your GPU. Check the [compatibility matrix](docs/reference/compatibility-matrix.md) for runtime requirements, additional hardware profiles and task-specific limits. GPU experiments run through Docker; Slurm/Spur launches that same workflow on an allocated compute node.
 
 ## Configure a run
 
@@ -106,6 +106,8 @@ Read these outcomes separately:
 | Did it satisfy the applicable acceptance gates? | `candidate_accepted`, with method, workload and review evidence |
 | How fast was it, and what score did it earn? | `speedup_ratio`, timing metadata, raw measurements and `score` |
 
+On MI355X, default sanitizers also check each candidate after correctness. A definite finding that the task's baseline does not share blocks performance credit; see [default sanitizers](docs/how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks).
+
 A correct implementation can receive zero reward. For candidates eligible for performance credit, the default reward is:
 
 ```text
@@ -158,7 +160,7 @@ Kernel tasks share one [task contract](docs/how-to/add-task.md) regardless of ag
 
 New tasks and material changes to a task require a fresh GPU `qa_report.yaml` with `status: PASS` (every blocking finding fixed). Warnings never block but must be read. A schema-valid task or CPU test pass does not establish GPU qualification across agents, runtimes or architectures. Audit task semantics and measurement integrity before using their scores as training rewards.
 
-Task workspaces preserve reproducibility and separate concurrent runs. The privileged worker containers can access mounted repository and authentication state; they are not security sandboxes.
+Task workspaces preserve reproducibility and separate concurrent runs. By default, optimizing agents run under a Linux Landlock sandbox that confines them to their task workspace; see the [agent sandbox](docs/how-to/agents.md#agent-sandbox) for which agents and tasks it covers. The privileged worker containers still mount repository and authentication state and are not a security boundary.
 
 ## Documentation
 
@@ -166,7 +168,7 @@ Task workspaces preserve reproducibility and separate concurrent runs. The privi
 | --- | --- |
 | Install the runtime and authenticate an agent | [Installation](docs/install/install.md) |
 | Run, select tasks or resume an experiment | [Run an experiment](docs/how-to/run-evaluation.md) |
-| Configure an agent, model or time budget | [Agents and models](docs/how-to/agents.md) |
+| Configure an agent, model, time budget or the agent sandbox | [Agents and models](docs/how-to/agents.md) |
 | Evaluate an existing kernel without an agent | [Evaluate a given implementation](docs/how-to/evaluate-solution.md) |
 | Run model-wide kernel optimization or an AgentX workload | [End-to-end tasks](docs/how-to/e2e-kernel-tasks.md) |
 | Spread tasks across GPUs or GPU groups | [Parallel execution](docs/how-to/parallel-run.md) |
@@ -176,6 +178,9 @@ Task workspaces preserve reproducibility and separate concurrent runs. The privi
 | Interpret rewards and result fields | [Scoring and results](docs/reference/api-reference.md#scoring) |
 | Audit a task before its PR | [QA auditor](docs/how-to/qa-auditor.md) |
 | Build tasks from a dataset bundle | [Task builder](docs/how-to/sikl-task-builder.md) |
+| Derive weighted task workloads from production traces | [AgentX workloads](docs/how-to/agentx-workloads.md) |
+| Estimate a lower bound on each case's time | [Roofline floors](docs/how-to/roofline-floors.md) |
+| Visualize and compare runs | [Visualization](docs/how-to/visualization.md) |
 
 See the [documentation index](docs/index.rst) for the full guide and [configuration reference](docs/reference/api-reference.md) for individual fields.
 

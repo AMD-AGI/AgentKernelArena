@@ -47,21 +47,22 @@ AgentKernelArena includes the following key features.
   speedup, and a bounded reward score for external reinforcement-learning
   systems.
 * **Agent integrations**: CLI integrations include Cursor, Claude Code, Codex and
-  DeepSeek Harness. GEAK and KernelForge have separate setup requirements. See
-  :doc:`the agent guide <how-to/agents>` for selectable templates and support
-  boundaries.
+  DeepSeek Harness. GEAK and KernelForge have separate setup requirements. The
+  ``eval_only`` agent evaluates existing implementation files without a model.
+  See :doc:`the agent guide <how-to/agents>` for selectable templates and
+  support boundaries.
 * **Docker-first runtime**: Experiments execute inside pinned ROCm/SGLang
   Docker images selected from the target GPU architecture.
 * **Kernel tasks**: Each task is one operator in one scenario, organized as
   ``tasks/<baseline_language>/<category>/<operator>/<scenario>/`` with an
   interface, a PyTorch reference, a vendored baseline and production
   workloads. The first directory is the baseline's language. Tasks name no
-  implementation language: the run's ``target_language`` (Triton, Gluon, HIP
-  or FlyDSL; per-task overrides allowed) selects it, and every language is
-  scored against the same baseline. The four languages are verified on MI355X;
-  other architectures are implemented but unverified. Task selectors are paths
-  relative to ``tasks/``; the :doc:`task contract <how-to/add-task>` defines
-  behavior.
+  implementation language: the run's ``target_language`` (Triton, Gluon, HIP,
+  FlyDSL or AMDGPU assembly; per-task overrides allowed) selects it, and every
+  language is scored against the same baseline. All five languages are
+  verified on MI355X; other architectures are implemented but unverified.
+  Task selectors are paths relative to ``tasks/``; the
+  :doc:`task contract <how-to/add-task>` defines behavior.
 * **End-to-end tasks**: Rewrite kernel implementations and fuse compute across
   a model's declared source trees. Weights, precision, TP/EP/PP, serving flags
   and workload settings remain fixed. The Magpie catalog provides one task
@@ -73,6 +74,13 @@ AgentKernelArena includes the following key features.
   baseline and optimized runs so mixed-method comparisons are visible.
 * **Workspace isolation**: Each task runs in its own timestamped workspace for
   reproducibility.
+* **Agent sandbox**: By default, optimizing agents run under a Linux Landlock
+  sandbox confined to their task workspace, and every confined launch is
+  attested. See :doc:`the agent guide <how-to/agents>`.
+* **Default sanitizers**: On MI355X, sanitizers check every schema-v3 kernel
+  task's candidate after correctness. A definite finding that the baseline
+  does not share blocks performance credit. See
+  :doc:`how-to/use-evaluation-tools`.
 * **Multi-GPU parallel runs**: Start Docker workers with one GPU or a declared
   GPU group, then distribute tasks through a shared queue.
 * **QA auditor**: The :doc:`qa_auditor <how-to/qa-auditor>` agent audits tasks
@@ -95,7 +103,8 @@ passing correctness and a positive reward are distinct outcomes. See
 :doc:`the configuration and scoring reference <reference/api-reference>`.
 
 Task workspaces preserve reproducibility and separate concurrent runs. The
-privileged worker containers are not security sandboxes.
+agent sandbox covers only some agents and tasks, and the privileged worker
+containers are not a security boundary.
 
 Use cases
 =========

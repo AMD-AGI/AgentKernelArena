@@ -26,7 +26,7 @@ The following agents are available.
 | `claude_code` | Anthropic Claude Code CLI |
 | `codex` | Codex CLI |
 | `deepseek_harness` | DeepSeek Harness headless CLI ([setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md)) |
-| `forge` | KernelForge on schema-v3 kernel tasks; target languages `triton`, `gluon`, `hip` and `flydsl` (FlyDSL rewrites need a Triton or HIP baseline) |
+| `forge` | KernelForge on schema-v3 kernel tasks; target languages `triton`, `gluon`, `hip`, `flydsl` and `asm` (FlyDSL rewrites need a Triton or HIP baseline; `asm` optimizes a verified candidate with `.s` sources on KernelForge's `assembly` backend) |
 | `geak` | GEAK Workflow engine on schema-v3 kernel tasks; target languages `triton`, `gluon`, `hip` and `flydsl` |
 | `qa_auditor` | Task QA auditor; does not optimize kernels (see [Audit tasks with the QA auditor](qa-auditor.md)) |
 | `eval_only` | Installs given implementation files and runs no model, for evaluating an existing kernel (see [Evaluate a given implementation](evaluate-solution.md)) |

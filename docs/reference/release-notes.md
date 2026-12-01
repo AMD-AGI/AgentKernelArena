@@ -9,55 +9,72 @@ myst:
 
 This topic summarizes the features available in each AgentKernelArena release. For the hardware and software versions validated for a release, see the [Compatibility matrix](compatibility-matrix.md).
 
-## Unreleased
+## AgentKernelArena 1.0.0
 
-### Schema-v3 kernel tasks, run-selected language and the QA auditor
+AgentKernelArena 1.0.0 rebuilds the kernel suite on schema-v3 tasks. Each task
+is one operator in one production scenario, with a float64 PyTorch reference, a
+vendored production baseline and production workloads, and the run chooses the
+implementation language. Scoring changes with the suite: amortized cold-cache
+timing for single-GPU tasks, an interleaved baseline remeasurement and
+optional production case weights. Sanitizers run by default, and optimizing agents run in a Landlock
+sandbox. Scores are not comparable with 0.4.0.
+
+### Release highlights
+
+#### Schema-v3 kernel tasks
 
 - Kernel tasks are schema v3: one operator in one scenario at
   `tasks/<baseline_language>/<category>/<operator>/<scenario>/`, with an
   interface (`task.yaml`), a float64 PyTorch reference, a vendored baseline with
   provenance, and workloads taken from production use. The first directory is
   the baseline's language; `"*/<category>"` selects a category across them. A
-  task names no implementation language. The run's `target_language` (`triton`, `gluon`, `hip` or `flydsl`, with per-task
-  `{path, target_language}` overrides) selects it. See
+  task names no implementation language: the run's `target_language`
+  (`triton`, `gluon`, `hip`, `flydsl` or `asm`, with per-task
+  `{path, target_language}` overrides) selects it, and every language is scored
+  against the same baseline. See
   [Task definition, schema, and authoring](../how-to/add-task.md).
-- The suite has 400 kernel tasks covering 256 operators in 16 categories, with
-  production baselines vendored from vLLM, SGLang, sgl-amd-mono, AITER and FlyDSL
-  (278 Triton, 76 FlyDSL, 38 HIP, 7 Gluon and one TileLang). Every task has a
-  framework-finalized QA `PASS` on MI355X for its exact package.
-- 21 tasks vendor the sgl-amd-mono SGLang plugin's persistent FlyDSL
-  monokernels (DeepSeek-V4-Pro, DeepSeek-V4.1-Flash, GLM-5.3, GLM-5.3-Flash, Kimi-K3, Kimi-K3.1,
-  MiniMax-M3, MiniMax-M3.1-Flash, Muse Spark, Qwen3.8-Flash-Next), with
-  workloads derived from the AgentX agentic-coding traces. The first,
-  `flydsl/other/qwen38_flash_next_layers`, is one launch of the Qwen3.8-Flash-Next
-  kernel: four whole decoder layers (three Gated DeltaNet, one QSA sparse
-  attention, each with a 512-expert MXFP4 MoE) of a speculative-verify step in
-  one persistent kernel, with the pools it writes compared as outputs. 14 of the
-  others are multi-GPU tasks: a `distributed` block in `task.yaml` runs one kernel call
-  per rank on 4 or 8 GPUs with framework-owned symmetric peer memory, checks
-  every rank against its part of the reference and times the slowest rank of
-  each cold-cache sample. A device barrier right before every start event
-  starts the ranks together on their GPUs, so a rank's time does not include
-  waiting for a peer that started late. See
-  [Multi-GPU tasks](../how-to/add-task.md#multi-gpu-tasks).
-- A model-specialized task whose production range spans less than 100× may use
-  that range with recorded evidence
-  (`performance_span: {policy: production_range}`); the QA auditor reports it.
-  A range narrowed to the shapes that take the baseline at least 10 µs must be
-  measured, and the QA auditor times the nearest production shape outside it.
-- The QA rubric is `2026-12-01.1` (the span-probe check), so earlier QA
-  reports are stale.
+- 1.0.0 ships 404 kernel tasks covering 257 operators in 16 categories, with
+  baselines vendored from vLLM, SGLang, sgl-amd-mono, AITER and FlyDSL (278
+  Triton, 76 FlyDSL, 38 HIP, 7 Gluon, 4 assembly and one TileLang), plus the 52
+  end-to-end serving tasks. Each kernel task passed the QA auditor on MI355X
+  when it was added. Under the timing below, every kernel task was measured on
+  MI355X as the baseline and as an exact-copy candidate. No QA reports under
+  rubric `2026-12-01.2` exist yet.
 - 53 tasks from production kernels add 28 operators and the first Gluon
-  baselines. They cover convolution (conv2d, conv3d), attention backward,
-  HSTU, sliding-window and sparse MLA attention, fused GEMM epilogues
-  (gated, split-and-concatenate, multiply-add, quantize), batched and grouped
-  GEMM, MLA and paged-attention decode, KV-cache fusions, and gated-delta-net
+  baselines: convolution (conv2d, conv3d), attention backward, HSTU,
+  sliding-window and sparse MLA attention, fused GEMM epilogues (gated,
+  split-and-concatenate, multiply-add, quantize), batched and grouped GEMM, MLA
+  and paged-attention decode, KV-cache fusions, and gated-delta-net
   state-space kernels.
-- All four languages are verified on MI355X (`gfx950`); other architectures are
-  implemented but unverified.
+- 21 tasks vendor the sgl-amd-mono SGLang plugin's persistent FlyDSL
+  monokernels (DeepSeek-V4-Pro, DeepSeek-V4.1-Flash, GLM-5.3, GLM-5.3-Flash,
+  Kimi-K3, Kimi-K3.1, MiniMax-M3, MiniMax-M3.1-Flash, Muse Spark,
+  Qwen3.8-Flash-Next), with workloads derived from the AgentX agentic-coding
+  traces. `flydsl/other/qwen38_flash_next_layers`, for example, is one launch of
+  four whole decoder layers of a speculative-verify step.
+- 14 of them are multi-GPU tasks: a `distributed` block in `task.yaml` runs one
+  kernel call per rank on 4 or 8 GPUs with framework-owned symmetric peer
+  memory, checks every rank against its part of the reference and times the
+  slowest rank of each sample. A device barrier right before every start event
+  starts the ranks together, so a rank's time does not include waiting for a
+  late peer. See [Multi-GPU tasks](../how-to/add-task.md#multi-gpu-tasks).
+- Assembly is a target and baseline language. An `asm` candidate writes AMDGPU
+  assembly in `.s` files and launches it from `solution/kernel.py` through the
+  evaluator's `aka_asm` helper, which assembles each file with the image's ROCm
+  toolchain in a private directory and launches it on the current stream. A task
+  can vendor an assembly baseline as code objects pinned by SHA-256. Four
+  `tasks/asm/` scenarios vendor AITER's assembly GEMM and top-k softmax kernels.
+  See [Select the target language](../how-to/run-evaluation.md#select-the-target-language).
+- A model-specialized task whose production range spans less than 100× may use
+  that range with recorded evidence (`performance_span: {policy:
+  production_range}`); the QA auditor reports it and times the nearest
+  production shape outside a narrowed range.
+
+#### Correctness, timing and scoring
+
 - Correctness compares every output with the float64 reference. The default
   `baseline_relative` bound allows twice the baseline's own error (or its
-  per-row RMS over the row's nonzero elements) plus one output rounding.
+  per-row RMS over the row's nonzero elements) plus one output rounding, and
   `max_violation_fraction` never admits an element more than 16× over the
   bound. Integer and packed outputs compare exactly, unless the task declares a
   `decode` hook that maps them to values for a numeric bound.
@@ -82,211 +99,162 @@ This topic summarizes the features available in each AgentKernelArena release. F
   timing, its 10 us floor and two processes per arm. The final evaluation
   remeasures the baseline interleaved with the candidate, and a task's speedup
   is the geometric mean over its performance cases.
+  See [Performance measurement methodology](benchmark-methodology.md).
+- A schema-v3 task can instead give each performance case a `weight`, how
+  often it runs in a recorded production workload. Its speedup is then the
+  serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`, so a win on
+  a rare shape cannot hide a loss on a frequent one. A weighted task records
+  `weight_provenance` with at least 0.8 coverage of the recorded GPU time. See
+  [Case weights](../how-to/add-task.md#case-weights).
+- Nine operators (11 scenarios) carry AgentX weights: FlyDSL `gemm_a16w16`
+  `n5120_k2880` (GPT-OSS-120B), Gluon `gemm_a8w8_blockscale` `n7168_k2048` and
+  Triton `fused_moe_fp8_blockscale` (DeepSeek-V3), Triton `fused_moe_mxfp4`
+  (GLM-5.2-MXFP4), FlyDSL `causal_conv1d_fwd`, `gdn_chunk_fwd_h` and
+  `gdn_fused_recurrent_decode` (Qwen3-Next-80B-A3B), FlyDSL
+  `paged_attention_decode` `fp8kv_pertensor_q8_kv1_d128_p1024`
+  (Qwen3-235B-A22B), and the three Triton `flash_mla_sparse_decode_fp8`
+  scenarios (DeepSeek-V4-Flash).
+- `task_result.yaml` of a schema-v3 task records `case_weights` and
+  `interleaved_rounds`, the per-round case times whose means are scored, so the
+  task value can be reproduced from the file alone.
+
+#### Benchmark integrity
+
 - The `qa_auditor` agent replaces `task_validator`. It reports itemized
-  blocking and warning findings, makes a model-review finding blocking only
-  through a counterexample the framework reproduces twice, and writes
-  `qa_report.yaml` and a `qa_summary.json`. Seven known-wrong control
+  blocking and warning findings and writes `qa_report.yaml` and a
+  `qa_summary.json`. A model-review finding becomes blocking only through a
+  counterexample the framework reproduces twice. Seven known-wrong control
   implementations must fail correctness, and a float32 evaluation of the
-  reference is checked against each task's bound (`QA-BOUND-CALIBRATION`). See
+  reference is checked against each task's bound. See
   [Audit tasks with the QA auditor](../how-to/qa-auditor.md).
-- The earlier task families (`triton2triton`, `hip2hip`, `torch2hip`,
-  `triton2flydsl`, `torch2flydsl`, `flydsl2flydsl`, `Aiter-task`,
-  `Aiter-task-mi300`, `image_kernel`) are replaced by the new tasks; no compatibility layer is
-  provided. The end-to-end serving tasks keep schema v2.
+- A run configuration without an `evaluation_tools` section runs sanitizers on
+  every schema-v3 kernel task on MI355X, for any target language and with no
+  task configuration: a page-fault guard (correctness with the caching
+  allocators off), PyTorch CSAN, TileLens, rocJITsu Waitcheck, the rocJITsu race
+  detector and Triton FpSan. Under the new `gated` policy a definite finding
+  that the task's baseline does not share blocks performance credit; FpSan only
+  reports; and an unsupported, failed or inconclusive tool run is recorded and
+  never counts as clean. `evaluation_tools: false` disables the stage. See
+  [Default sanitizers](../how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks).
+- The evaluator records the identity of its timing and judging objects (its own
+  modules, the timing helper, and the PyTorch, CUDA-event, graph and interpreter
+  bindings it relies on) before candidate code is imported, and checks them
+  after every candidate call and timing sample. A candidate that rebinds one
+  fails the action as `harness_tampering`. The HIP audit rejects ATen operator
+  and backend headers and backend operator calls such as `at::cuda::mm_out`,
+  which reach library kernels without passing the PyTorch dispatcher.
+- The final evaluation compiles into new private build caches (Triton, PyTorch
+  extensions, TorchInductor, the HIP kernel cache, MIOpen, the AITER JIT
+  directory, the FlyDSL caches and Python bytecode), so an artifact planted in a
+  shared cache or a workspace `__pycache__` is never loaded.
 
-### Known issue: hipBLASLt in the MI355X image
+#### Agents and runtime
 
-- The MI355X image's hipBLASLt has bfloat16/float16 GEMM kernels that return wrong results at a few exact sizes
-  ([rocm-libraries#14129](https://github.com/ROCm/rocm-libraries/issues/14129), fixed by
-  [PR #14147](https://github.com/ROCm/rocm-libraries/pull/14147), in no ROCm release as of 2026-11-27; backport
-  request: [rocm-libraries#16919](https://github.com/ROCm/rocm-libraries/issues/16919)). Kernel-task references compute their products in float64 (rocBLAS), no task case
-  uses an affected size, and the end-to-end serving tasks run in ROCm 7.2.0 images without these kernels. See the
-  [MI355X runtime guide](mi355x-runtime.md#known-issue-hipblaslt-bfloat16float16-gemm-kernels).
-
-### Default sanitizers for schema-v3 tasks
-
-- A run configuration without an `evaluation_tools` section now runs sanitizers
-  on every schema-v3 kernel task on MI355X (`gfx950`), for any target language
-  and with no task configuration. `src/eval_tools/defaults.py` defines the set:
-  - the new page-fault guard (correctness with the caching allocators off);
-  - PyTorch CSAN;
-  - TileLens (symbolic out-of-bounds checks of Triton kernels; a reported access
-    counts only when a concrete interpreter rerun reproduces it);
-  - rocJITsu Waitcheck and the rocJITsu race detector, fed by an automatic
-    capture of the kernels each call dispatches;
-  - Triton FpSan.
-- The new `gated` policy gives each tool a role:
-  - A `gate` blocks performance only on a definite finding that the task's
-    baseline, rechecked with the same tool, does not share.
-  - A `signal` (FpSan) never blocks.
-  - Unverified results (unsupported, tool error, timeout, inconclusive) are
-    recorded and never count as clean.
-- GPU ASan supports HIP (including the torch-extension build), Triton and
-  Gluon. It needs a bare-metal host and stays opt-in: virtualized GPU hosts
-  cannot run its runtime.
-- Gluon candidates are supported by FpSan, GPU ASan, Waitcheck and rocJITsu
-  through the v3 path; TileLens 3.1.1 reports Gluon unsupported.
-- The runner builds missing default sidecar images on first use and rebuilds
-  one whose recorded tool sources differ from the checkout. The Waitcheck
-  sidecar now gets the worker's GPU for capture.
-- The defaults do not start for a `qa_auditor` run or for a run that selects
-  no schema-v3 kernel task (the schema-v2 serving tasks under `tasks/e2e/`),
-  and every default tool records a multi-GPU task as `unsupported`.
-- The quality loop gates a candidate on `pass_tool_gate`, not on
-  `tool_policy_satisfied`, so a clean candidate in a language that a default
-  tool does not support is no longer rejected. It promotes a candidate to
-  baseline only when every gate tool that can check that language ran to
-  completion (a timeout, tool error or missing runtime blocks promotion) without
-  a new finding.
-- `asm` candidates get the page-fault guard, CSAN and Waitcheck (on every code
-  object `aka_asm` loaded); rocJITsu and GPU ASan report them unsupported.
-- A baseline recheck excuses a finding only when the baseline reports it in
-  the same kernel at the same location (unlocated findings: the same kind).
-- `evaluation_tools: false` disables the stage. See
-  [Check kernels with evaluation tools](../how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks).
-
-### Case weights for performance cases
-
-- A schema-v3 task can give each performance case a `weight`, how often it
-  runs in a recorded production workload (calls per second). Either every
-  performance case has a weight or none does. The task's speedup is then the
-  serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ` (the
-  aggregate of GEAK's kernel extraction), so a win on a rare shape cannot hide
-  a loss on a frequent one. A case may record what it `observed` (phases, time
-  share, merged shapes), and `weight_provenance` may record the `deployment`
-  and the `corpus` coverage. Unweighted tasks score, serialize and hash as
-  before. See [Case weights](../how-to/add-task.md#case-weights).
-- A weighted task declares `weight_provenance` in `workloads.json`. Its
-  `coverage` (the share of the recorded GPU time that the cases represent) must
-  be at least 0.8, and this rule replaces the 100× size-span rule. The 4 to 16
-  case count and the timing floor (`QA-TIMING-FLOOR`) still apply.
-- `baseline_perf.yaml` and `optimized_perf.yaml` record each case's `weight`,
-  and `task_result.yaml` and held-out results record `case_weights`.
-  `task_result.yaml` of a schema-v3 task also records `interleaved_rounds`,
-  the per-round case times whose per-case means are scored, so the task value
-  can be reproduced from the file alone. A quality-loop repair cannot change
-  weights or their provenance.
-- Nine tasks (11 scenarios) carry AgentX weights: `flydsl` `gemm_a16w16`
-  `n5120_k2880` (GPT-OSS-120B), `gluon` `gemm_a8w8_blockscale` `n7168_k2048`
-  and `triton` `fused_moe_fp8_blockscale` (DeepSeek-V3), `triton`
-  `fused_moe_mxfp4` (GLM-5.2-MXFP4), `flydsl` `causal_conv1d_fwd`,
-  `gdn_chunk_fwd_h` and `gdn_fused_recurrent_decode` (Qwen3-Next-80B-A3B),
-  `flydsl` `paged_attention_decode` `fp8kv_pertensor_q8_kv1_d128_p1024`
-  (Qwen3-235B-A22B), whose `max_seq_len` axis now reaches 262144, and the three
-  `triton` `flash_mla_sparse_decode_fp8` scenarios (DeepSeek-V4-Flash). Their
-  earlier performance cases are correctness-only, and correctness cases found
-  by the QA audit were added; each README describes the capture.
-- `flash_mla_sparse_decode_fp8` no longer takes `sm_scale`: the softmax scale
-  is fixed at DeepSeek-V4's `512 ** -0.5`, the former default, in the
-  reference and the baseline. Candidates written for the old interface must
-  drop the argument.
-- The weighted scenarios have new workloads and a new aggregate, so their
-  scores are not comparable with results from earlier releases.
-
-### AgentX workload tool
-
-- `python3 -m src.tools.agentx_workloads` derives weighted performance cases
-  from the AgentX agentic serving corpus. `capture` serves a model with SGLang
-  in Docker, replays the corpus with exact prompt lengths and prefix sharing,
-  and records profiler windows in steady state; `census` lists every kernel's
-  op, shapes, calls and GPU time; `propose` writes a task's `workloads.json`
-  with case weights, `weight_provenance` and the required correctness cases,
-  validated against the task contract. See
-  [Derive task workloads from AgentX traces](../how-to/agentx-workloads.md).
-- Decode is measured in a second server leg without CUDA graphs, because the
-  ROCm profiler does not record shapes for HIP-graph replays; decode shapes are
-  then padded to the production graph batch sizes. Each phase's measured
-  per-step costs are scaled to the step counts of the production scheduler log,
-  and GEMM time is rebuilt from every logged batch and a per-call cost model by
-  M, so shapes no profiler window caught still get their weight.
-- `capture` sets the chunked-prefill size (default 16384) and memory fraction
-  (default 0.80), and restarts a crashed server, resuming the replay and
-  skipping only the affected profiler windows; crashes and restarts are
-  recorded in `capture.json` and `census.md`.
-- `capture` runs the server with `TZ=UTC`, and `census` reads the server
-  log's times as UTC, so a census gives the same result on any host.
-- Speculative decoding (MTP, EAGLE, DSpark) is recorded as its own phases
-  (`verify`, `draft`, `draft_prefill`). Shape hooks give kernels that Python
-  wrappers launch (Triton, Gluon, FlyDSL) the wrapper's input shapes. Requests
-  that do not fit the context window are skipped and their share is recorded.
-- Matchers cover dense, batched and skinny GEMM, decode attention, RMSNorm and
-  fused add-RMSNorm, QK-norm, RoPE, quantization, gated activations, MoE
-  routing and sorting, fused FP8 block-scale and MXFP4 MoE, causal conv1d and
-  Gated DeltaNet, and the DeepSeek-V4 sparse MLA, indexer and top-k kernels.
-  The tool changes no task unless run with `--write`.
-
-### Agent sandbox
-
-- Optimizing agents now run confined to their task workspace with Linux
-  Landlock by default (`agent_sandbox: auto`). A confined agent can no longer
-  read or change framework code, task packages or other workspaces in the
-  checkout. Every confined launch is attested, and an unattested one is not
-  accepted. The sandbox covers Claude Code, Codex, Cursor and DeepSeek Harness on
-  single-GPU kernel tasks. Other agents, serving tasks, multi-GPU tasks and
-  kernels without Landlock ABI 3 run unconfined, and `task_result.yaml` records
-  why. `agent_sandbox: landlock` instead refuses what it cannot confine, and
-  `none` turns the sandbox off. See
-  [Agent sandbox](../how-to/agents.md#agent-sandbox).
-- The sandbox applies only when the run directory is inside the checkout. A
-  resumed task's `agent_sandbox` status combines all of its invocations, so a
-  resume that no longer launches the agent keeps the earlier evidence, and a
-  task confined only in part reports `mixed`. Run summaries and the CSV report
-  show the status.
-- `make docker-run` now gives agents a private HOME in the container, as
+- Optimizing agents run confined to their task workspace with Linux Landlock by
+  default (`agent_sandbox: auto`). A confined agent cannot read or change
+  framework code, task packages or other workspaces. Every confined launch is
+  attested, and `task_result.yaml` records why a launch ran unconfined.
+  `agent_sandbox: landlock` refuses what it cannot confine, and `none` turns the
+  sandbox off. See [Agent sandbox](../how-to/agents.md#agent-sandbox).
+- `make docker-run` gives agents a private HOME in the container, as
   `make docker-parallel-run` already did. The agents' configuration is mounted
   read-only and copied in, so an agent can no longer change the host's
-  `~/.claude`, `~/.codex` or Cursor configuration, and serial runs no longer
-  record `home_isolated: false`. Logins refreshed inside a run are not written
-  back to the host.
-- The final evaluation compiles into new private build caches (Triton, PyTorch
-  extensions, TorchInductor, the HIP kernel cache, MIOpen, `XDG_CACHE_HOME`, the
-  AITER JIT directory, the FlyDSL runtime and autotune caches, and Python
-  bytecode through `PYTHONPYCACHEPREFIX`), so an artifact an agent planted in a
-  shared cache or a workspace `__pycache__` is never loaded. This also applies
-  without the sandbox.
+  `~/.claude`, `~/.codex` or Cursor configuration.
+- The `eval_only` agent evaluates implementation files you already have,
+  without a model or credentials. It installs
+  `<source_dir>/<task_id>/<editable path>` files into each task workspace and
+  refuses files outside the task's editable paths. See
+  [Evaluate a given implementation](../how-to/evaluate-solution.md).
+- The Forge adapter works with the current KernelForge engine. It passes the
+  task's new-file paths and the geometric case aggregate to `forge-loop`, lets a
+  run set the engine's `lanes`, and runs `asm` targets on KernelForge's assembly
+  backend. See the
+  [Forge guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/forge/README.md).
+- `target_gpu_model: W7900` selects the Radeon PRO W7900 (`gfx1100`) on the
+  RDNA4 image. Every visible GPU must report `gfx1100` and a W7900 marketing
+  name; other `gfx1100` boards are refused before a run directory is created.
+  W7900 prompts use RDNA3 guides.
 
-### Evaluate a given implementation
+#### Task authoring and analysis tools
 
-- The `eval_only` agent evaluates implementation files you already have
-  instead of running an optimizing agent. It installs
-  `<source_dir>/<task_id>/<editable path>` files into each task workspace,
-  refusing any file outside the task's editable paths, symlinks and missing
-  entry points, and the framework then evaluates them as usual. It runs no
-  model and needs no credentials; its installer runs under the agent sandbox,
-  where a refused or missing solution is never accepted.
-  See [Evaluate a given implementation](../how-to/evaluate-solution.md).
-- `make docker-check-agents` succeeds without starting a container when the
-  config selects no agent CLI (the `eval_only` agent, or a `qa_auditor` with
-  backend `none`) instead of failing with "No agent selected".
+- `python3 -m src.tools.agentx_workloads` derives weighted performance cases
+  from the AgentX agentic serving corpus: `capture` serves a model with SGLang
+  and records steady-state profiler windows, `census` lists every kernel's
+  shapes, calls and GPU time, and `propose` writes a task's `workloads.json`.
+  See [Derive task workloads from AgentX traces](../how-to/agentx-workloads.md).
+- `python3 -m src.roofline` computes a lower bound on the time of every
+  schema-v3 performance case from MI355X datasheet peaks, and `join` and
+  `report` compare floors with baseline and candidate times and flag candidates
+  that beat a floor. See [Estimate roofline floors](../how-to/roofline-floors.md).
+- The repository has a `CITATION.cff` (GitHub's **Cite this repository**) and
+  lists its maintainers in the README.
 
-### Roofline floors
+### Upgrade notes
 
-- `python3 -m src.roofline` computes a theoretical lower bound (floor) on the
-  time of every schema-v3 performance case: the largest of matrix FLOPs,
-  vector FLOPs and bytes, each over its MI355X datasheet peak. Each floor has a
-  tier (`verified`, `estimated` or `none`); no model is reviewed yet, so no
-  floor is `verified`.
-- `join` and `report` compare floors with task-session performance records,
-  downgrade any model that a baseline beats, list candidates that beat a floor
-  as suspect, and report how close each baseline and candidate is to its floor. See
-  [Estimate roofline floors](../how-to/roofline-floors.md).
+- Scores are not comparable with 0.4.0: the kernel tasks, the timing method,
+  the case aggregate of weighted tasks and the final remeasurement all changed.
+  Recompute both arms rather than relabeling historical results. To reproduce a
+  0.4.0 result, check out `v0.4.0`.
+- The earlier task families (`triton2triton`, `hip2hip`, `torch2hip`,
+  `triton2flydsl`, `torch2flydsl`, `flydsl2flydsl`, `Aiter-task`,
+  `Aiter-task-mi300`, `image_kernel`) are removed with no compatibility layer.
+  Replace their selectors in custom run configs with schema-v3 task paths.
+- Every kernel task needs a `target_language`, set for the run or per task. A
+  kernel task without one fails task discovery, and a task selected twice with
+  different languages is rejected. The end-to-end serving tasks ignore it.
+- Custom kernel tasks must use schema v3 (`task.yaml`). Schema-v2
+  `config.yaml` remains only for the end-to-end serving tasks under
+  `tasks/e2e/`.
+- Use the `qa_auditor` agent instead of `task_validator`. Task PRs need a
+  framework-finalized `qa_report.yaml` with `status: PASS`. QA reports from an
+  earlier rubric version are stale.
+- On MI355X, runs now start the default sanitizers. The first run builds the
+  sidecar images, which needs network access, and the sanitizer stage adds
+  evaluation time. Set `evaluation_tools: false` to run without it.
+- With the default `agent_sandbox: auto`, agents can no longer read files
+  outside their task workspace, such as other tasks or framework source. The
+  sandbox applies only when the run directory is inside the checkout. Set
+  `agent_sandbox: none` to restore the previous behavior.
+- Logins an agent refreshes during a serial or parallel Docker run are not
+  written back to the host.
+- `flash_mla_sparse_decode_fp8` no longer takes `sm_scale`: the softmax scale is
+  fixed at DeepSeek-V4's `512 ** -0.5`, the former default. Candidates written
+  for the old interface must drop the argument. The weighted scenarios have new
+  workloads, and their earlier performance cases are correctness-only.
 
-### Radeon PRO W7900 (`gfx1100`)
+### Known limitations
 
-- `target_gpu_model: W7900` selects the Radeon PRO W7900 and W7900 Dual Slot.
-  `gfx1100` also names the W7800 and the RX 7900 series, so every visible GPU
-  must report `gfx1100` and one of the two W7900 rocminfo marketing names.
-  Any other board, an empty name or a missing `rocminfo` is refused before a run
-  directory is created. Accepted runs write `gpu_identity/<role>.json`.
-- The W7900 runs the RDNA4 image, `agent-kernel-arena:rdna4-rocm10-v1`, which
-  the runner builds on first use (`make docker-build-rdna4`;
-  `AKA_DOCKER_IMAGE_GFX1100` overrides it). The recipe now names its base by
-  the versioned `rocm/vllm` tag and checks for `rocminfo`; existing images are
-  reused. See the
-  [runtime guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/docker/rdna4/README.md).
-- W7900 prompts use RDNA3 architecture, HIP and Triton guides.
-- Evaluation-tool sidecars are refused on `gfx1100`. Every shipped kernel task
-  declares `gfx950`, so a W7900 run skips it, as on the other non-MI355X GPUs.
+- Every shipped kernel task declares `gfx950`. A run on MI300X, MI325X, RDNA4 or
+  the W7900 skips them, and all five languages are verified only on MI355X.
+- The end-to-end serving tasks keep schema v2 and need a prepared runtime
+  binding, GPU groups and evaluation budget. A catalog entry does not establish
+  GPU qualification.
+- The MI355X image's hipBLASLt has bfloat16/float16 GEMM kernels that return
+  wrong results at a few exact sizes
+  ([rocm-libraries#14129](https://github.com/ROCm/rocm-libraries/issues/14129)).
+  Kernel-task references compute their products in float64, no task case uses
+  an affected size, and the serving tasks run in ROCm 7.2.0 images. See the
+  [MI355X runtime guide](mi355x-runtime.md#known-issue-hipblaslt-bfloat16float16-gemm-kernels).
+- The default sanitizers record every multi-GPU task as `unsupported`. GPU ASan
+  needs a bare-metal host and stays opt-in; TileLens does not support Gluon; an
+  `asm` candidate gets only the page-fault guard, CSAN and Waitcheck.
+  Evaluation-tool sidecars run only on `gfx950`.
+- The agent sandbox covers Claude Code, Codex, Cursor and DeepSeek Harness on
+  single-GPU kernel tasks. Other agents, serving tasks and multi-GPU tasks run
+  unconfined. Tasks in one Docker container share its private HOME. The
+  privileged worker containers are not a security boundary.
+- Forge searches weighted tasks by the geometric mean, while Arena scores them
+  by the serving-weighted speedup.
+- No roofline model has been reviewed yet, so no floor is `verified`.
+- The largest cases of a few tasks use most of an MI355X's memory. Under the
+  amortized timing, `rms_norm` `bf16_h8192` case `t204800` peaks at about
+  261 GiB of the GPU's 288 GiB (253 GiB with single-call timing), so another
+  process on the same GPU can make it run out of memory before the agent
+  starts.
+- Numerical checks and semantic review have finite coverage and do not prove
+  the absence of every invalid implementation.
+- AgentKernelArena supplies the environment and reward signals; it does not
+  include an RL trainer, replay buffer or policy-update loop.
 
 ## AgentKernelArena 0.4.0
 
