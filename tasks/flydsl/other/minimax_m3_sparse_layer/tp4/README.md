@@ -104,12 +104,22 @@ Estimated baseline time (bytes a rank reads at ~5 TB/s cold: 30 MB of attention 
 
 ## Comparison
 
-Every output uses the default `baseline_relative` bound except `ar_out`, which uses `k: 4` (**loosens** the
-default 2). `ar_out` is the second rank-ordered all-reduce of the layer: each rank's bf16 partial sums are added
-in rank order, so a correct implementation that accumulates a partial in another order rounds it differently,
-and the sum carries that rounding from every rank. The QA auditor's float32 evaluation of the reference
-exceeded the default bound on `ar_out` in every case on every rank, on up to 0.77% of the elements
-(`r1_ctx65537`) and by at most 1.57x; with `k: 4` its peak is about 0.8 of the bound.
+Every output uses the default `baseline_relative` bound except `ar_out`, which uses `k: 4` with
+`max_violation_fraction: 1e-3` (**loosens** the default 2 and 0). `ar_out` is the second rank-ordered all-reduce
+of the layer: each rank's bf16 partial sums are added in rank order, so a correct implementation that
+accumulates a partial in another order rounds some of its elements to the other bf16 neighbour, and the sum
+carries those flips from every rank. Measured on MI355X (every case, both seeds, all 4 ranks: 120 float32
+evaluations of the reference, the QA auditor's stand-in for a correct implementation): under the default bound
+72 of them failed, with up to 2.4% of the elements over it and peaks of 2.37x; under `k: 3`, 52 failed; under
+`k: 4`, 8 failed, on at most 2.4e-4 of the elements with peaks of 1.24x; with the allowance all pass (an
+admitted element must still lie within 16x the bound).
+
+The price is resolution: a correct implementation's error on `ar_out` is as large, relative to the baseline's,
+as 1% noise. Single-output mutants of a baseline run (every case, all ranks, 60 each): zeroing the first eighth
+of the last dimension is rejected 60/60 under every bound tried; a 1% relative shift is rejected 52/60 under the
+default bound but 4/60 under `k: 4`, and 1% Gaussian noise 57/60 against 4/60. Errors of about 1% on `ar_out`
+are therefore below what a bound that accepts correct implementations can resolve; `h_out` and the caches,
+compared under the default bound, still see the layer's other errors.
 
 ## Verified on MI355X
 

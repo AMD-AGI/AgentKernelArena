@@ -90,9 +90,10 @@ reference's values before the kernel's own rounding (the KV codes as `clamp(nv /
 plane and the compressor projections unrounded), so the kernel's rounding is within the bound. The
 e8m0 bytes are exact.
 
-`out` also sets `max_violation_fraction: 1e-3` (**loosens** the default 0): the QA auditor's float32 evaluation
-of the reference exceeded the `k: 4` bound on 8.7e-6 of the elements of one case (r4_c1000, every rank), by
-1.0006x; an admitted element must still lie within 16x the bound.
+`out` also sets `max_violation_fraction: 1e-3` (**loosens** the default 0): float32 evaluations of the
+reference (every case, both seeds, all 8 ranks: 224) exceeded the `k: 4` bound in 32 of them, on at most
+5.2e-5 of the elements and by at most 1.26x; with the allowance all pass (`k: 5` alone still failed 8). An
+admitted element must still lie within 16x the bound.
 
 `out` also sets `baseline_min_sqnr_db: 21` (default 25), which **loosens** only the sanity floor that the
 baseline itself must clear against the float64 reference, not the candidate bound. Measured on MI355X with the
@@ -107,7 +108,8 @@ the stored baseline output), so the `k: 4` on `out`, `kv_cache` and `kv_rope` (w
 above) is for other correct implementations, not for the baseline's own variation. Single-output mutants of a
 baseline run, judged by the evaluator's comparison in every case on every rank (112 each): zeroing the first
 eighth of the last dimension is rejected 112/112 on every output; Gaussian noise of 1% of the RMS is rejected
-112/112 on `kv_cache`, `kv_rope`, `c_state` and `i_state` but only 35/112 on `out`, and a 1% relative shift only
+112/112 on `kv_cache`, `kv_rope`, `c_state` and `i_state` but only 16/112 on `out` (35/112 without its 1e-3
+allowance), and a 1% relative shift only
 on `kv_rope`, `c_state` and `i_state`: `out` is itself about 25 dB (6%) from the float64 reference, so errors of
 1% on it are below what its bound can resolve.
 
