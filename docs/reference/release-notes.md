@@ -36,6 +36,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   actions with another process on the same GPU; with the barrier, none of 390
   actions sharing a GPU had a wrong result. Its scores are not comparable with
   1.0.0.
+- A `QA-INITIAL` finding of the QA auditor names each failed case with its
+  role, action, failure kind and reason, and lists them under `evidence.failed`.
+  Before, it gave only the case names, and the report kept no other evidence, so
+  a numerical mismatch could not be told apart from a timing failure without
+  rerunning the task. The rubric and its pass rule are unchanged. See
+  [Reading a QA-INITIAL failure](../how-to/qa-auditor.md#reading-a-qa-initial-failure).
 
 ## AgentKernelArena 1.0.0
 

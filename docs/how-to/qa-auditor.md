@@ -117,7 +117,7 @@ not prove.
 | `QA-PACKAGE` | blocking | A task file imports a production package (`aiter`, `vllm`, `sglang`, ...), uses a process, network, dynamic-import or file API (including one reached as an attribute, such as `torch.ctypes` or `torch.os`), names an absolute path, includes a vendor library header in a HIP baseline, or ships a binary. | Vendor the code into the task; use only the task and allowed libraries. |
 | `QA-REFERENCE` | blocking | The reference imports anything but PyTorch, standard math helpers and task-root helpers, or returns a bfloat16, float16 or float8 result. | Write `reference.py` in float32/float64 PyTorch only. |
 | `QA-PROVENANCE` | blocking | The baseline's revision is not a fixed commit or release, a provenance field is a placeholder, or a non-Apache-2.0 baseline has no `baseline/LICENSE`. | Fill `baseline.provenance` with the real source, revision, path and license. |
-| `QA-INITIAL` | blocking | Framework initial validation did not accept the task. | Make `validate-task` and baseline compile, correctness and performance pass; read the captured evidence. |
+| `QA-INITIAL` | blocking | Framework initial validation did not accept the task. The finding names each failed case (up to eight, under `evidence.failed`) with its role, action, failure kind and reason. | Make `validate-task` and baseline compile, correctness and performance pass; see [Reading a QA-INITIAL failure](#reading-a-qa-initial-failure). |
 | `QA-POSITIVE` | blocking | A copy of the baseline fails as a candidate, including a `harness_tampering` failure. | Make the baseline satisfy its language's candidate rules (kernels only, no PyTorch computation, no process/FFI/interpreter modules reached through attributes, capturable launches) and stop changing evaluator, PyTorch or interpreter bindings. |
 | `QA-TIMING-METHOD` | blocking | A performance case was not timed as an amortized cold-cache CUDA graph (`cuda_graph_cold_cache_amortized`), or, for a multi-GPU task, with the synchronized single-call cold-cache timing (`cuda_graph_cold_cache`). | Make the baseline graph-capturable on the current stream. |
 | `QA-TIMING-FLOOR` | blocking | A performance case takes the baseline under 4 us of amortized cold-cache time (the scored `execution_time_ms`, not `single_call_cold_ms`), or, for a multi-GPU task, under 10 us. | Use larger production shapes; keep small shapes correctness-only. |
@@ -140,6 +140,28 @@ not prove.
 
 The authoritative table is `agents/qa_auditor/rubric.py`; the report records its
 `rubric_version`.
+
+### Reading a QA-INITIAL failure
+
+A report that stops at `QA-INITIAL` has no control evidence, so the finding
+itself records what failed. The failure kind of each case tells you where to
+look:
+
+- `numerical_mismatch`: an output of the measured or checked calls failed its
+  bound. The reason names the output, its mismatched and non-finite element
+  counts and the sample. When the baseline or the exact-copy initial candidate
+  fails this way in a performance action but passes when rerun, suspect the
+  baseline itself, for example a race between workgroup threads that only
+  shows when warps fall out of step. Do not treat it as noise.
+- `unverifiable_measurement`: the timed calls could not be shown to do the
+  operator's work. Either the per-call output control passed buffers that the
+  operator never wrote, or the amortized median fell below the
+  [consistency bound](../reference/benchmark-methodology.md#draws-and-checks) on both
+  single-call references.
+- `execution_error`: the case crashed, or its timing was invalid. The reason
+  holds the error.
+- `action_error`: the action produced no result, for example because it timed
+  out.
 
 ## The counterexample rule
 

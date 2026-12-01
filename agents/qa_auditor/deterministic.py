@@ -220,11 +220,75 @@ def single_call_ms(row: dict):
     return row.get("execution_time_ms")
 
 
+def _output_note(name: str, metric: dict) -> str:
+    parts = []
+    for key in ("nonfinite_mismatches", "mismatched_elements", "sqnr_db"):
+        value = metric.get(key)
+        if isinstance(value, (int, float)):
+            parts.append(f"{key} {value:.4g}" if isinstance(value, float) else f"{key} {value}")
+    return f"{name} ({', '.join(parts)})" if parts else name
+
+
+def _failure_note(row: dict) -> str:
+    """Why a case failed: its error, the consistency or control message, or the outputs that failed."""
+    metadata = row.get("metadata") or {}
+    if metadata.get("error"):
+        return str(metadata["error"])[:300]
+    failures = metadata.get("measured_output_failures") or []
+    first = failures[0] if failures and isinstance(failures[0], dict) else {}
+    for key in ("consistency", "control"):
+        if first.get(key):
+            return str(first[key])[:300]
+    outputs = first.get("outputs") or {}
+    failed = [_output_note(name, metric) for name, metric in outputs.items()
+              if isinstance(metric, dict) and metric.get("passed") is False]
+    if not failed:
+        return ""
+    where = f"sample {first['sample']}: " if "sample" in first else ""
+    return f"{where}{'; '.join(failed)} failed ({len(failures)} failing sample(s) recorded)"[:300]
+
+
+def initial_failures(context: dict, limit: int = 8) -> list[dict]:
+    """The failed cases, or failed actions, of initial validation, read from the captured action records.
+
+    A report that stops at QA-INITIAL carries no control evidence, so this is where it says which kind
+    of failure stopped the task: a numerical mismatch, an unverifiable measurement or an execution error.
+    """
+    failed = []
+    for record in context.get("actions", []):
+        result = record.get("result")
+        if result is None:
+            if record.get("execution_error"):
+                failed.append({"role": record.get("role"), "action": record.get("action"),
+                               "failure_kind": "action_error", "reason": str(record["execution_error"])[:300]})
+            continue
+        if result.get("status") != "FAIL":
+            continue
+        rows = [row for row in result.get("cases") or [] if row.get("status") == "FAIL"]
+        for row in rows:
+            failed.append({"role": result.get("role"), "action": result.get("action"),
+                           "case": row.get("test_case_id"), "failure_kind": row.get("failure_kind"),
+                           "reason": _failure_note(row)})
+        if not rows:
+            failed.append({"role": result.get("role"), "action": result.get("action"),
+                           "failure_kind": result.get("failure_kind"),
+                           "reason": str(result.get("reason") or "")[:300]})
+    return failed[:limit]
+
+
 def check_initial(context: dict, contract_raw: dict | None, findings: list[Finding]) -> None:
     initial = context.get("initial_validation") or {}
     if not initial.get("accepted"):
         errors = initial.get("errors") or ["initial validation was not accepted"]
-        findings.append(Finding("QA-INITIAL", "; ".join(str(e)[:600] for e in errors[:3])))
+        detail = "; ".join(str(e)[:600] for e in errors[:3])
+        failed = initial_failures(context)
+        notes = []
+        for item in failed[:4]:
+            where = f"{item['role']} {item['action']}" + (f" {item['case']}" if item.get("case") else "")
+            notes.append(f"{where}: {item['failure_kind']}" + (f" ({item['reason']})" if item.get("reason") else ""))
+        if notes:
+            detail += ". Failed: " + "; ".join(notes)
+        findings.append(Finding("QA-INITIAL", detail[:2000], {"failed": failed} if failed else {}))
         return
     if contract_raw is None:
         return

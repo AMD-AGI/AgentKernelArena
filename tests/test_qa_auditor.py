@@ -281,6 +281,50 @@ def test_run_deterministic_on_the_pilot(workspace, tmp_path, monkeypatch, arch, 
     assert report["status"] == ("FAIL" if any(CHECKS[i].severity == BLOCKING for i in expected) else "PASS")
 
 
+def test_an_initial_failure_names_each_failed_case_and_its_kind():
+    """A report that stops at QA-INITIAL has no control evidence; the finding itself says what failed."""
+    consistency = "amortized median 9.10 us is below 0.8 x the single-call time on the same draws 25.00 us - 10 us"
+    context = _context(accepted=False, errors=["Initial candidate performance: 3 case(s) failed: ['a', 'b', 'c']"])
+    context["actions"] = [
+        {"result": {"role": "task", "action": "validate-task", "status": "PASS", "cases": []}},
+        {"result": {"role": "baseline", "action": "performance", "status": "PASS",
+                    "cases": [{"test_case_id": "a", "status": "PASS"}]}},
+        {"result": {"role": "candidate", "action": "performance", "status": "FAIL", "failure_kind": "performance_error",
+                    "cases": [
+                        {"test_case_id": "a", "status": "FAIL", "failure_kind": "numerical_mismatch",
+                         "metadata": {"measured_output_failures": [
+                             {"sample": 7, "call": 2, "draw": 1,
+                              "outputs": {"out": {"passed": False, "nonfinite_mismatches": 2048,
+                                                  "mismatched_elements": 4096},
+                                          "lse": {"passed": True}}}]}},
+                        {"test_case_id": "b", "status": "FAIL", "failure_kind": "unverifiable_measurement",
+                         "metadata": {"measured_output_failures": [{"consistency": consistency}]}},
+                        {"test_case_id": "c", "status": "FAIL", "failure_kind": "execution_error",
+                         "metadata": {"error": "RuntimeError: invalid replay time"}},
+                        {"test_case_id": "d", "status": "PASS"}]}},
+        {"role": "candidate", "action": "compile", "phase": "task_validation", "execution_error": "timed out"},
+    ]
+    findings: list = []
+    deterministic.check_initial(context, None, findings)
+    assert [item.check_id for item in findings] == ["QA-INITIAL"]
+    detail, failed = findings[0].detail, findings[0].evidence["failed"]
+    assert [(item.get("case"), item["failure_kind"]) for item in failed] == [
+        ("a", "numerical_mismatch"), ("b", "unverifiable_measurement"), ("c", "execution_error"),
+        (None, "action_error")]
+    assert failed[0]["reason"] == ("sample 7: out (nonfinite_mismatches 2048, mismatched_elements 4096) failed "
+                                   "(1 failing sample(s) recorded)")
+    assert failed[1]["reason"] == consistency and failed[2]["reason"] == "RuntimeError: invalid replay time"
+    assert detail.startswith("Initial candidate performance: 3 case(s) failed")
+    assert "candidate performance a: numerical_mismatch (sample 7: out" in detail
+    assert "candidate performance b: unverifiable_measurement (amortized median" in detail
+    assert "candidate compile: action_error (timed out)" in detail
+
+    findings = []
+    deterministic.check_initial(_context(accepted=False, errors=["baseline compile failed"]) | {"actions": []},
+                                None, findings)
+    assert findings[0].detail == "baseline compile failed" and findings[0].evidence == {}
+
+
 def test_missing_revision_is_a_contract_failure(workspace, tmp_path):
     edit_task(workspace, lambda raw: raw["baseline"]["provenance"].pop("revision"))
     with pytest.raises(TaskConfigError, match="revision"):
