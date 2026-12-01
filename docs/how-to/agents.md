@@ -175,11 +175,15 @@ The sandbox supports a launch when all of these hold:
 - HOME does not contain the checkout. The Docker runner gives each worker its
   own HOME under `/tmp`.
 
-The sandbox grants HOME read-write. `make docker-parallel-run` gives each worker
-its own HOME, but `make docker-run` uses the host's HOME with the agents'
-configuration mounted, so an agent could leave settings or hooks there that the
-agents of later tasks read. In that case the framework logs a warning and the
-result records `home_isolated: false`.
+The sandbox grants HOME read-write. `make docker-run` and
+`make docker-parallel-run` give the agents a private HOME under `/tmp` in each
+container: the agents' configuration is mounted read-only and copied into it,
+so nothing an agent writes there reaches the host's HOME or outlives the
+container. Tasks in the same container share that HOME: all tasks of a serial
+run, or the tasks of one parallel worker. An agent launched with a HOME the
+runner did not isolate, such as the host's, could leave settings or hooks there
+that the agents of later tasks read. In that case the framework logs a warning
+and the result records `home_isolated: false`.
 
 A confined agent:
 

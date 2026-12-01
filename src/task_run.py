@@ -439,7 +439,7 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
             environment.update(sandbox.environment)
             if not sandbox.policy.get("home_isolated"):
                 logger.warning("Agent HOME %s is not isolated to this worker; the sandbox lets the agent write "
-                               "there, and later tasks' agents read it. Parallel Docker runs isolate HOME.",
+                               "there, and later tasks' agents read it. The Docker runner isolates HOME.",
                                os.environ.get("HOME"))
         started = time.monotonic()
         launched = False

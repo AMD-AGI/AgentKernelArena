@@ -65,7 +65,8 @@ FAILED_STATUSES = ("unattested", "invalid")
 LAUNCHED = "launched"
 CONFIG_KEY = "agent_sandbox"
 POLICY_ENV = "ARENA_AGENT_SANDBOX_POLICY"
-# Set by the Docker runner when each worker has its own HOME (parallel runs).
+# Set by the Docker runner, which gives each container its own HOME (serial and
+# parallel runs).
 ISOLATED_HOME_ENV = "AGENT_KERNEL_ARENA_ISOLATED_HOME"
 # Launchers that pass their agent command through wrap_command().
 SUPPORTED_AGENTS = frozenset({"claude_code", "codex", "cursor", "deepseek_harness", "eval_only"})
@@ -196,9 +197,10 @@ def settle(record: Mapping[str, Any]) -> dict:
 def home_isolated(environ: Mapping[str, str] | None = None) -> bool:
     """Whether this agent's HOME belongs to its worker alone.
 
-    The sandbox grants HOME read-write; a HOME shared with other tasks (the host's,
-    in ``docker_benchmark.sh run``) lets an agent leave settings or hooks that
-    agents of later tasks pick up.
+    The sandbox grants HOME read-write; a HOME shared with other runs (the host's,
+    outside the Docker runner) lets an agent leave settings or hooks that agents
+    of later tasks and runs pick up. The Docker runner gives each container a
+    private HOME; tasks that run in the same container still share it.
     """
     return (os.environ if environ is None else environ).get(ISOLATED_HOME_ENV) == "1"
 

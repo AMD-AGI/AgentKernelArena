@@ -2277,12 +2277,17 @@ case "${1:-}" in
         # Only the configured agent's CLI/auth is required for a run.
         REQUIRED_AGENTS="$(resolve_required_agents "$config_name")"
         AGENTS_STRICT=1
+        # As in parallel runs, agents get a private HOME inside each container:
+        # their configuration is mounted read-only and copied into it, so what an
+        # agent writes there never reaches the host HOME and ends with the container.
+        AGENT_HOME_ISOLATION=1
         assign_serial_gpu_group "$config_name"
-        docker_exec 0 bash src/scripts/docker_benchmark.sh _container_preflight "$config_name"
+        AKA_CONTAINER_HOME=/tmp/aka-home-serial-preflight \
+            docker_exec 0 bash src/scripts/docker_benchmark.sh _container_preflight "$config_name"
         trap 'stop_serving_runtime; stop_eval_tool_sidecars' EXIT
         start_serving_runtime "$config_name"
         start_eval_tool_sidecars "$config_name" "run-${BASHPID}"
-        AKA_DEDICATED_CONTAINER=1 docker_exec 0 python main.py "$@"
+        AKA_CONTAINER_HOME=/tmp/aka-home-serial AKA_DEDICATED_CONTAINER=1 docker_exec 0 python main.py "$@"
         stop_serving_runtime
         stop_eval_tool_sidecars
         trap - EXIT
