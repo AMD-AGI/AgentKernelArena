@@ -16,7 +16,7 @@ on a CUDA build and HIP Graph on a ROCm build.
 
 ## Schema-v3 kernel tasks
 
-Kernel tasks (see the [task contract](../how-to/add-task.md#evaluation)) use one
+Single-GPU kernel tasks (see the [task contract](../how-to/add-task.md#evaluation)) use one
 timing method in every language: amortized cold-cache CUDA-graph timing
 (`benchmark_method: cuda_graph_cold_cache_amortized`, 10 warmups, 100 samples,
 median). Every call starts with its caches evicted by a 1 GiB read sweep, and
@@ -232,14 +232,17 @@ sample and after timing.
 
 ### Final evaluation
 
-The final evaluation measures each arm in four fresh processes, interleaved in
-balanced blocks (baseline, candidate, candidate, baseline, twice), and scores
+The final evaluation measures each arm of a single-GPU task in four fresh
+processes, interleaved in balanced blocks (baseline, candidate, candidate,
+baseline, twice), and scores
 the per-case mean of each arm. `interleaved_statistics` in the result records,
 per case, each arm's coefficient of variation over its processes, a
 `high_variance` flag above 5%, and a paired 95% interval of the speedup (the
 k-th baseline process paired with the k-th candidate process). With a
 performance action of about 10 to 35 s on the tasks measured, the four extra
-processes cost a few minutes per task.
+processes cost a few minutes per task. A multi-GPU task keeps two processes per
+arm (baseline, candidate, baseline, candidate): it holds a node's GPU group, and
+its evaluation must fit the QA auditor's 600 s budget (`QA-EVAL-BUDGET`).
 
 ### Single-call time
 
@@ -255,8 +258,10 @@ differ, and the evaluator never pairs the two.
 
 ### Multi-GPU kernel tasks
 
-A [multi-GPU task](../how-to/add-task.md#multi-gpu-tasks) keeps the cold-cache
-protocol on every rank and adds a synchronized release
+A [multi-GPU task](../how-to/add-task.md#multi-gpu-tasks) does not use the
+amortized method: it keeps the single-call cold-cache protocol on every rank,
+reports `benchmark_method: cuda_graph_cold_cache`, keeps the 10 us floor of that
+method (`QA-TIMING-FLOOR`) and adds a synchronized release
 (`benchmark_distributed_cold_cache_samples`). Per sample, every rank prepares its
 inputs and zeroes its symmetric buffer, sweeps its own device's caches,
 synchronizes and meets a host barrier; rank 0 then broadcasts a

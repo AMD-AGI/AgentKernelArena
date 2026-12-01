@@ -13,7 +13,11 @@ from dataclasses import dataclass
 RUBRIC_VERSION = "2026-12-01.2"
 BLOCKING = "blocking"
 WARNING = "warning"
+# QA-TIMING-FLOOR of a single-GPU task, in amortized cold-cache time.
 MIN_BASELINE_CASE_MS = 0.004
+# A multi-GPU task keeps the synchronized single-call cold-cache timing, and its floor stays 10 us of it;
+# a production-range span exemption is evidenced and checked in single-call time (src/task_contract.py).
+MIN_SINGLE_CALL_CASE_MS = 0.010
 # A multi-GPU task's whole evaluation (compile, correctness and two interleaved performance rounds,
 # baseline and candidate) holds a node's GPU group; it must fit this budget (docs/how-to/add-task.md).
 MULTI_GPU_EVALUATION_BUDGET_S = 600.0
@@ -49,10 +53,11 @@ CHECKS = {check.check_id: check for check in (
           "computation, no process/FFI/interpreter modules reached through attributes, capturable launches) "
           "so the candidate path accepts a correct implementation. A harness_tampering failure means the "
           "baseline changed an evaluator, PyTorch or interpreter binding; stop doing that."),
-    Check("QA-TIMING-METHOD", BLOCKING, "Every performance case is an amortized cold-cache CUDA-graph timing",
+    Check("QA-TIMING-METHOD", BLOCKING, "Every performance case is an amortized cold-cache CUDA-graph timing "
+          "(a multi-GPU task: the synchronized single-call cold-cache timing)",
           "Make the baseline graph-capturable on the current stream."),
     Check("QA-TIMING-FLOOR", BLOCKING, "Every performance case takes the baseline at least 4 us "
-          "(amortized cold-cache time)",
+          "(amortized cold-cache time; 10 us of single-call time for a multi-GPU task)",
           "Use larger production shapes for performance cases; keep small shapes as correctness-only."),
     Check("QA-EVAL-BUDGET", BLOCKING, "A multi-GPU task's evaluation fits its 10-minute budget",
           "Compile fewer specializations (vary an axis that does not need a new build instead), or use fewer "

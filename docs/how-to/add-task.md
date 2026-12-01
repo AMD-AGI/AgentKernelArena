@@ -320,7 +320,10 @@ it. The framework enforces, when it loads the task:
 The QA auditor additionally requires every performance case to take the
 baseline **at least 4 µs** of amortized cold-cache time (the scored
 `execution_time_ms`): below that, the noise of a sample is a large share of the
-measurement. Real shapes that run faster stay correctness-only. A task whose
+measurement. A [multi-GPU task](#multi-gpu-tasks) keeps the synchronized
+single-call timing and its 10 µs floor; a span exemption's evidence and its
+checks are in single-call time as well (`single_call_cold_ms` for a
+single-GPU task). Real shapes that run faster stay correctness-only. A task whose
 production shapes are all below 4 µs is not a kernel task. Timing figures in
 older task READMEs are single-call cold-cache medians against the earlier
 10 µs floor; they include about 7 µs of graph-launch and Event cost.
@@ -721,8 +724,9 @@ has exactly `world_size` GPUs, so its run configuration sets
 a mismatch, including an allocation with fewer GPUs than `world_size`, fails
 before any container starts. One run cannot mix world sizes, or
 multi-GPU with single-GPU tasks. Each task's full evaluation (compile,
-correctness and performance, baseline and candidate) must finish in 10 minutes
-of wall time on one node; the QA auditor estimates it from its own timed
+correctness and performance, baseline and candidate; its final evaluation runs
+two performance processes per arm) must finish in 10 minutes of wall time on
+one node; the QA auditor estimates it from its own timed
 actions and fails the task with `QA-EVAL-BUDGET` above 600 s. Kernels that compile per specialization (FlyDSL
 persistent kernels compile per row count) should keep the number of distinct
 compiled shapes small (two or three) and vary another axis, such as the context

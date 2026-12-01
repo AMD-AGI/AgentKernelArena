@@ -236,7 +236,7 @@ def evaluate_kernel(
             # per arm average out process-to-process offsets; the per-case
             # spread and a paired interval are reported with the result.
             rounds = {"baseline": [], "candidate": []}
-            for role in FINAL_EVALUATION_ORDER:
+            for role in evaluation_order(task_session.spec.contract):
                 if role == "candidate":
                     performance = task_session.candidate_action("performance").result
                 else:
@@ -401,6 +401,16 @@ def evaluate_kernel(
 # balanced B C C B blocks. A kernel-task performance action takes about
 # 10-35 s, so this costs four more actions than the earlier B C B C.
 FINAL_EVALUATION_ORDER = ("baseline", "candidate", "candidate", "baseline") * 2
+# A multi-GPU task keeps the earlier two processes per arm: it holds a node's GPU group, and its
+# evaluation must fit the QA auditor's budget (QA-EVAL-BUDGET), which counts two per role.
+MULTI_GPU_EVALUATION_ORDER = ("baseline", "candidate") * 2
+
+
+def evaluation_order(contract) -> tuple[str, ...]:
+    """The final (and held-out) evaluation's order of fresh performance processes for a task."""
+    return MULTI_GPU_EVALUATION_ORDER if getattr(contract, "distributed", None) else FINAL_EVALUATION_ORDER
+
+
 # A case whose per-process times vary by more than this coefficient of
 # variation in either arm is flagged; its speedup is less certain than the
 # others'.

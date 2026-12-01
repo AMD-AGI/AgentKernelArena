@@ -784,3 +784,28 @@ def test_reports_show_the_final_evaluations_timing_spread(tmp_path):
     assert row["Timing Spread"] == "1/2 cases high variance: m128; 1 not assessed"
     # Reporting does not change the score: still the per-case mean speedup.
     assert yaml.safe_load((workspace / "task_result.yaml").read_text())["speedup_ratio"] == score == 2.0
+
+
+def test_multi_gpu_tasks_keep_the_single_call_timing_rule_and_two_processes_per_arm():
+    from agents.qa_auditor.deterministic import single_call_ms, timing_rule
+    from src.evaluator import FINAL_EVALUATION_ORDER, MULTI_GPU_EVALUATION_ORDER, evaluation_order
+
+    assert timing_rule({"schema_version": 3}) == ("cuda_graph_cold_cache_amortized", 0.004)
+    assert timing_rule({"schema_version": 3, "distributed": {"world_size": 8}}) == ("cuda_graph_cold_cache", 0.010)
+    assert evaluation_order(types.SimpleNamespace(distributed=None)) == FINAL_EVALUATION_ORDER
+    assert evaluation_order(types.SimpleNamespace(distributed={"world_size": 4})) == MULTI_GPU_EVALUATION_ORDER
+    assert MULTI_GPU_EVALUATION_ORDER.count("baseline") == MULTI_GPU_EVALUATION_ORDER.count("candidate") == 2
+    amortized = {"benchmark_method": "cuda_graph_cold_cache_amortized", "execution_time_ms": 0.003,
+                 "metadata": {"single_call_cold_ms": 0.011}}
+    assert single_call_ms(amortized) == 0.011
+    assert single_call_ms({"benchmark_method": "cuda_graph_cold_cache", "execution_time_ms": 0.012}) == 0.012
+
+
+def test_a_multi_gpu_rank_takes_the_synchronized_single_call_path(monkeypatch):
+    contract = _contract()
+    contract.cases = []
+    seen = []
+    monkeypatch.setattr(evaluate, "_rank_performance_action",
+                        lambda contract, role, rank: seen.append((role, rank)) or {"status": "PASS"})
+    assert evaluate.performance_action(contract, "candidate", rank="rank-0") == {"status": "PASS"}
+    assert seen == [("candidate", "rank-0")]

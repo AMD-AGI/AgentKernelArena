@@ -61,7 +61,7 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `max_violation_fraction` never admits an element more than 16× over the
   bound. Integer and packed outputs compare exactly, unless the task declares a
   `decode` hook that maps them to values for a numeric bound.
-- Timing is amortized cold-cache CUDA-graph timing
+- Single-GPU kernel tasks are timed with amortized cold-cache CUDA-graph timing
   (`cuda_graph_cold_cache_amortized`): up to 32 calls per sample, each in its
   own graph after a 1 GiB cache flush, minus the same graphs without the calls,
   with every call's outputs checked. The case's input draws are reassigned to
@@ -78,7 +78,8 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `QA-TIMING-CONTROL` check requires the output checks to reject a call that did
   not run, and results of the two methods are not compared. The final
   evaluation runs four processes per arm and reports each case's spread and a
-  paired 95% speedup interval. The final evaluation
+  paired 95% speedup interval. Multi-GPU tasks keep the synchronized single-call
+  timing, its 10 us floor and two processes per arm. The final evaluation
   remeasures the baseline interleaved with the candidate, and a task's speedup
   is the geometric mean over its performance cases.
 - The `qa_auditor` agent replaces `task_validator`. It reports itemized
