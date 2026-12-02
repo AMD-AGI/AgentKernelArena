@@ -837,11 +837,21 @@ def test_reports_show_the_final_evaluations_timing_spread(tmp_path):
 def test_multi_gpu_tasks_keep_the_single_call_timing_rule_and_two_processes_per_arm():
     from agents.qa_auditor.deterministic import single_call_ms, timing_rule
     from src.evaluator import FINAL_EVALUATION_ORDER, MULTI_GPU_EVALUATION_ORDER, evaluation_order
+    from src.task_contract import load_task_contract, package_files
+    from src.task_spec import TaskSpec
+
+    def contract_record(task_id: str, language: str) -> dict:
+        root = Path(__file__).resolve().parents[1] / "tasks" / task_id
+        config = load_task_contract(root / "task.yaml", task_id=task_id).execution_config(language, package_files(root))
+        return TaskSpec.from_mapping(config, task_id=task_id).contract
 
     assert timing_rule({"schema_version": 3}) == ("cuda_graph_cold_cache_amortized", 0.004)
     assert timing_rule({"schema_version": 3, "distributed": {"world_size": 8}}) == ("cuda_graph_cold_cache", 0.010)
-    assert evaluation_order(types.SimpleNamespace(distributed=None)) == FINAL_EVALUATION_ORDER
-    assert evaluation_order(types.SimpleNamespace(distributed={"world_size": 4})) == MULTI_GPU_EVALUATION_ORDER
+    assert evaluation_order(None) == FINAL_EVALUATION_ORDER
+    assert evaluation_order(contract_record("triton/normalization/rms_norm/bf16_h8192", "triton")) \
+        == FINAL_EVALUATION_ORDER
+    assert evaluation_order(contract_record("flydsl/other/deepseek_v41_flash_attention_front/tp4", "flydsl")) \
+        == MULTI_GPU_EVALUATION_ORDER
     assert MULTI_GPU_EVALUATION_ORDER.count("baseline") == MULTI_GPU_EVALUATION_ORDER.count("candidate") == 2
     amortized = {"benchmark_method": "cuda_graph_cold_cache_amortized", "execution_time_ms": 0.003,
                  "metadata": {"single_call_cold_ms": 0.011}}

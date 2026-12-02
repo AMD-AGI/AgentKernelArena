@@ -406,9 +406,12 @@ FINAL_EVALUATION_ORDER = ("baseline", "candidate", "candidate", "baseline") * 2
 MULTI_GPU_EVALUATION_ORDER = ("baseline", "candidate") * 2
 
 
-def evaluation_order(contract) -> tuple[str, ...]:
-    """The final (and held-out) evaluation's order of fresh performance processes for a task."""
-    return MULTI_GPU_EVALUATION_ORDER if getattr(contract, "distributed", None) else FINAL_EVALUATION_ORDER
+def evaluation_order(contract: dict | None) -> tuple[str, ...]:
+    """The final (and held-out) evaluation's order of fresh performance processes for a task.
+
+    ``contract`` is the task's ``TaskSpec.contract`` record, or None for a schema-v2 task.
+    """
+    return MULTI_GPU_EVALUATION_ORDER if (contract or {}).get("world_size", 1) > 1 else FINAL_EVALUATION_ORDER
 
 
 # A case whose per-process times vary by more than this coefficient of
