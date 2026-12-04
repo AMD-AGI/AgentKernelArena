@@ -1,0 +1,165 @@
+{
+ "description": "Decode batches of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 10 decode CUDA-graph batches Qwen3-Next serving ran, 1-256 sequences (48 among them); batch 256 carried 45.1% of the served work. Unaligned batches of 3, 37, 100, 333 and 1000 sequences are correctness-only.",
+ "cases": [
+  {
+   "id": "b3",
+   "axes": {
+    "batch": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "small odd decode batch"
+  },
+  {
+   "id": "b37",
+   "axes": {
+    "batch": 37
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch with padded rows"
+  },
+  {
+   "id": "b100",
+   "axes": {
+    "batch": 100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch with padded rows"
+  },
+  {
+   "id": "b333",
+   "axes": {
+    "batch": 333
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch with padded rows"
+  },
+  {
+   "id": "b1000",
+   "axes": {
+    "batch": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned large batch with padded rows"
+  },
+  {
+   "id": "b256",
+   "axes": {
+    "batch": 256
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 256 (45.1% of the served work)"
+  },
+  {
+   "id": "b128",
+   "axes": {
+    "batch": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 128 (22.7% of the served work)"
+  },
+  {
+   "id": "b64",
+   "axes": {
+    "batch": 64
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 64 (16.2% of the served work)"
+  },
+  {
+   "id": "b32",
+   "axes": {
+    "batch": 32
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 32 (8.1% of the served work)"
+  },
+  {
+   "id": "b16",
+   "axes": {
+    "batch": 16
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 16 (4.1% of the served work)"
+  },
+  {
+   "id": "b8",
+   "axes": {
+    "batch": 8
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 8 (2.0% of the served work)"
+  },
+  {
+   "id": "b4",
+   "axes": {
+    "batch": 4
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 4 (1.0% of the served work)"
+  },
+  {
+   "id": "b2",
+   "axes": {
+    "batch": 2
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 2 (0.6% of the served work)"
+  },
+  {
+   "id": "b1",
+   "axes": {
+    "batch": 1
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 1 (0.2% of the served work)"
+  },
+  {
+   "id": "b48",
+   "axes": {
+    "batch": 48
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, decode CUDA-graph batch of 48 (0.1% of the served work)"
+  }
+ ]
+}

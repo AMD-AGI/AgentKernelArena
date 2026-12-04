@@ -1,0 +1,175 @@
+schema_version: 3
+description: >-
+  One prefill (extend) pass of a Qwen3-Next Gated DeltaNet (linear-attention) layer at tensor
+  parallel 4, from the layer's input projections to the input of its output projection: 4 query/key
+  heads, 8 value heads, head dimensions 128, convolution width 4. The batch packs `sequences`
+  sequences along the token axis; sequence i holds tokens query_start_loc[i] to query_start_loc[i +
+  1] and owns pool slot s = cache_indices[i] in both state pools. Each token's projected_qkvz row
+  holds, per key head h, [q_h (128) | k_h (128) | v (2 x 128) | z (2 x 128)] for value heads 2h and
+  2h + 1, and its projected_ba row holds, per key head, [b (2) | a (2)] for the same value heads.
+  Per sequence, x = [all q | all k | all v] passes through a causal depthwise convolution with
+  conv_weight and SiLU over [history (3 columns) | x], where the history is conv_state[s] if
+  has_initial_state[i] and zeros otherwise; conv_state[s] becomes the last 3 columns of [history |
+  x] (bit-exact). On the convolved q, k, v, per value head (key head = value head // 2), with q and
+  k L2-normalized (eps 1e-6) and q scaled by 128^-0.5, token by token: g = -exp(A_log) * softplus(a
+  + dt_bias), beta = sigmoid(b), and the float32 [V, K] state S, starting from ssm_state[s], becomes
+  S' = exp(g) S + beta (v - exp(g) S k) k^T, with o = S' q. The final S is written back to
+  ssm_state[s] (a fresh sequence's slot holds zeros). out[t] is, per value head, o / sqrt(mean(o *
+  o) + 1e-6) * norm_weight * z * sigmoid(z), in bfloat16. Slots no sequence owns are left untouched.
+operator:
+  name: gdn_prefill
+  category: state_space
+interface:
+  axes:
+    tokens: {kind: var, min: 1, max: 32768, description: Tokens of all packed sequences.}
+    sequences: {kind: var, min: 1, max: 64, description: "Sequences in the batch; sequence i's length weighs 1 + (7 i) % 5."}
+    num_k_heads: {kind: const, value: 4, description: Query/key heads per GPU (16 at tensor parallel 4).}
+    num_heads: {kind: const, value: 8, description: Value heads per GPU (32 at tensor parallel 4).}
+    head_dim: {kind: const, value: 128, description: "Query, key and value head dimension."}
+    conv_width: {kind: const, value: 4}
+  derived_axes:
+    conv_dim: 2 * num_k_heads * head_dim + num_heads * head_dim
+    qkvz_dim: conv_dim + num_heads * head_dim
+    ba_dim: 2 * num_heads
+    conv_history: conv_width - 1
+    value_dim: num_heads * head_dim
+    pool_slots: 2 * sequences + 1
+    n_offsets: sequences + 1
+  inputs:
+    projected_qkvz:
+      kind: tensor
+      shape: [tokens, qkvz_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+      description: The qkvz input projection of each token, grouped per key head.
+    projected_ba:
+      kind: tensor
+      shape: [tokens, ba_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+      description: The ba input projection of each token, grouped per key head.
+    conv_state:
+      kind: tensor
+      shape: [pool_slots, conv_dim, conv_history]
+      dtype: bfloat16
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+      description: Convolution-history pool, oldest column first.
+    ssm_state:
+      kind: tensor
+      shape: [pool_slots, num_heads, head_dim, head_dim]
+      dtype: float32
+      role: state
+      distribution: {kind: generator}
+      description: Recurrent-state pool, [value head, V, K] per slot; N(0, 0.1), zeros in the slots of fresh sequences.
+    query_start_loc:
+      kind: tensor
+      shape: [n_offsets]
+      dtype: int32
+      role: metadata
+      distribution: {kind: generator}
+      description: Token offset of each sequence, then the token count.
+    cache_indices:
+      kind: tensor
+      shape: [sequences]
+      dtype: int32
+      role: index
+      distribution: {kind: generator}
+      description: Distinct pool slot of each sequence (both pools).
+    has_initial_state:
+      kind: tensor
+      shape: [sequences]
+      dtype: bool
+      role: metadata
+      distribution: {kind: generator}
+      description: Whether the sequence continues a cached prefix (every other sequence, from the first).
+    max_seq_len: {kind: scalar, dtype: int32, default: 1, description: "Longest sequence; host-side in SGLang."}
+    conv_weight:
+      kind: tensor
+      shape: [conv_dim, conv_width]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 0.5}
+      description: Depthwise convolution taps, oldest first (no bias).
+    A_log:
+      kind: tensor
+      shape: [num_heads]
+      dtype: float32
+      role: weight
+      distribution: {kind: uniform, low: 0.0, high: 2.7}
+    dt_bias:
+      kind: tensor
+      shape: [num_heads]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 1.0, std: 0.1}
+  outputs:
+    out: {shape: [tokens, value_dim], dtype: bfloat16}
+  mutable: [conv_state, ssm_state]
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: sgl-project/sglang
+    revision: 71de97b264b04dcd514cf904003028aefe9775c8
+    path:
+      - python/sglang/kernels/ops/attention/triton_gdn_fused_proj.py
+      - python/sglang/kernels/ops/mamba/causal_conv1d_triton.py
+      - python/sglang/kernels/ops/attention/fla/fused_gdn_gating.py
+      - python/sglang/kernels/ops/attention/fla/chunk.py
+      - python/sglang/kernels/ops/attention/fla/l2norm.py
+      - python/sglang/kernels/ops/attention/fla/cumsum.py
+      - python/sglang/kernels/ops/attention/fla/chunk_fwd.py
+      - python/sglang/kernels/ops/attention/fla/wy_fast.py
+      - python/sglang/kernels/ops/attention/fla/chunk_delta_h.py
+      - python/sglang/kernels/ops/attention/fla/chunk_o.py
+      - python/sglang/kernels/ops/attention/fla/index.py
+      - python/sglang/kernels/ops/attention/fla/op.py
+      - python/sglang/kernels/ops/attention/fla/utils.py
+      - python/sglang/kernels/ops/attention/fla/fused_norm_gate.py
+    license: Apache-2.0
+    notes: >-
+      These are the launches SGLang v0.5.18 (the commit above) makes per Gated DeltaNet layer and
+      prefill pass when serving Qwen3-Next-80B-A3B FP8 at TP4 on MI355X with SGLANG_USE_AITER=1:
+      Qwen3GatedDeltaNet.forward (python/sglang/srt/models/qwen3_next.py) runs
+      fused_qkvzba_split_reshape_cat on the checkpoint's per-key-head layout; the GDN attention
+      backend's forward_extend (python/sglang/srt/layers/attention/linear/gdn_backend.py) runs
+      causal_conv1d_fn, fused_qkv_split_gdn_prefill and fused_gdn_gating, and TritonGDNKernel.extend
+      runs chunk_gated_delta_rule (two L2 norms, the chunk-local cumsum of g, the fused KK^T solve,
+      recompute_w_u, the chunked state recurrence, which updates the pool in place, and the output
+      kernel); the layer's norm runs fused_norm_gate's layer_norm_gated_fwd_kernel. The model picks
+      FusedRMSNormGated over layernorm_gated.RMSNorm unless prefill uses tc_piecewise CUDA graphs,
+      which ServerArgs disables on ROCm. The model's config gives the silu gate, rms_norm_eps 1e-6
+      and no convolution bias; the SSM state is float32, SGLang's default when the config sets no
+      mamba_ssm_dtype. The stock benchmark this task was traced from also quantized the normalized
+      output with python/sglang/kernels/ops/quantization/fp8_kernel.py; that kernel does not run in
+      this deployment, whose output projection quantizes its input with AITER's HIP per-1x128
+      quantization, so the task ends at the bfloat16 norm output.
+    modifications: >-
+      The kernels are copied unchanged except as listed here. The convolution takes its grid from
+      max_seq_len, the host-side value SGLang derives from extend_seq_lens_cpu. FLA's prepare_chunk_indices and prepare_chunk_offsets build their tables
+      on the host from cu_seqlens; here one small Triton kernel builds them on the device, padded to
+      an upper bound of ceil(tokens / 64) + sequences chunks with entries past their sequence's
+      last chunk, which every chunk kernel already skips or masks. The chunked recurrence and output
+      buffers are sized to that bound. fla's exp and exp2 are tl.exp and tl.math.exp2
+      (FLA_USE_FAST_OPS is unset), dot products use IEEE precision (no TF32 on ROCm), the KK^T solve
+      keeps its autotuned BK and warp counts without the on-disk autotune cache, and the
+      recurrence's single-config autotune is replaced by that config's launch arguments. The host
+      wrappers are reduced to run(), which keeps their launch settings: one warp for the split, and
+      32 rows per program with 4 warps for the norm, which writes straight into out.
+compare:
+  # Overrides justified in README.md ("Comparison").
+  out: {bound: baseline_relative, max_violation_fraction: 1.0e-4}
+  conv_state: {bound: exact}
+  ssm_state: {bound: baseline_relative, k: 8, max_violation_fraction: 1.0e-3}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

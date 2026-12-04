@@ -1,0 +1,133 @@
+schema_version: 3
+description: >-
+  The query side of absorbed multi-head latent attention (MLA) decode for DeepSeek-R1 at tensor
+  parallel 8 (16 query heads per GPU), with an FP8 query and an FP8 latent cache. Each token has a
+  192-wide bfloat16 query per head ([nope 128 | rope 64]), a 512-wide latent kv_latent and a 64-wide
+  k_rope. The nope part is absorbed into the latent space through the per-head FP8 weight w_kc
+  [16, 512, 128] with one per-tensor float32 scale; the rope parts of the query and k_rope get
+  GPT-J style (interleaved-pair) rotary embedding with the bfloat16 cos/sin rows of the token's
+  position. q_out [tokens, 16, 576] is float8_e4m3fn of [q_nope @ (w_kc * w_scale)^T | rope(q_pe)]
+  (no scale), and cache row slot_mapping[t] (distinct slots) is set to float8_e4m3fn of
+  [kv_latent | rope(k_rope)] / kv_scale. Other cache rows keep their value.
+operator:
+  name: mla_q_absorb_rope_cache
+  category: kv_cache
+interface:
+  axes:
+    tokens: {kind: var, min: 1, max: 65536, description: Decode tokens (one per sequence).}
+    num_heads: {kind: const, value: 16, description: Query heads per GPU (DeepSeek-R1's 128 at tensor parallel 8).}
+    nope_dim: {kind: const, value: 128}
+    rope_dim: {kind: const, value: 64}
+    kv_lora_rank: {kind: const, value: 512}
+    max_position: {kind: const, value: 163840, description: "Rows of the cos/sin tables (YaRN: 40 x 4096 positions)."}
+    cache_slots: {kind: const, value: 131072, description: Token slots in the FP8 latent cache.}
+  derived_axes:
+    head_dim: nope_dim + rope_dim
+    cache_dim: kv_lora_rank + rope_dim
+    half_rope: rope_dim // 2
+  inputs:
+    q:
+      kind: tensor
+      shape: [tokens, num_heads, head_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    kv_latent:
+      kind: tensor
+      shape: [tokens, kv_lora_rank]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    k_rope:
+      kind: tensor
+      shape: [tokens, rope_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    w_kc:
+      kind: tensor
+      shape: [num_heads, kv_lora_rank, nope_dim]
+      dtype: float8_e4m3fn
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    w_scale:
+      kind: tensor
+      shape: [1]
+      dtype: float32
+      role: weight
+      distribution: {kind: uniform, low: 0.04, high: 0.08}
+    cos:
+      kind: tensor
+      shape: [max_position, half_rope]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [max_position, half_rope]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    positions:
+      kind: tensor
+      shape: [tokens]
+      dtype: int64
+      role: index
+      distribution: {kind: randint, low: 0, high: 163840}
+    slot_mapping:
+      kind: tensor
+      shape: [tokens]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+    kv_cache:
+      kind: tensor
+      shape: [cache_slots, cache_dim]
+      dtype: float8_e4m3fn
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    kv_scale:
+      kind: tensor
+      shape: [1]
+      dtype: float32
+      role: weight
+      distribution: {kind: uniform, low: 0.5, high: 1.0}
+  outputs:
+    q_out: {shape: [tokens, num_heads, cache_dim], dtype: float8_e4m3fn}
+  mutable: [kv_cache]
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: d9e5ef7ce08ee7045d583aed768cff41aa9210fe
+    path:
+      - aiter/ops/triton/_triton_kernels/gemm/batched/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+      - aiter/ops/triton/gemm/batched/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+      - aiter/ops/triton/configs/gemm/gfx950-BATCHED_GEMM-A8W8-A_PER_TOKEN_GROUP_PREQUANT_W_PER_BATCHED_TENSOR_QUANT-N=512-K=128.json
+      - aiter/ops/triton/_triton_kernels/fusions/fused_kv_cache.py
+      - aiter/ops/triton/fusions/fused_kv_cache.py
+      - aiter/ops/triton/_triton_kernels/kv_cache.py
+      - aiter/ops/triton/_triton_kernels/rope/rope.py
+      - aiter/jit/utils/torch_guard.py
+    license: MIT
+    notes: >-
+      These are the two launches SGLang v0.5.18 (commit 71de97b2) makes for this step when serving
+      DeepSeek-R1 FP8 at TP8 on MI355X with the AITER attention backend: rocm_absorb_q_bmm
+      (python/sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py)
+      runs the batched GEMM, then forward_absorb_rocm_core runs fused_qk_rope_cat_and_cache_mla
+      with an FP8 q_out. The AITER revision above is the one in that image.
+      aiter/jit/utils/torch_guard.py only registers the wrapper as a custom op.
+    modifications: >-
+      Kernels copied with the branches this configuration never takes removed: the GEMM's bias,
+      and in the fused kernel the decode zero-padding outputs, the NeoX and full-width cos/sin
+      variants, the shuffled and FP4 cache layouts, and the extra programs for cache-only tokens
+      (every token here has a query). The launch wrappers are reduced to run(); the GEMM tile
+      config is the gfx950 N=512, K=128 table looked up by token count as AITER's
+      get_gemm_config does. The fused kernel's bfloat16 k_pe_out (the rotated k_rope, which this
+      step does not use) is still written, to a scratch buffer.
+compare:
+  q_out: {bound: baseline_relative}
+  kv_cache: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
