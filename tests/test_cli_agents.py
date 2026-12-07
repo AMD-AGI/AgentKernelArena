@@ -17,8 +17,8 @@ import pytest
 
 AGENTS = ("codex", "claude_code", "cursor")
 DEFAULTS = {
-    "codex": "gpt-6-astra",
-    "claude_code": "claude-fable-5-1",
+    "codex": "gpt-6.2-astra",
+    "claude_code": "claude-fable-5-2",
     "cursor": "composer-2.5",
 }
 
@@ -114,8 +114,12 @@ from pathlib import Path
 if '--version' in sys.argv:
     print(os.environ.get('FAKE_CLI_VERSION', 'fake-cli 1.0'))
     raise SystemExit(0)
+state_homes = [json.loads(arg.split('=', 1)[1]) for arg in sys.argv if arg.startswith('sqlite_home=')]
 record = json.dumps({
     'argv': sys.argv[1:], 'cwd': os.getcwd(),
+    'state_home_modes': [oct(os.stat(path).st_mode & 0o777) if os.path.isdir(path) else None
+                         for path in state_homes],
+    'sqlite_tmpdir': os.environ.get('SQLITE_TMPDIR'),
     'python': os.environ.get('AGENT_KERNEL_ARENA_PYTHON'),
     'memory': os.environ.get('CLAUDE_CODE_DISABLE_AUTO_MEMORY'),
     'sandbox': os.environ.get('IS_SANDBOX'),
@@ -332,6 +336,8 @@ def test_iterations_mode_is_unchanged(launcher, fake_cli):
         assert "--no-session-persistence" in args and "--session-id" not in args
     if name == "codex":
         assert "--ephemeral" in args
+        assert not any(arg.startswith("sqlite_home=") for arg in args)
+        assert runs[0]["sqlite_tmpdir"] == os.environ.get("SQLITE_TMPDIR")
     # One invocation is still recorded through the cost tool.
     assert len(attempt["invocations"]) == 1
     assert attempt["usage"]["input_tokens"] == 100
@@ -378,6 +384,51 @@ def test_time_mode_resumes_the_session_and_counts_cost_once(launcher, fake_cli, 
         assert attempt["usage"] == {"input_tokens": 300, "output_tokens": 30,
                                     "cache_read_input_tokens": 15}
         assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "not_reported"
+
+
+@pytest.mark.parametrize("launcher", ["codex"], indirect=True)
+@pytest.mark.parametrize("mode", [None, "nonzero"])
+def test_codex_resumable_sessions_share_one_private_state_home(launcher, fake_cli, monkeypatch, tmp_path, mode):
+    """Codex resumes a thread only with the state databases of the session that created it.
+
+    A confined agent cannot write the operator's configured ``sqlite_home`` or SQLite's default
+    temporary directory, so the launcher names one directory in the agent's temporary directory for
+    both, for all sessions of a launch.
+    """
+    from src.tools import agent_time_budget
+
+    workspace, _ = fake_cli
+    monkeypatch.setattr(agent_time_budget, "MIN_RESUME_SECONDS", 0)
+    monkeypatch.setattr(agent_time_budget, "MAX_SESSIONS", 3)
+    temporary = tmp_path / "agent tmp"
+    temporary.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temporary))
+    config = {"agent": {"budget_mode": "time", "timeout_seconds": 60}}
+    if mode is None:
+        launcher.launch_agent(config, "unused", str(workspace))
+    else:
+        monkeypatch.setenv("ARENA_TEST_CLI_MODE", mode)
+        with pytest.raises(RuntimeError, match="exited with code 7"):
+            launcher.launch_agent(config, "unused", str(workspace))
+    runs = _invocations(workspace)
+    assert len(runs) == (3 if mode is None else 1)
+    homes = set()
+    for run in runs:
+        args = run["argv"]
+        values = [arg for arg in args if arg.startswith("sqlite_home=")]
+        assert len(values) == 1 and args[args.index(values[0]) - 1] == "-c"
+        # A global option: before the resume subcommand and the prompt separator.
+        assert args.index(values[0]) < args.index("--")
+        assert "resume" not in args or args.index(values[0]) < args.index("resume")
+        homes.add(json.loads(values[0].split("=", 1)[1]))
+        assert run["state_home_modes"] == ["0o700"]
+        # Creating the databases needs a temporary file; SQLite's default directory is not writable either.
+        assert run["sqlite_tmpdir"] == json.loads(values[0].split("=", 1)[1])
+    assert len(homes) == 1
+    home = Path(homes.pop())
+    assert home.parent == temporary and home.name.startswith("aka-codex-state-")
+    # The databases are this launch's only; nothing is left for a later task's agent.
+    assert not home.exists() and not list(temporary.iterdir())
 
 
 @pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)

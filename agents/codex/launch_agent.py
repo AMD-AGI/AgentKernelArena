@@ -6,6 +6,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -170,9 +171,29 @@ def _codex_home(process_env: dict[str, str]) -> Path:
     return Path(process_env.get("CODEX_HOME") or Path(process_env.get("HOME") or Path.home()) / ".codex")
 
 
+def _session_state_home(process_env: dict[str, str]) -> str:
+    """Create the private directory for the SQLite files of one launch's sessions and name it to the CLI.
+
+    Codex records a persisted thread in state databases under ``sqlite_home`` and refuses to resume a
+    thread it has no record of (``thread/resume failed: list_turns is not supported yet``). A confined
+    agent can write only its workspace, its home and the temporary directory, and two defaults lie
+    outside them. The operator's Codex configuration may put ``sqlite_home`` anywhere, for example on a
+    local disk when the home directory is a network filesystem. And creating the databases needs a
+    temporary file, which SQLite puts in ``/var/tmp`` unless ``SQLITE_TMPDIR`` or ``TMPDIR`` names
+    another directory. When it cannot write either one, the CLI runs without state databases and
+    reports nothing. A launch that may resume its session therefore names both locations itself: one
+    directory in the agent's temporary directory, used by this launch's sessions only and removed with
+    the launch. The returned path is passed as ``sqlite_home``; ``SQLITE_TMPDIR`` is set in
+    ``process_env``.
+    """
+    state_home = tempfile.mkdtemp(prefix="aka-codex-state-", dir=process_env.get("TMPDIR") or None)
+    process_env["SQLITE_TMPDIR"] = state_home
+    return state_home
+
+
 def _build_command(
     agent_bin: str, workspace: str, prompt: str | None, config: dict[str, Any],
-    resume_id: str | None = None,
+    resume_id: str | None = None, state_home: str | None = None,
 ) -> list[str]:
     """Build literal argv; None selects stdin prompt transport without a shell."""
     cmd = [
@@ -183,6 +204,8 @@ def _build_command(
     if not resumes_sessions(resolve_budget_mode(config)):
         cmd.append("--ephemeral")
     cmd.extend(["-c", "features.memories=false", "--cd", workspace])
+    if state_home:
+        cmd.extend(["-c", f"sqlite_home={json.dumps(state_home)}"])
     if config.get("model"):
         cmd.extend(["--model", config["model"]])
     if config.get("effort"):
@@ -366,8 +389,6 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     configured_model = agent_config.get("model")
     configured_effort = agent_config.get("effort")
 
-    cmd = _build_command(codex_bin, workspace, None, agent_config)
-
     logger.info("Codex Preflight")
     logger.info(f"  codex_binary: {codex_bin}")
     logger.info(f"  codex_version: {_get_codex_version(codex_bin, process_env)}")
@@ -382,10 +403,6 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     logger.info(f"  budget: {budget_mode} (timeout {agent_config.get('timeout_seconds')}s)")
     if agent_token_budget.active() is not None:
         logger.info("  token usage: per response, from the session file under %s", _codex_home(process_env) / "sessions")
-    logger.info("Running command: %s <stdin prompt>", shlex.join(cmd))
-    logger.info("=" * 80)
-    logger.info("Agent Output (streaming):")
-    logger.info("=" * 80)
 
     timeout_seconds = int(agent_config.get("timeout_seconds", 600))
     stdout_lines: list[str] = []
@@ -397,7 +414,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
         started = time.monotonic()
         # Continuations use the same stdin prompt transport as the first session.
         run_cmd = cmd if resume_id is None else _build_command(
-            codex_bin, workspace, None, agent_config, resume_id)
+            codex_bin, workspace, None, agent_config, resume_id, state_home)
         if resume_id is not None:
             logger.info("Resuming command: %s <stdin prompt>", shlex.join(run_cmd))
             session_usage.follow(resume_id, resumed=True)
@@ -498,12 +515,23 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
 
     # In a token-budget task: usage per response from the session file; the turn report comes too late.
     session_usage = _SessionUsage(agent_token_budget.active(), _codex_home(process_env), logger)
+    # A thread can be resumed only with the state databases of the session that created it.
+    state_home = _session_state_home(process_env) if resumes_sessions(budget_mode) else None
     try:
+        cmd = _build_command(codex_bin, workspace, None, agent_config, state_home=state_home)
+        if state_home:
+            logger.info("  session state: %s (sqlite_home and SQLITE_TMPDIR; removed after this launch)", state_home)
+        logger.info("Running command: %s <stdin prompt>", shlex.join(cmd))
+        logger.info("=" * 80)
+        logger.info("Agent Output (streaming):")
+        logger.info("=" * 80)
         runs = run_sessions(
             invoke, mode=budget_mode, prompt=prompt, timeout_seconds=timeout_seconds, logger=logger,
         )
     finally:
         session_usage.close()
+        if state_home:
+            shutil.rmtree(state_home, ignore_errors=True)
 
     output = "\n".join(stdout_lines)
     if stderr_lines:

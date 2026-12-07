@@ -1,54 +1,62 @@
 # CLI agent defaults and verification
 
-Verified on **2026-09-15**, using the installed Linux x86-64 CLIs and the
+Verified on **2026-12-07**, using the installed Linux x86-64 CLIs and the
 authenticated accounts available to the maintainer. This is a dated verification
 record, not a promise that every account or provider has the same model access.
-The executable defaults remain in each agent's `agent_config.yaml`.
+The executable defaults remain in each agent's `agent_config.yaml`; when this
+page and a configuration file disagree, the file is what runs.
 
 ## Defaults and model evidence
 
 | Integration | Selected model | Effort | CLI tested | Evidence |
 | --- | --- | --- | --- | --- |
-| [Codex](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/codex/agent_config.yaml) | `gpt-6-astra` | `xhigh` | `codex-cli 0.154.0` | Official model documentation, local app-server `model/list`, successful inference and file-write smoke |
-| [Claude Code](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/claude_code/agent_config.yaml) | `claude-fable-5-1` | `max` | `2.1.272` | Official model configuration documentation, inference reporting this exact model, successful file-write smoke |
-| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `composer-2.5` | Model-defined | `2026.09.10-fd3934a` | Account's `cursor-agent models` listing, inference reporting Composer 2.5, successful file-write smoke |
+| [Codex](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/codex/agent_config.yaml) | `gpt-6.2-astra` | `xhigh` | `codex-cli 0.174.0` | The CLI's model catalog (`codex debug models`); a session and a resumed session through the launcher's argv in the Docker worker environment |
+| [Claude Code](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/claude_code/agent_config.yaml) | `claude-fable-5-2` | `max` | `2.1.337` | Official model configuration documentation; a session and a resumed session through the launcher's argv, both reporting this exact model |
+| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `composer-2.5` | Model-defined | `2026.09.10-fd3934a` | Carried over from the 2026-09-15 record; not re-verified by a live call (see below) |
 
-Codex moves from `gpt-5.5` to `gpt-6-astra` while preserving `xhigh`. The installed
-CLI's model discovery returned `low`, `medium`, `high`, `xhigh`, `max`, and
-`ultra` for Astra; `xhigh` is no longer the maximum. OpenAI's migration guidance
-supports retaining the existing effort. This integration uses the CLI's
-`model_reasoning_effort` setting, not a nonexistent `--effort` flag.
-[Models](https://learn.chatgpt.com/docs/models),
-[Astra migration guidance](https://developers.openai.com/api/docs/guides/latest-model/gpt-6-astra.md#migration-quickstart).
+Codex moves from `gpt-6-astra` to `gpt-6.2-astra` and keeps `xhigh`. The CLI's
+catalog describes the new model as the most capable one for complex coding and
+lists the earlier default as the previous generation. It offers `low`, `medium`,
+`high`, `xhigh`, `max`, and `ultra` for this model; `xhigh` is not the maximum,
+and the catalog's own default effort for it is `low`. This integration uses the
+CLI's `model_reasoning_effort` setting, not a nonexistent `--effort` flag.
+[Models](https://learn.chatgpt.com/docs/models).
 
-Claude moves from Sonnet 5 to Fable 5.1 while preserving `max`. Both
-`claude-opus-5` and `claude-fable-5-1` succeeded in live probes; Fable 5.1 is the
-newer, more capable option documented at verification time, so the user-supplied
-"Opus 5" hint was not treated as an immutable model requirement. Fable 5.1 needs
-Claude Code 2.1.257 or later. This is a model-tier change and can materially
-increase cost; use a run-level override and, if desired, `max_budget_usd` for
-budgeted experiments. It must not silently fall back to another model if access
-is unavailable. Provider-managed content fallback can still occur; inspect the
-returned `modelUsage` and transcript for the actual models used.
+Claude moves from Fable 5.1 to Fable 5.2 and keeps `max`. Fable 5.2 needs
+Claude Code 2.1.321 or later. The integration must not silently fall back to
+another model if access is unavailable. Provider-managed content fallback can
+still occur; inspect the returned `modelUsage` and transcript for the actual
+models used. This is the most expensive model tier; use a run-level override
+and, if desired, `max_budget_usd` for budgeted experiments.
 [Claude model configuration](https://code.claude.com/docs/en/model-config).
 
-Cursor keeps its already-current Composer default. The account model list also
-included `claude-opus-5-thinking-high`, `claude-sonnet-5-thinking-high`, and
-`gpt-5.6-sol-high`. The documentation's model marketing names are not necessarily
-CLI IDs. Use the installed CLI's account-specific listing to select IDs; do not
-assume the same OpenAI/Anthropic ID is accepted by Cursor.
-[Cursor CLI](https://cursor.com/cli),
-[CLI parameters](https://cursor.com/docs/cli/reference/parameters).
+Cursor keeps its Composer default. It could not be re-verified by a live call:
+the CLI's status command reported a login where the checks ran, but a session
+ended with `Authentication required`.
+The documentation's model marketing names are not necessarily CLI IDs. Use the
+installed CLI's account-specific `cursor-agent models` listing to select IDs; do
+not assume that an ID another provider's CLI accepts is accepted by Cursor. The
+`cursor.com/docs/cli` pages cited by the earlier revision of this record no
+longer describe the `cursor-agent` command; the installed CLI's `--help` is the
+reference for the options the launcher uses.
+[Cursor CLI](https://cursor.com/cli).
+
+DeepSeek Harness pins its CLI version and documents its model and provider
+settings in the
+[DeepSeek guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md).
+It was not re-verified for this record: the pinned version was not installed
+where the checks ran. Newer releases of that CLI change its configuration format,
+so moving the pin needs its own qualification.
 
 ## Run-level overrides
 
-The three launchers now read known settings from the run config's `agent`
-mapping, with precedence over their agent-local defaults:
+The three launchers read known settings from the run config's `agent` mapping,
+with precedence over their agent-local defaults:
 
 ```yaml
 agent:
   template: codex
-  model: gpt-5.6-terra
+  model: gpt-6.2-sol
   effort: medium
   timeout_seconds: 3600
   max_iterations: 3
@@ -57,17 +65,19 @@ agent:
 `model`, `timeout_seconds`, `max_iterations`, and `python_path` apply to all
 three integrations. `effort` applies to Codex and Claude. Claude additionally
 accepts an optional positive finite `max_budget_usd`, forwarded to its print-mode
-CLI. This limit is not a run-wide cap across multiple tasks. In `time` budget
-mode it applies to each resumed process separately. `max_iterations` is
-prompt guidance, not a CLI-enforced turn limit. `budget_mode` (`iterations` by
-default, or `time`) applies to all three; see
-[Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets).
-An explicit `model: null` omits
-the model argument and delegates selection to the CLI; omitting the field uses
-Arena's checked-in default. Explicit `effort: null` similarly omits that flag.
+CLI. This limit is not a run-wide cap across multiple tasks; in the `time` and
+`tokens` budget modes it applies to each resumed process separately.
+`max_iterations` is prompt guidance, not a CLI-enforced turn limit.
+`budget_mode` (`iterations` by default, `time`, or `tokens`) applies to all
+three; see
+[Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets)
+and [Token budgets](../how-to/agents.md#token-budgets).
+An explicit `model: null` omits the model argument and delegates selection to
+the CLI; omitting the field uses Arena's checked-in default. Explicit
+`effort: null` similarly omits that flag.
 
 DeepSeek Harness also supports `budget_mode`, with its own model/provider
-settings described in the [DeepSeek guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md).
+settings described in its guide.
 
 All three CLI prompts also expose the resolved per-invocation time budget and
 ask the agent to retain its best implementation at the declared delivery paths,
@@ -75,15 +85,12 @@ allow time for its required checks, and finish within that budget. This is
 guidance, not a guarantee of timely delivery. The subprocess timeout still
 applies independently, and Arena still checks the files actually delivered.
 An agent timeout and a passing retained candidate are recorded separately;
-scratch experiments alone are not a delivered implementation. This guidance
-was added after real Claude runs exhausted a 1,800-second budget while tuning
-temporary files, including one whose final HIP target remained empty. Those
-historical failures remain recorded; new runs must qualify the changed prompt.
+scratch experiments alone are not a delivered implementation.
 
 ```yaml
 agent:
   template: claude_code
-  model: claude-opus-5
+  model: claude-opus-5-5
   effort: high
   max_budget_usd: 5
 ```
@@ -94,16 +101,13 @@ the account's model list:
 ```yaml
 agent:
   template: cursor
-  model: claude-opus-5-thinking-medium
+  model: <variant id from cursor-agent models>
 ```
 
 An `agent.effort` setting for Cursor raises a configuration error instead of
-being silently ignored. The installed CLI help also advertises bracket syntax
-such as `claude-opus-4-8[context=1m,effort=high,fast=false]`. Arena forwards such
-IDs literally, but their acceptance depends on the CLI/backend model catalog:
-the live probe `claude-opus-5[context=1m,effort=medium,fast=false]` was rejected
-with exit 1 and `Cannot use this model`. Do not construct IDs from marketing
-names or assume that the advertised bracket feature works for every model.
+being silently ignored. Arena forwards a model ID literally, including the
+bracket syntax the CLI help advertises; its acceptance depends on the
+CLI/backend model catalog. Do not construct IDs from marketing names.
 `composer-2.5` does not acquire an effort knob merely because other models
 support one.
 
@@ -119,42 +123,48 @@ stdin; Cursor receives a literal prompt argument:
 
 ```text
 codex exec --json --dangerously-bypass-approvals-and-sandbox
-  --skip-git-repo-check --ephemeral -c features.memories=false
+  --skip-git-repo-check [--ephemeral] -c features.memories=false
   --cd <workspace> --model <model>
-  -c 'model_reasoning_effort="<effort>"' -- -
+  -c 'model_reasoning_effort="<effort>"' [resume <thread id>] -- -
 
 claude --print --verbose --output-format stream-json
   --include-partial-messages --permission-mode bypassPermissions
-  --no-session-persistence --model <model> --effort <effort>
+  (--no-session-persistence | --session-id <id> | --resume <id>)
+  --model <model> --effort <effort>
   [--max-budget-usd <budget>] --input-format text
 
 cursor-agent --force --print --output-format stream-json
   --stream-partial-output --trust --workspace <workspace>
-  --model <model> -- <prompt>
+  --model <model> [--resume <id>] -- <prompt>
 ```
+
+In the default `iterations` mode a task is one process, and Codex and Claude do
+not record the session (`--ephemeral`, `--no-session-persistence`). The `time`
+and `tokens` modes keep the session so that it can be continued: Codex runs
+without `--ephemeral` and a continuation adds `resume <thread id>`; Claude
+starts with `--session-id` and continues with `--resume`; Cursor continues with
+`--resume`. See
+[Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets).
 
 These are displayed across multiple lines for readability; launchers construct
 argv lists, not shell command strings. Each resolved executable is invoked
 directly, including paths with spaces. For stdin, the launcher passes a seekable
 anonymous file containing the complete prompt. This avoids command-line size
 limits and pipe-write stalls before timeout supervision starts. The same
-transport is used by the QA auditor's model review. Subprocess tests cover large Unicode
-prompts; the historical live probes below predate this transport change.
+transport is used by the QA auditor's model review.
 Claude receives `IS_SANDBOX=1` and
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` through its subprocess environment. Existing
 permissive tool execution is retained for Arena's controlled runtime; it does
 not turn a privileged container into a security sandbox. Cursor's `--trust`
 applies to the prepared task workspace to avoid a headless trust prompt.
-[Claude CLI reference](https://code.claude.com/docs/en/cli-reference),
-[Cursor headless execution](https://cursor.com/docs/cli/headless).
+[Claude CLI reference](https://code.claude.com/docs/en/cli-reference).
 
 All three retain the framework Python environment, report the CLI version and
 resolved model settings, and capture streaming output. The launch command log
 omits the prompt body and never dumps authentication files or environment values.
-Codex and Claude disable persistent session recording for these one-shot runs;
-Arena's own logs and candidate files remain available. Persistent learned-memory
-disabling already present for Codex and Claude is preserved; these options do
-not disable every user-configured plugin, MCP server, or instruction source.
+Persistent learned-memory disabling for Codex and Claude is preserved; these
+options do not disable every user-configured plugin, MCP server, or instruction
+source.
 
 A nonzero CLI exit, terminal failure event, or timeout raises an error rather
 than returning as successful agent execution. Timeouts and interrupted waits
@@ -165,62 +175,43 @@ alone never establishes kernel correctness or performance.
 
 ## Verification performed
 
-No CLI installation, login state, task source, or GPU job was changed for these
-checks. Version/help inspection used:
+The checks ran on an MI355X cluster node in the Docker runner's worker
+environment: the default image, a private worker home copied from the host's
+CLI state, and the launchers' own argv (`_build_command` in each
+`agents/<agent_name>/launch_agent.py`). They did no GPU work.
 
-```bash
-codex --version
-codex exec --help
-claude --version
-claude --help
-cursor-agent --version
-cursor-agent --help
-cursor-agent models
-```
+Before the checks the CLIs were updated with their vendors' installers: Codex
+from 0.162.0 to the 0.174.0 standalone release, and Claude Code from 2.1.303 to
+2.1.337 (`claude install <version>`). `cursor-agent` was left at its version.
 
-Codex discovery used the installed `codex app-server --stdio`: after
-`initialize`/`initialized`, request `model/list` with `includeHidden: false`.
-Only model IDs and supported effort metadata were retained. It returned
-`gpt-6-astra` as the default and also listed `gpt-5.6-sol`, `gpt-5.6-terra`, and
-`gpt-5.6-luna`.
-[App-server protocol](https://learn.chatgpt.com/docs/app-server).
-
-Live probes used independent temporary directories, an instruction to return
-`ARENA_CLI_OK` without tools, and a 90- or 120-second external timeout. Codex used
-read-only mode, `--ignore-user-config`, and `--ephemeral`. Claude used print mode,
-`--tools ''`, `--strict-mcp-config`, `--setting-sources ''`, disabled hooks,
-`--no-session-persistence`, and a USD 1 per-request CLI budget. Cursor used ask
-mode. Only selected result/model/usage fields were retained, not raw auth or
-account details.
+Each probe is one persisted session and a continuation of it, as a `time` or
+`tokens` budget runs them, with a prompt that asks for a one-word reply and no
+tool use. Only exit codes, event types, model names, usage counters and the
+CLIs' error output were kept.
 
 | Probe | Observation |
 | --- | --- |
-| Codex `gpt-6-astra`, `xhigh` | Exit 0, exact token, 14.16 s; `turn.completed` reported 9 output tokens |
-| Codex `gpt-5.6-terra`, `medium` | Exit 0, exact token, 13.36 s; medium-effort option for subsequent validator runs |
-| Claude `claude-opus-5`, `max` | Exit 0, exact token; assistant and usage named `claude-opus-5`; 2.23 s |
-| Claude `claude-fable-5-1`, `max` | Exit 0, exact token; assistant and usage named `claude-fable-5-1`; 2.67 s |
-| Cursor `composer-2.5` | Exit 0, exact token; init model `Composer 2.5`; 6.87 s |
-| Cursor `claude-opus-5-thinking-medium` | Exit 0, exact token; init model `Claude Opus 5 300K Medium`; 6.98 s |
-| Cursor parameterized Opus 5 ID above | Exit 1, `Cannot use this model`, 1.60 s; no inference success claimed |
+| Codex `gpt-6.2-astra`, `xhigh`, CLI 0.174.0 | Session exit 0 in 6.2 s, continuation exit 0 in 10.3 s; `turn.completed` reported 6 and then 12 output tokens for the thread |
+| Codex `gpt-6.2-astra`, `low`, CLI 0.174.0 | Session and continuation exit 0 (9.5 s and 4.8 s) |
+| Codex `gpt-6.2-astra`, CLI 0.162.0 | The service refused the model (`model_not_found`). The default needs a newer CLI than 0.162.0; 0.174.0 is the version tested |
+| Codex under the [agent sandbox](../how-to/agents.md#agent-sandbox), CLI 0.174.0, before the launcher named the CLI's SQLite locations | Session exit 0; continuation exit 1, `thread/resume failed: list_turns is not supported yet`. CLI 0.162.0 had failed the same way in a task run with the earlier default model |
+| Codex under the agent sandbox with the launcher's state directory, CLI 0.174.0, `low` and `xhigh` | Session and continuation exit 0 (6.3 s and 3.9 s; 6.9 s and 6.8 s); the thread is recorded in the state database |
+| Claude `claude-fable-5-2`, `max`, CLI 2.1.337 | Session and continuation exit 0 (4.9 s and 3.6 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-fable-5-2` |
+| Claude under the agent sandbox, CLI 2.1.337 | Session and continuation exit 0 (4.4 s and 3.8 s) with the same session ID |
+| Cursor `composer-2.5` | Not verified: exit 1, `Authentication required` |
 
-The Cursor listing labeled the Opus variant as 1M Thinking, while the live init
-event used the 300K Medium label above. Neither the short smoke nor the model
-name establishes an effective context-window guarantee; retain actual runtime
-metadata when comparing agents.
-
-Claude's probe summaries reported list-price estimates of USD 0.029304 for Opus
-and USD 0.074814 for Fable, including small Haiku utility calls. These are not
-subscription invoices or estimates for GPU optimization workloads.
-
-The updated **real Arena launch functions** were then exercised with their
-default models/efforts and a minimal prompt builder replacing only task prompt
-construction. Each agent had to create `smoke_result.txt` containing exactly
-`ARENA_ADAPTER_OK\n`. All three files were independently checked; the launchers
-also returned the token. Codex completed in 8.59 s, Claude in 7.40 s, and Cursor
-in 10.73 s. Each had `timeout_seconds: 120` and `max_iterations: null`; Claude
-also had `max_budget_usd: 1`. This checks actual argv, authentication, streaming,
-workspace selection, and a file-writing tool call, not the task evaluator or
-GPU kernels.
+Under the agent sandbox a Codex session could not be continued until the
+launcher named the CLI's SQLite locations. The CLI keeps a thread's record in
+state databases, and it ran without them, saying so only with `RUST_LOG=warn`.
+The operator's configuration placed `sqlite_home` in a directory the sandbox
+does not grant. With a writable `sqlite_home` the databases still could not be
+created (`while executing migration 23: ... unable to open database file`):
+SQLite needed a temporary file and tried `/var/tmp`, where a system-call trace
+showed the open refused with `EACCES`. A launch that may continue its session
+now passes one private directory as `sqlite_home` and `SQLITE_TMPDIR`; see
+[Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets).
+The continuation also succeeded with `TMPDIR=/tmp` in place of
+`SQLITE_TMPDIR`.
 
 CPU regression command:
 
@@ -228,15 +219,17 @@ CPU regression command:
 python3 -m pytest -q tests/test_cli_agents.py
 ```
 
-The focused suite passed **68 tests**. It covers model/effort overrides,
-literal argv and paths with
-spaces, malformed settings, optional spending limits, explicit CLI errors,
-failure events with exit code zero, and timeout cleanup of an actual child
-process. It uses fake CLIs and requires no credentials or GPU. The test
-environment was CPython 3.12.3, pytest 9.1.1, and PyYAML 6.0.3 in an isolated
-temporary virtual environment. Live checks are not run by pytest.
+The focused suite passed **93 tests**. It covers model/effort overrides,
+literal argv and paths with spaces, malformed settings, optional spending
+limits, explicit CLI errors, failure events with exit code zero, timeout
+cleanup of an actual child process, session continuation in the `time` mode
+and the private SQLite directory of a Codex launch. It uses fake CLIs and
+requires no credentials or GPU. The test environment was CPython 3.12.15,
+pytest 9.2.0, and PyYAML 6.0.4 in an isolated virtual environment. Live checks
+are not run by pytest.
 
-Full Docker/GPU optimization, schema-v2 task prompting, task-validator coverage,
-and the requested multi-agent task matrix belong to the integration validation.
-This record does not claim those checks passed or establish model-quality
-rankings from short smoke requests.
+These probes establish that the selected models answer through the launchers'
+commands and that a session can be continued. They are not task runs: prompt
+construction, the evaluator and GPU kernels are covered by the integration
+validation of the change that carries this record, and short requests say
+nothing about model quality.

@@ -127,6 +127,13 @@ declared paths either way.
 To resume, `time` mode keeps the provider's session state: Claude Code runs
 with `--session-id` instead of `--no-session-persistence`, and Codex runs
 without `--ephemeral`. Those CLIs write state to their own home directories.
+Codex resumes a thread only with the state databases of the session that
+created it, and a [confined agent](#agent-sandbox) may be unable to create
+them. Their location (`sqlite_home`) comes from the operator's Codex
+configuration, and creating them needs a temporary file, which SQLite puts in
+`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names another directory. The
+launcher therefore gives every session of one launch a private directory under
+the agent's temporary directory for both, and removes it afterwards.
 DeepSeek Harness keeps one isolated `DSH_HOME` per task launch and passes the
 opening JSON event's session ID through `--session-id` on each continuation.
 Its continuations retain the same task directory and home, with separate
@@ -288,6 +295,12 @@ A confined agent:
 | Read the frozen baseline workspace and the framework's agent context files | Write the baseline workspace or the framework's task-session state |
 | Read and execute everything outside the checkout except `/dev` | Open device nodes other than the terminal, null/random and GPU devices |
 | Use the network | |
+
+`/tmp` is the only temporary directory a confined agent can write. A program
+that prefers another one has to be told: SQLite creates its temporary files in
+`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names a directory (the Docker
+runner sets neither in the worker container), and fails with `unable to open
+database file` when it needs one.
 
 The framework writes one policy per task launch into the task-session state
 directory. Each launcher starts its CLI through `src/agent_sandbox.py`, which

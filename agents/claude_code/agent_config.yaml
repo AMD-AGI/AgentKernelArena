@@ -2,9 +2,9 @@ max_iterations: 3
 timeout_seconds: 3600
 python_path: null
 # Verified model and CLI evidence: docs/reference/agent-model-defaults.md.
-# Fable 5.1 requires Claude Code >= 2.1.257 and account access.
+# Fable 5.2 requires Claude Code >= 2.1.321 and account access.
 # Run config agent.model / agent.effort override these defaults.
-model: claude-fable-5-1
+model: claude-fable-5-2
 # Preserve the previous effort setting. Supported: low | medium | high | xhigh | max.
 effort: max
 # Optional per-invocation CLI spending limit; no implicit model fallback.
