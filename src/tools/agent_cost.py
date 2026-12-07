@@ -103,6 +103,7 @@ def normalize_report(
     cost_scope: str | None = None,
     usage: Any = None,
     usage_scope: str | None = None,
+    usage_convention: str | None = None,
     session_id: Any = None,
     source: Any = None,
     model: Any = None,
@@ -114,6 +115,11 @@ def normalize_report(
 
     ``complete=False`` marks reported values as a lower bound, for example
     when the provider may have spent more after its last report.
+    ``usage_convention`` says how the provider's token fields add up
+    (``agent_token_budget.CONVENTIONS``): ``cache_separate`` reports cache reads
+    and writes beside ``input_tokens``, ``cache_included`` includes cached tokens
+    in ``input_tokens`` and reasoning tokens in ``output_tokens``. A token budget
+    counts only reports that state it.
     """
     for name, scope in (("cost_scope", cost_scope), ("usage_scope", usage_scope)):
         if scope is not None and scope not in SCOPES:
@@ -125,6 +131,7 @@ def normalize_report(
         "cost_scope": cost_scope,
         "usage": normalized_usage or None,
         "usage_scope": usage_scope,
+        "usage_convention": usage_convention if usage_convention in ("cache_separate", "cache_included") else None,
         "session_id": _text(session_id),
         "source": _text(source),
         "model": _text(model),
@@ -140,12 +147,21 @@ def report_agent_usage(**report: Any) -> None:
     Never raises: a malformed provider value must not fail the agent.
     """
     collector = _ACTIVE.get()
-    if collector is None:
-        return
     try:
-        collector.invocations.append(normalize_report(**report))
+        normalized = normalize_report(**report)
     except Exception as exc:  # noqa: BLE001 - cost reporting is best effort
-        collector.report_errors.append(f"{type(exc).__name__}: {exc}"[:_STRING_LIMIT])
+        if collector is not None:
+            collector.report_errors.append(f"{type(exc).__name__}: {exc}"[:_STRING_LIMIT])
+        return
+    if collector is not None:
+        collector.invocations.append(normalized)
+    try:
+        # A token-budget task also counts what the launcher reports (agent_token_budget).
+        from .agent_token_budget import observe_report
+        observe_report(normalized)
+    except Exception as exc:  # noqa: BLE001 - never fail the agent on a report
+        if collector is not None:
+            collector.report_errors.append(f"{type(exc).__name__}: {exc}"[:_STRING_LIMIT])
 
 
 def _aggregate(values: list[tuple[str, str | None, float | None, bool]]) -> tuple[float | None, str]:

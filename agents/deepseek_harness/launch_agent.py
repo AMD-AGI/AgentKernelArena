@@ -18,14 +18,31 @@ import yaml
 from agents import register_agent
 from agents.run_budget import append_run_budget
 from src.agent_sandbox import wrap_command
+from src import model_gateway
 from src.module_registration import AgentType, load_prompt_builder
 from src.process_control import stop_process_group as _stop_process_group
-from src.prompts.agent_budget import time_budget_guidance
 from src.runtime_env import build_subprocess_env
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions, wait_for_process,
+    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, resumes_sessions,
+    run_sessions, wait_for_process,
 )
+
+
+# The endpoint the CLI uses when neither base_url nor DEEPSEEK_BASE_URL names one. Only the protocol
+# whose default is known is listed; the other is routed through the model gateway only with an
+# explicit endpoint.
+_DEFAULT_ENDPOINTS = {"chat-completions": "https://api.deepseek.com"}
+
+
+def _route_through_gateway(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    """Point the provider at the task's model gateway (``budget_mode: tokens``), when its endpoint is known."""
+    upstream = config.get("base_url") or env.get("DEEPSEEK_BASE_URL") or _DEFAULT_ENDPOINTS.get(config["protocol"])
+    local = model_gateway.endpoint(upstream) if upstream else None
+    if local is None:
+        return config
+    model_gateway.reach_directly(env)
+    return {**config, "base_url": local, "model_gateway_upstream": upstream}
 
 
 def _load_config(eval_config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -153,6 +170,7 @@ def _session_id(lines: list[str]) -> str | None:
 def _run(
     command: list[str], workspace: Path, state: Path,
     env: dict[str, str], timeout: float, logger: logging.Logger, model: str | None = None,
+    usage_convention: str | None = None,
 ) -> tuple[str, SessionOutcome]:
     """Run one headless process and stop its tool children before returning."""
     started = time.monotonic()
@@ -192,7 +210,7 @@ def _run(
         for thread in threads:
             thread.join(timeout=5)
         report_agent_usage(
-            usage=_final_usage(outputs["stdout"]), usage_scope="invocation",
+            usage=_final_usage(outputs["stdout"]), usage_scope="invocation", usage_convention=usage_convention,
             session_id=_session_id(outputs["stdout"]),
             source="deepseek_harness --json final", model=model, timed_out=timed_out,
             seconds=time.monotonic() - started,
@@ -213,8 +231,9 @@ def launch_agent(eval_config: dict, task_config_dir: str, workspace: str) -> str
     root = Path(workspace).resolve(strict=True)
     builder = load_prompt_builder(AgentType.DEEPSEEK_HARNESS, logger)
     prompt = builder(task_config_dir, str(root), eval_config, logger)
-    if config["budget_mode"] == "time":
-        prompt = prompt.rstrip() + time_budget_guidance()
+    open_ended = open_ended_guidance(config["budget_mode"])
+    if open_ended:
+        prompt = prompt.rstrip() + open_ended
     else:
         prompt += f"\n\nFor this optimization, iterate up to {config['max_iterations']} versions."
     prompt += (
@@ -226,10 +245,11 @@ def launch_agent(eval_config: dict, task_config_dir: str, workspace: str) -> str
     state = Path(tempfile.mkdtemp(prefix=".deepseek_harness-", dir=root))
     env["DSH_HOME"] = str(state / "home")
     patch_path = state / "cordis.patch.yml"
+    endpoint_override = bool(config.get("base_url") or env.get("DEEPSEEK_BASE_URL"))
+    config = _route_through_gateway(config, env)
     patch_path.write_text(yaml.safe_dump(_patch(config), sort_keys=False), encoding="utf-8")
     (state / "invocation.json").write_text(json.dumps({
-        "cli_version": version, "agent_config": config,
-        "endpoint_override": bool(config.get("base_url") or env.get("DEEPSEEK_BASE_URL")),
+        "cli_version": version, "agent_config": config, "endpoint_override": endpoint_override,
     }, indent=2) + "\n", encoding="utf-8")
     logger.info("DeepSeek Harness version=%s model=%s state=%s", version, config["model"], state)
     outputs: list[str] = []
@@ -238,7 +258,7 @@ def launch_agent(eval_config: dict, task_config_dir: str, workspace: str) -> str
         # Preserve the original iterations-mode artifact paths. Each time-mode
         # invocation gets its own prompt/logs and uses the same isolated home.
         invocation = state
-        if config["budget_mode"] == "time":
+        if resumes_sessions(config["budget_mode"]):
             invocation = state / f"session-{len(outputs) + 1:04d}"
             invocation.mkdir()
             (invocation / "invocation.json").write_text(json.dumps({
@@ -248,7 +268,9 @@ def launch_agent(eval_config: dict, task_config_dir: str, workspace: str) -> str
         command = [binary, "--profile", "headless", "--patch", str(patch_path), "--json"]
         if resume_id is not None:
             command.extend(["--session-id", resume_id])
-        output, outcome = _run(command, root, invocation, env, timeout, logger, model=config["model"])
+        # The usage fields follow the wire protocol the CLI speaks to the provider.
+        output, outcome = _run(command, root, invocation, env, timeout, logger, model=config["model"],
+                               usage_convention="cache_separate" if config["protocol"] == "messages" else "cache_included")
         outputs.append(output)
         if resume_id is not None and outcome.session_id not in (None, resume_id):
             raise RuntimeError(f"DeepSeek Harness resumed a different session; see {invocation}")

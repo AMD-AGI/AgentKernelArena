@@ -15,11 +15,12 @@ from agents.run_budget import append_run_budget
 from src.agent_sandbox import wrap_command
 from src.module_registration import AgentType, load_prompt_builder
 from src.process_control import stop_process_group as _stop_process
-from src.prompts.agent_budget import iteration_budget_guidance, time_budget_guidance
+from src.prompts.agent_budget import iteration_budget_guidance
 from src.runtime_env import PYTHON_ENV_VAR, build_subprocess_env
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions, wait_for_process,
+    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, run_sessions,
+    wait_for_process,
 )
 
 
@@ -93,8 +94,9 @@ def integrate_agent_config(prompt, agent_config: dict[str, Any], python_path: st
     """
     Integrate agent config into prompt.
     """
-    if resolve_budget_mode(agent_config) == "time":
-        prompt = prompt.rstrip() + time_budget_guidance()
+    open_ended = open_ended_guidance(resolve_budget_mode(agent_config))
+    if open_ended:
+        prompt = prompt.rstrip() + open_ended
     else:
         guidance = iteration_budget_guidance(agent_config.get("max_iterations"))
         if guidance:
@@ -170,6 +172,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
         # Cursor reports token usage for the turn on its result event and no dollars.
         report_agent_usage(
             cost_usd=None, usage=result_info.get("usage"), usage_scope="invocation",
+            # Cursor names cache reads and writes beside its input tokens.
+            usage_convention="cache_separate",
             session_id=session_id, source="cursor-agent stream-json result",
             model=result_info.get("model") or configured_model, timed_out=timed_out, seconds=seconds,
         )

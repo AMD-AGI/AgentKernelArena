@@ -1,6 +1,8 @@
 # Copyright(C) [2026] Advanced Micro Devices, Inc. All rights reserved.
 import json
 import logging
+import math
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,11 +20,13 @@ from agents.stream_log import StreamLog
 from src.agent_sandbox import wrap_command
 from src.module_registration import AgentType, load_prompt_builder
 from src.process_control import stop_process_group as _stop_process
-from src.prompts.agent_budget import iteration_budget_guidance, time_budget_guidance
+from src.prompts.agent_budget import iteration_budget_guidance
 from src.runtime_env import build_subprocess_env
+from src.tools import agent_token_budget
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions, wait_for_process,
+    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, resumes_sessions,
+    run_sessions, wait_for_process,
 )
 
 
@@ -49,6 +53,123 @@ def _load_agent_config(eval_config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
+class _SessionUsage:
+    """Feeds the task's token meter from the session file Codex keeps for a thread, one response at a time.
+
+    ``codex exec --json`` prints usage only when a turn ends. The session file
+    (``$CODEX_HOME/sessions/<date>/rollout-<time>-<thread id>.jsonl``) gets a ``token_count`` event after
+    every model response, with the thread's running total; what a response used is the difference from
+    the total before it. The file of a resumed thread begins with the responses of its earlier sessions,
+    which were counted then. Without a token budget (``meter`` is ``None``) this does nothing.
+    """
+
+    POLL_SECONDS = 0.5
+    FIND_ATTEMPTS = 40
+
+    def __init__(self, meter: agent_token_budget.TokenMeter | None, home: Path, logger: logging.Logger) -> None:
+        self._meter, self._root, self._logger = meter, Path(home) / "sessions", logger
+        self._lock = threading.Lock()
+        self._thread_id: str | None = None
+        self._path: Path | None = None
+        self._offset, self._tail, self._attempts = 0, b"", 0
+        self._total: dict[str, float] = {}
+        self._stop = threading.Event()
+        self._poller: threading.Thread | None = None
+        if meter is not None:
+            self._poller = threading.Thread(target=self._poll_until_closed, daemon=True)
+            self._poller.start()
+
+    def follow(self, thread_id: str, *, resumed: bool) -> None:
+        """Follow ``thread_id`` from here on. For a resumed thread call this before the session starts:
+        what its file holds by then is where counting begins."""
+        if self._meter is None or not _THREAD_ID.fullmatch(thread_id):
+            return
+        with self._lock:
+            if thread_id == self._thread_id:
+                return
+            self._thread_id, self._path = thread_id, None
+            self._offset, self._tail, self._attempts, self._total = 0, b"", 0, {}
+            if resumed:
+                self._read(count=False)
+
+    def poll(self) -> None:
+        """Count the responses the session file has gained."""
+        if self._meter is None:
+            return
+        with self._lock:
+            if self._thread_id is not None:
+                self._read(count=True)
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._poller is not None:
+            self._poller.join(timeout=5)
+        self.poll()
+
+    def _poll_until_closed(self) -> None:
+        while not self._stop.wait(self.POLL_SECONDS):
+            self.poll()
+
+    def _find(self) -> Path | None:
+        if self._attempts >= self.FIND_ATTEMPTS:
+            return None
+        self._attempts += 1
+        try:
+            found = sorted(self._root.rglob(f"rollout-*-{self._thread_id}.jsonl"))
+        except OSError:
+            found = []
+        if not found and self._attempts == self.FIND_ATTEMPTS:
+            self._logger.warning("No Codex session file for thread %s under %s; its usage is counted "
+                                 "from the report at the end of each turn", self._thread_id, self._root)
+        return found[-1] if found else None
+
+    def _read(self, *, count: bool) -> None:  # the caller holds the lock
+        if self._path is None:
+            self._path = self._find()
+            if self._path is None:
+                return
+        try:
+            with self._path.open("rb") as stream:
+                stream.seek(self._offset)
+                data = stream.read()
+        except OSError:
+            return
+        self._offset += len(data)
+        lines = (self._tail + data).split(b"\n")
+        self._tail = lines.pop()  # a line Codex is still writing
+        for line in lines:
+            total = _running_total(line)
+            if total is None:
+                continue
+            used = {name: max(0.0, value - self._total.get(name, 0.0)) for name, value in total.items()}
+            self._total = total
+            if count and any(used.values()):
+                self._meter.observe(used, convention="cache_included", source="stream")
+
+
+_THREAD_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{7,}")
+
+
+def _running_total(line: bytes) -> dict[str, float] | None:
+    """The thread's running input and output token totals, if ``line`` is a ``token_count`` event with them."""
+    if b'"token_count"' not in line:
+        return None
+    try:
+        data = json.loads(line)
+        payload = data["payload"]
+        if data["type"] != "event_msg" or payload["type"] != "token_count":
+            return None
+        usage = payload["info"]["total_token_usage"]
+        total = {name: float(usage[name]) for name in ("input_tokens", "output_tokens")}
+    except (ValueError, KeyError, TypeError):
+        return None
+    return total if all(math.isfinite(value) and value >= 0 for value in total.values()) else None
+
+
+def _codex_home(process_env: dict[str, str]) -> Path:
+    return Path(process_env.get("CODEX_HOME") or Path(process_env.get("HOME") or Path.home()) / ".codex")
+
+
 def _build_command(
     agent_bin: str, workspace: str, prompt: str | None, config: dict[str, Any],
     resume_id: str | None = None,
@@ -58,8 +179,8 @@ def _build_command(
         agent_bin, "exec", "--json",
         "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
     ]
-    # Only time budgets resume a thread, so only they persist one.
-    if resolve_budget_mode(config) != "time":
+    # Only time and token budgets resume a thread, so only they persist one.
+    if not resumes_sessions(resolve_budget_mode(config)):
         cmd.append("--ephemeral")
     cmd.extend(["-c", "features.memories=false", "--cd", workspace])
     if config.get("model"):
@@ -78,8 +199,9 @@ def integrate_agent_config(
     python_path: str | None,
 ) -> str:
     """Append agent-specific guidance to the prompt."""
-    if resolve_budget_mode(agent_config) == "time":
-        prompt = prompt.rstrip() + time_budget_guidance()
+    open_ended = open_ended_guidance(resolve_budget_mode(agent_config))
+    if open_ended:
+        prompt = prompt.rstrip() + open_ended
     else:
         guidance = iteration_budget_guidance(agent_config.get("max_iterations"))
         if guidance:
@@ -258,6 +380,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     logger.info(f"  effort: {configured_effort if configured_effort else '<codex config default>'} (model_reasoning_effort)")
     budget_mode = agent_config["budget_mode"]
     logger.info(f"  budget: {budget_mode} (timeout {agent_config.get('timeout_seconds')}s)")
+    if agent_token_budget.active() is not None:
+        logger.info("  token usage: per response, from the session file under %s", _codex_home(process_env) / "sessions")
     logger.info("Running command: %s <stdin prompt>", shlex.join(cmd))
     logger.info("=" * 80)
     logger.info("Agent Output (streaming):")
@@ -276,6 +400,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
             codex_bin, workspace, None, agent_config, resume_id)
         if resume_id is not None:
             logger.info("Resuming command: %s <stdin prompt>", shlex.join(run_cmd))
+            session_usage.follow(resume_id, resumed=True)
         event_log = StreamLog(workspace, "codex", logger, env=process_env)
         event_logs.append(event_log)
         with prompt_input(prompt_text) as stream:
@@ -302,6 +427,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
                 return
             if data.get("type") == "thread.started" and isinstance(data.get("thread_id"), str):
                 run_info["session_id"] = data["thread_id"]
+                session_usage.follow(data["thread_id"], resumed=resume_id is not None)
             elif data.get("type") == "turn.completed" and isinstance(data.get("usage"), dict):
                 run_info["usage"] = data["usage"]
 
@@ -348,6 +474,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
 
         stdout_thread.join(timeout=5)
         stderr_thread.join(timeout=5)
+        session_usage.poll()
 
         if stderr_lines:
             logger.warning("=" * 80)
@@ -360,7 +487,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
         seconds = time.monotonic() - started
         session_id = run_info.get("session_id") or resume_id
         report_agent_usage(
-            cost_usd=None, usage=run_info.get("usage"), usage_scope="session",
+            cost_usd=None, usage=run_info.get("usage"), usage_scope="session", usage_convention="cache_included",
             session_id=session_id, source="codex exec --json turn.completed",
             model=configured_model, timed_out=timed_out, seconds=seconds,
         )
@@ -369,9 +496,14 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
             session_id=session_id, seconds=seconds,
         )
 
-    runs = run_sessions(
-        invoke, mode=budget_mode, prompt=prompt, timeout_seconds=timeout_seconds, logger=logger,
-    )
+    # In a token-budget task: usage per response from the session file; the turn report comes too late.
+    session_usage = _SessionUsage(agent_token_budget.active(), _codex_home(process_env), logger)
+    try:
+        runs = run_sessions(
+            invoke, mode=budget_mode, prompt=prompt, timeout_seconds=timeout_seconds, logger=logger,
+        )
+    finally:
+        session_usage.close()
 
     output = "\n".join(stdout_lines)
     if stderr_lines:

@@ -283,7 +283,7 @@ def test_v3_prompt_is_built_from_the_workspace_execution_record(runtime, tmp_pat
 @pytest.mark.parametrize("overrides", [
     {"timeout_seconds": 0}, {"timeout_seconds": True}, {"max_iterations": -1},
     {"model": ""}, {"reasoning_effort": "invalid"}, {"protocol": "invalid"},
-    {"budget_mode": "tokens"}, {"budget_mode": ""}, {"budget_mode": False},
+    {"budget_mode": "token"}, {"budget_mode": ""}, {"budget_mode": False},
     "not-a-mapping", [], False,
 ])
 def test_invalid_run_settings_fail_before_cli(runtime, monkeypatch, overrides):

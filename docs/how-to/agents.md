@@ -107,6 +107,7 @@ Cursor, Claude Code, Codex, and DeepSeek Harness accept `agent.budget_mode`:
 | --- | --- |
 | `iterations` (default) | One agent session. The prompt asks for up to `max_iterations` versions, and `timeout_seconds` is the session's hard limit. Unchanged from earlier releases. |
 | `time` | No iteration count. `timeout_seconds` is the agent's wall-clock budget for the task. If the agent ends its session early, Arena resumes the same session with a prompt stating the time remaining, and stops it at the original deadline. |
+| `tokens` | No iteration count. `token_budget.output_tokens` is the agent's budget of model output for the task, with optional limits on input tokens and GPU time; `timeout_seconds` stays as a time limit. See [Token budgets](#token-budgets). |
 
 ```yaml
 agent:
@@ -135,12 +136,102 @@ falls back to a new conversation.
 The shared loop is `src/tools/agent_time_budget.py`, the prompt text is
 `src/prompts/agent_budget.py`, and each CLI's resume arguments and output parsing
 stay in its `agents/<agent_name>/launch_agent.py`. Other agents reject
-`budget_mode: time` when the run starts; GEAK and Forge use their own budget
-settings.
+`budget_mode: time` and `tokens` when the run starts; GEAK and Forge use their
+own budget settings.
 
 In a run that [shares each GPU between agents](parallel-run.md#share-a-gpu-between-agents),
 the time an agent's commands spend queued for the GPU is not counted: the
-session's hard limit and the deadline of a `time` budget both move out by it.
+session's hard limit and the deadline of a `time` or `tokens` budget both move
+out by it.
+
+### Token budgets
+
+A wall-clock budget gives a model that generates quickly more attempts than a
+slow one. `budget_mode: tokens` gives every agent the same amount of model
+output instead, and keeps time as a guardrail:
+
+```yaml
+agent:
+  template: claude_code
+  model: <model id>
+  budget_mode: tokens
+  timeout_seconds: 21600        # time guardrail
+  token_budget:
+    output_tokens: 400000       # the budget: model output, reasoning included
+    context_tokens: 40000000    # optional: input the model processed, cache reads
+                                # and writes included, summed over all requests
+    gpu_seconds: 3600           # optional: needs a gpu_sharing section
+    uncalibrated: true          # see "Tokenizer differences" below
+```
+
+The first limit reached ends the search, and Arena evaluates the files at the
+declared paths, as it does when a `time` budget runs out. A session that ends
+early is resumed with a prompt stating what is left, while at least 2,000
+output tokens remain and under the same session rules as `time`. `gpu_seconds`
+works differently: the [lease broker](parallel-run.md#share-a-gpu-between-agents)
+stops the agent's GPU processes and refuses new ones, and the agent goes on
+without the GPU. A `--resume-run` attempt continues from what the task has
+used; changing a task's budget on resume is refused.
+
+The prompt states the limits, and the agent can read what is left from the JSON
+file named by `ARENA_AGENT_BUDGET` (`.aka_agent_budget.json` in its workspace).
+
+**How usage is counted.** Providers report usage per model response. Arena
+takes it from the most exact source available:
+
+| Source | Covers | A limit acts |
+| --- | --- | --- |
+| Model gateway | Every model request of the task, sub-agents and context compaction included | Before the next request |
+| Event stream or session file | The responses the CLI writes down while it runs | After the response that crossed it: the session is stopped within about a second |
+| Session report | What the CLI reports when a session ends | Between sessions; the record states the overrun |
+
+| Agent | Source |
+| --- | --- |
+| `claude_code` | Model gateway. Event stream when the gateway is off or the CLI uses Bedrock, Vertex or Foundry |
+| `codex` | Session file: Codex appends a `token_count` event with the thread's running total to `$CODEX_HOME/sessions/.../rollout-*-<thread id>.jsonl` after every response. Session report if that file is not found |
+| `deepseek_harness` | Model gateway for `protocol: chat-completions`, and for either protocol with `base_url` or `DEEPSEEK_BASE_URL`. Session report otherwise |
+| `cursor` | Session report: the CLI talks only to its own service |
+
+**The model gateway** (`src/model_gateway.py`) is a thread of the worker that
+listens on `127.0.0.1` for the duration of one agent launch. The launcher gives
+the CLI the gateway's address as its provider base URL (`ANTHROPIC_BASE_URL`,
+the DeepSeek Harness provider's `baseURL`); the tools and prompts stay the ones
+the CLI ships. The gateway forwards each request and response unchanged, apart
+from asking the provider for an uncompressed response, reads the usage of
+Messages, Responses and chat-completions API responses, and answers further
+generation requests with the provider's own error shape (HTTP 400) once a
+limit is reached. It holds no
+credentials (the CLI's own headers are forwarded), reaches only the endpoints
+the launchers registered, is addressed through a random path that only this
+task's CLI is given, and writes neither headers, bodies nor query strings:
+`.task-sessions/<task_workspace>/model_gateway.jsonl` beside the workspace holds
+one line per request with the path, status, model name, usage and timing. A
+WebSocket upgrade is answered with 426, so that a CLI that tries one first goes
+on over HTTPS. `token_budget.gateway: false` leaves every CLI on its provider's
+address and uses the other sources. Codex is not routed through the gateway:
+its usage comes from the session file of the thread the launcher started, so
+model requests outside that thread are not counted. That file is in the
+agent's own home directory; the meter also takes the usage Codex prints when a
+turn ends and counts whichever is larger.
+
+The gateway is a meter, not a barrier: the agent's processes hold the
+provider's credentials, and a request they send to the provider directly is not
+counted. Requests a CLI sends to another endpoint of its own (DeepSeek
+Harness's web search, for example) are not counted either.
+
+**Tokenizer differences.** The same text is a different number of tokens for
+different models. Limits are meant in reference tokens: reported tokens times
+the model's factor in `src/tools/tokenizer_calibration.json`. That table ships
+empty, so a run has to set `token_budget.uncalibrated: true`, which counts each
+provider's own tokens and records that it did; a run without it is refused
+when it starts. Compare token-budget results between model families only with
+that in mind.
+
+`task_result.yaml` keeps the evidence under `agent_execution.token_budget`: the
+limits, tokens used (reference and as reported), which source counted and where
+the limit could act, the limit that ended the search, any overrun, and the
+gateway's request counts per model. Compare scores only between runs with the
+same budget mode and limits.
 
 ## Agent sandbox
 

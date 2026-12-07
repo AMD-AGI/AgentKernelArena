@@ -27,7 +27,8 @@ from .task_execution import CommandEvidence, _run_process
 from .task_runtime import bind_session_runtime
 from .task_session import TaskSession
 from .task_spec import TaskSpec, load_task_spec, resolve_task_path
-from .tools import agent_time_budget
+from . import model_gateway
+from .tools import agent_time_budget, agent_token_budget
 
 
 def _json_file(path: Path, value: dict) -> None:
@@ -465,7 +466,7 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
     agent_result = {"status": "NOT_RUN", "error": None, "duration_s": 0.0,
                     "candidate_changed": None, "sandbox": agent_sandbox.not_launched_record(sandbox_plan["mode"])}
     agent_record = state / f"agent-{uuid.uuid4().hex}.json"
-    sandbox = None
+    sandbox = meter = gateway = None
     if initial.accepted:
         source_before = session.candidate_source_evidence()
         if sandbox_plan["confine"]:
@@ -491,12 +492,24 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
                 planned = agent_sandbox.off_record(sandbox_plan["mode"])
             # Written first: an interrupted invocation still leaves the evidence of its launch.
             _json_file(agent_record, {**agent_result, "status": "RUNNING", "sandbox": planned})
-            lease.begin_agent()
+            # agent.budget_mode tokens: the task's meter. A resumed task goes on from what it has used.
+            meter = agent_token_budget.open_meter(
+                agent_config.get("agent"), workspace=workspace, state_directory=state,
+                gpu_seconds=lease.agent_gpu_seconds if lease.active else None)
+            if meter is not None:
+                environment[agent_token_budget.STATUS_ENV] = str(meter.status_path)
+                lease.begin_agent(gpu_seconds_limit=meter.policy.get("gpu_seconds"),
+                                  gpu_seconds_used=meter.prior_gpu_seconds)
+            else:
+                lease.begin_agent()
             if lease.active:
                 agent_config = {**agent_config, "_gpu_sharing": lease.prompt_rules()}
             # Time the agent's commands queue for a shared GPU is not the agent's: the launchers move
             # their deadlines out by it.
-            with _agent_environment(environment), \
+            # A token-budget task also offers the launchers a model gateway, which counts per request.
+            with _agent_environment(environment), agent_token_budget.metering(meter), \
+                    model_gateway.serving(meter if meter is not None and meter.use_gateway else None,
+                                          log_path=state / model_gateway.LOG_NAME) as gateway, \
                     agent_time_budget.crediting(lease.wait_seconds if lease.active else None):
                 agent_launcher(eval_config=agent_config, task_config_dir=task_config_dir, workspace=str(workspace))
             agent_result["status"] = "COMPLETED"
@@ -507,6 +520,10 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
             agent_result.update(status="FAILED", error=f"{type(exc).__name__}: {exc}")
             logger.warning("Agent execution failed; evaluating retained candidate: %s", exc)
         agent_result["duration_s"] = time.monotonic() - started
+        if meter is not None:
+            # What the agent used of its token budget, and which limit ended the search.
+            agent_result["token_budget"] = meter.record()
+            agent_result["token_budget"]["gateway"] = gateway.record() if gateway is not None else None
         source_after = session.candidate_source_evidence()
         if source_before["error"] is None and source_after["error"] is None:
             agent_result["candidate_changed"] = source_before["sources"] != source_after["sources"]

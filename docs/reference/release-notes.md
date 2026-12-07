@@ -32,6 +32,18 @@ This topic summarizes the features available in each AgentKernelArena release. F
   not counted against the agent's time, and the prompt states the rules.
   `task_result.yaml` gains a `gpu_lease` record. Runs without the setting are
   unchanged; compare scores only between runs with the same `agents_per_gpu`.
+- `agent.budget_mode: tokens` budgets an agent by model output instead of by
+  time ([guide](../how-to/agents.md#token-budgets)): `agent.token_budget`
+  sets `output_tokens` and optional `context_tokens` and `gpu_seconds` limits,
+  and `timeout_seconds` stays as a time limit. Claude Code and DeepSeek
+  Harness are pointed at a model gateway in the worker that counts every model
+  request and refuses further ones at a limit; Codex is counted per response
+  from its session file and Cursor from its session reports. The prompt states
+  the limits, the agent can read what is
+  left, and `task_result.yaml` records the use under
+  `agent_execution.token_budget`. The tokenizer calibration table ships empty,
+  so a run sets `token_budget.uncalibrated: true` and counts each provider's
+  own tokens. Other budget modes are unchanged.
 - A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
   documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
   shared memory and semaphores were denied: `rocm-smi` failed with

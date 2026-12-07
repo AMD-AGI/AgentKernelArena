@@ -400,7 +400,7 @@ def test_time_mode_does_not_resume_without_budget_left(launcher, fake_cli):
     assert len(_invocations(workspace)) == 1
 
 
-@pytest.mark.parametrize("value", ["tokens", "", False])
+@pytest.mark.parametrize("value", ["token", "", False])
 def test_invalid_budget_mode_rejected(launcher, value):
     with pytest.raises(ValueError, match="budget_mode"):
         launcher._load_agent_config({"agent": {"budget_mode": value}})

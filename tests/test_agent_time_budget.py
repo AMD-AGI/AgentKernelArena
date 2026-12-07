@@ -102,7 +102,7 @@ def test_default_budget_mode_is_iterations(settings):
     assert resolve_budget_mode(settings) == "iterations"
 
 
-@pytest.mark.parametrize("value", ["tokens", "", "TIME", False, 0, ["time"]])
+@pytest.mark.parametrize("value", ["token", "", "TIME", False, 0, ["time"]])
 def test_invalid_budget_mode_rejected(value):
     with pytest.raises(ValueError, match="budget_mode"):
         resolve_budget_mode({"budget_mode": value})

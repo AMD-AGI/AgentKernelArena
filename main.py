@@ -364,6 +364,11 @@ def _build_context(
                              "`make docker-parallel-run`")
         if shared and agent.value in lease_config.UNSHARED_AGENTS:
             raise ValueError(lease_config.refusal(config, agent=agent.value))
+        from src.tools.agent_token_budget import resolve_token_budget
+        if (resolve_token_budget(config["agent"]) or {}).get("gpu_seconds") and not shared:
+            # Only the lease broker can count and stop an agent's GPU use.
+            raise ValueError("agent.token_budget.gpu_seconds needs a gpu_sharing section "
+                             "(agents_per_gpu: 1 keeps one agent per GPU)")
         from src.agent_sandbox import resolve as resolve_sandbox, sandbox_mode
         mode = sandbox_mode(config)
         if need_agent_launcher:
