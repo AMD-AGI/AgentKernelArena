@@ -22,7 +22,7 @@ from src.prompts.agent_budget import iteration_budget_guidance, time_budget_guid
 from src.runtime_env import build_subprocess_env
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions,
+    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions, wait_for_process,
 )
 
 
@@ -337,7 +337,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
 
         timed_out = False
         try:
-            process.wait(timeout=invoke_timeout)
+            wait_for_process(process, invoke_timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             logger.warning(f"Codex agent timed out after {invoke_timeout:.0f}s; terminating process")

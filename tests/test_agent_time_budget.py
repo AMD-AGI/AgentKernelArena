@@ -123,3 +123,56 @@ def test_run_validation_rejects_time_for_other_agents(agent):
 def test_iteration_guidance_text_is_unchanged():
     assert iteration_budget_guidance(3) == "\n\nFor this optimization, you must iterate up to 3 versions."
     assert iteration_budget_guidance(None) == ""
+
+
+# -- time queued for a shared GPU is not the agent's ----------------------------------------------------
+
+def test_gpu_queue_time_moves_the_time_budget_deadline_out():
+    agent = FakeAgent([1000, 5000])
+    queued = [0.0]
+
+    def session(prompt, resume_id, timeout):
+        outcome = agent(prompt, resume_id, timeout)
+        if len(agent.calls) == 1:
+            queued[0] = 300.0  # the first session's commands waited five minutes for the GPU
+        return outcome
+
+    with budget.crediting(lambda: queued[0]):
+        run_sessions(session, mode="time", prompt="P", timeout_seconds=3600, logger=LOGGER,
+                     clock=agent.clock, min_resume_seconds=600)
+    assert [call[2] for call in agent.calls] == [3600, 2900]
+    assert budget.wait_credit() == 0.0  # the source is gone with the block
+
+
+def test_a_waiting_launcher_does_not_count_gpu_queue_time(monkeypatch):
+    import subprocess
+    import sys
+    import time
+
+    monkeypatch.setattr(budget, "CREDIT_POLL_SECONDS", 0.05)
+    command = [sys.executable, "-c", "import time; time.sleep(0.8)"]
+    process = subprocess.Popen(command)
+    with pytest.raises(subprocess.TimeoutExpired):
+        budget.wait_for_process(process, 0.2)  # no source: the plain timeout
+    process.kill(), process.wait()
+
+    started = time.monotonic()
+    process = subprocess.Popen(command)
+    with budget.crediting(lambda: time.monotonic() - started):  # queued for the whole time
+        assert budget.wait_for_process(process, 0.2) == 0
+
+    process = subprocess.Popen(command)
+    with budget.crediting(lambda: 5.0):  # queue time from before the wait began does not extend it
+        with pytest.raises(subprocess.TimeoutExpired):
+            budget.wait_for_process(process, 0.2)
+    process.kill(), process.wait()
+
+
+def test_a_broken_queue_time_source_counts_as_no_credit():
+    def broken():
+        raise RuntimeError("the lease broker is gone")
+
+    with budget.crediting(broken):
+        assert budget.wait_credit() == 0.0
+    with budget.crediting(lambda: -3):
+        assert budget.wait_credit() == 0.0

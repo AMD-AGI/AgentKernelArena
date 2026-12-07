@@ -4,6 +4,7 @@ import logging
 from pathlib import Path
 from src.task_spec import load_task_spec
 from src.task_prompt import build_task_prompt
+from src.prompts.gpu_sharing import gpu_sharing_guidance
 
 
 def _load_guides(language: str, target_gpu_model: str, project_root: Path,
@@ -117,5 +118,7 @@ def prompt_builder(task_config_dir: str, workspace_directory: Path, eval_config:
     else:
         spec = load_task_spec(task_config_path, task_id=stable_id)
     context, gfx_arch = _load_guides(spec.candidate.language, target_gpu_model, project_root, logger)
-    return build_task_prompt(spec, Path(workspace_directory), target_gpu=target_gpu_model,
-                             hardware_context=context, target_arch=gfx_arch)
+    prompt = build_task_prompt(spec, Path(workspace_directory), target_gpu=target_gpu_model,
+                               hardware_context=context, target_arch=gfx_arch)
+    # Set by the task runner only when the run shares each GPU between agents.
+    return prompt + gpu_sharing_guidance(eval_config.get('_gpu_sharing'))

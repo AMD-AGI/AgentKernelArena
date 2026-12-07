@@ -202,7 +202,8 @@ The Docker parallel path is verified for `cursor`, `claude_code`, `codex`, and
 `qa_auditor`. Other integrations require their documented runtime
 dependencies and worker-visible GPU configuration. See
 [Run tasks in parallel across multiple GPUs](parallel-run.md) for scheduling,
-GPU isolation, resume behavior, and failure handling.
+GPU isolation, resume behavior, and failure handling. To run more agents than
+GPUs, see [Share a GPU between agents](parallel-run.md#share-a-gpu-between-agents).
 
 ## What happens during a run
 

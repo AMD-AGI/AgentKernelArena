@@ -382,8 +382,13 @@ def _complement(root: str, excluded: Sequence[str], seen: set[str] | None = None
 
 
 def build_rules(*, workspace: Path, repo_root: Path, home: str | None = None,
-                read_only: Sequence[Path] = (), read_write: Sequence[Path] = ()) -> list[dict]:
-    """Landlock rules for an agent working in ``workspace`` below ``repo_root``."""
+                read_only: Sequence[Path] = (), read_write: Sequence[Path] = (),
+                hidden: Sequence[str] = ()) -> list[dict]:
+    """Landlock rules for an agent working in ``workspace`` below ``repo_root``.
+
+    ``hidden`` trees are granted nothing, like the checkout: framework state that
+    lives outside it (the GPU lease locks of a GPU-sharing run).
+    """
     repo = os.path.realpath(repo_root)
     workspace_real = os.path.realpath(workspace)
     if not _within(workspace_real, repo):
@@ -394,7 +399,7 @@ def build_rules(*, workspace: Path, repo_root: Path, home: str | None = None,
         # CLIs create new files there. The Docker runner gives each worker its own HOME.
         raise SandboxError(f"HOME {home} contains the repository {repo}; run agents with a separate HOME "
                            "(the Docker runner does)")
-    excluded = [repo, "/dev"]
+    excluded = [repo, "/dev", *(os.path.realpath(path) for path in hidden)]
     rules = [{"path": path, "access": "ro"} for path in _complement("/", excluded)]
     for root in ("/tmp", *([home] if home else []), *map(str, read_write)):
         rules.extend({"path": path, "access": "rw"} for path in _complement(root, excluded)
@@ -452,11 +457,12 @@ class Prepared:
 
 def prepare(mode: str, *, workspace: Path, state_directory: Path, baseline_workspace: Path,
             environ: Mapping[str, str] | None = None, repo_root: Path | None = None,
-            self_test_path: Path | None = None) -> Prepared | None:
+            self_test_path: Path | None = None, hidden: Sequence[str] = ()) -> Prepared | None:
     """Write the policy for one agent launch; ``None`` when the sandbox is off.
 
     ``self_test_path`` is a protected repository file the wrapper must fail to
-    open once restricted (default: this module in ``repo_root``).
+    open once restricted (default: this module in ``repo_root``). ``hidden``
+    trees outside the checkout are granted nothing.
     """
     if mode == "none":
         return None
@@ -474,7 +480,7 @@ def prepare(mode: str, *, workspace: Path, state_directory: Path, baseline_works
     read_write = [Path(environ[name]) for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR")
                   if environ.get(name)]
     rules = build_rules(workspace=workspace, repo_root=repo_root, home=environ.get("HOME"),
-                        read_only=read_only, read_write=read_write)
+                        read_only=read_only, read_write=read_write, hidden=hidden)
     body = {"version": POLICY_VERSION, "mode": MECHANISM, "min_abi": MIN_ABI, "rules": rules,
             # The wrapper must fail to open this framework file after restricting itself.
             "self_test_path": str(self_test_path)}

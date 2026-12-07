@@ -138,6 +138,10 @@ stay in its `agents/<agent_name>/launch_agent.py`. Other agents reject
 `budget_mode: time` when the run starts; GEAK and Forge use their own budget
 settings.
 
+In a run that [shares each GPU between agents](parallel-run.md#share-a-gpu-between-agents),
+the time an agent's commands spend queued for the GPU is not counted: the
+session's hard limit and the deadline of a `time` budget both move out by it.
+
 ## Agent sandbox
 
 An agent runs with its CLI's own sandbox disabled, inside a container that
@@ -248,6 +252,11 @@ with every other process that uses it. Under the default privileged runner
 (`--ipc=host`) it is the host's `/dev/shm`: other containers on the node use it
 too, and files left there outlive the run. With `AKA_DOCKER_PRIVILEGED=0` each
 container has its own.
+
+In a run that [shares each GPU between agents](parallel-run.md#share-a-gpu-between-agents),
+the lease directory's lock files, the host sampler's records and the broker's
+event log are outside the sandbox as well. The agent's processes reach only the
+broker's socket and the preloaded library.
 
 A directory that contains the checkout or `/dev`, such as `/`, cannot be
 listed, although its other entries can be used. Landlock grants a directory's

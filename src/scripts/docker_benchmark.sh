@@ -96,6 +96,9 @@ Environment overrides:
                          0 uses Docker's default capabilities, seccomp, IPC and network.
   AKA_DOCKER_NETWORK      Optional worker network: host, bridge or none, independently
                          of privileged mode. Unset preserves the existing network.
+  AKA_GPU_LEASE_DIR       Parent directory of the lease directory of a GPU-sharing
+                         parallel-run (a gpu_sharing section). Default /tmp;
+                         must be on a local filesystem.
   AKA_GPU_ARCH            GPU arch override for shell/smoke, or run configs without target_gpu_model.
   AKA_DOCKER_IMAGE_<ARCH> Per-arch image override, e.g. AKA_DOCKER_IMAGE_GFX950=...
   AKA_DOCKER_IMAGE_GFX942 Default image for gfx942.
@@ -1045,6 +1048,11 @@ build_eval_tool_docker_args() {
     done
     [[ ! -e /dev/kfd ]] || eval_tool_docker_args+=(--device=/dev/kfd)
     [[ ! -e /dev/dri ]] || eval_tool_docker_args+=(--device=/dev/dri)
+    # In a GPU-sharing run the host sampler counts a sidecar's device memory as
+    # its worker's: it runs only while that worker holds the GPU for an evaluation.
+    if [[ -n "${AKA_GPU_LEASE_WORKER_DIR:-}" ]]; then
+        eval_tool_docker_args+=(--label "aka.run=${AKA_GPU_LEASE_RUN}" --label "aka.worker=${AKA_WORKER_ID}")
+    fi
 
     if [[ -n "${AKA_VISIBLE_GPU:-}" ]]; then
         eval_tool_docker_args+=(
@@ -1621,6 +1629,27 @@ build_docker_args() {
         add_mount "$HOST_HOME/.gitconfig" "$HOST_HOME/.gitconfig" ro
     fi
 
+    # GPU leases (a gpu_sharing section in the run config). Every container of the run is
+    # told the count, which the framework checks against the run config. Only
+    # worker containers get the lease shim (preloaded into every process through
+    # /etc/ld.so.preload, which the non-root container user cannot change), this
+    # worker's lease directory, the node-wide locks, the host sampler's records,
+    # and the labels the sampler names their processes by.
+    if [[ -n "${AKA_GPU_SHARING:-}" ]]; then
+        docker_args+=(-e "AGENT_KERNEL_ARENA_GPU_SHARING=${AKA_GPU_SHARING}")
+        if [[ -n "${AKA_GPU_LEASE_WORKER_DIR:-}" ]]; then
+            add_mount "$AKA_GPU_LEASE_WORKER_DIR" /run/aka-gpu
+            add_mount "$AKA_GPU_LEASE_ROOT/locks" /run/aka-gpu/locks
+            add_mount "$AKA_GPU_LEASE_ROOT/lib" /run/aka-gpu/lib ro
+            add_mount "$AKA_GPU_LEASE_ROOT/audit" /run/aka-gpu/audit ro
+            add_mount "$AKA_GPU_LEASE_ROOT/ld.so.preload" /etc/ld.so.preload ro
+            docker_args+=(
+                -e "AGENT_KERNEL_ARENA_GPU_LEASE_OWNER=${AKA_GPU_LEASE_RUN}/${AKA_WORKER_ID}"
+                --label "aka.run=${AKA_GPU_LEASE_RUN}" --label "aka.worker=${AKA_WORKER_ID}"
+            )
+        fi
+    fi
+
     docker_args+=("$SELECTED_IMAGE")
 }
 
@@ -2177,6 +2206,111 @@ safe_label() {
     printf '%s\n' "$value"
 }
 
+# GPU sharing: several workers per GPU, each agent process leasing the GPU when
+# it first initializes ROCm (src/gpu_lease). The lease directory is created on a
+# local filesystem: it holds flock files and Unix sockets, which NFS does not
+# serve reliably. It is removed when the run ends; each worker copies its lease
+# events into the run directory.
+GPU_LEASE_ROOT=""
+GPU_LEASE_AUDIT_PID=""
+
+stop_gpu_sharing() {
+    # Workers end before the run does. A runner that is stopped while they run
+    # (a signal, a scheduler's time limit) would leave their containers on the
+    # GPU with no sampler watching: remove what still carries this run's label.
+    if [[ -n "${AKA_GPU_LEASE_RUN:-}" ]]; then
+        local leftover
+        leftover="$(docker ps -q --filter "label=aka.run=${AKA_GPU_LEASE_RUN}" 2>/dev/null || true)"
+        if [[ -n "$leftover" ]]; then
+            echo "GPU sharing: removing $(wc -w <<< "$leftover" | tr -d ' ') container(s) this run left running" >&2
+            # shellcheck disable=SC2086
+            docker rm -f $leftover >/dev/null 2>&1 || true
+        fi
+    fi
+    if [[ -n "$GPU_LEASE_AUDIT_PID" ]]; then
+        kill "$GPU_LEASE_AUDIT_PID" 2>/dev/null || true
+        wait "$GPU_LEASE_AUDIT_PID" 2>/dev/null || true
+        GPU_LEASE_AUDIT_PID=""
+    fi
+    if [[ -n "$GPU_LEASE_ROOT" && -d "$GPU_LEASE_ROOT" ]]; then
+        rm -rf "$GPU_LEASE_ROOT"
+        GPU_LEASE_ROOT=""
+    fi
+}
+
+start_gpu_sharing() {
+    local run_label="$1" workers="$2"
+    command -v python3 >/dev/null 2>&1 \
+        || die "GPU sharing needs python3 on the host for the device-memory sampler"
+    # Fail closed: without the kernel's per-process device memory the framework
+    # could not tell whether an evaluation had its GPU to itself.
+    python3 "$HOST_ROOT/src/gpu_lease/host_audit.py" --check >/dev/null \
+        || die "GPU sharing needs a readable /sys/class/kfd/kfd/proc on the host"
+
+    GPU_LEASE_ROOT="$(mktemp -d "${AKA_GPU_LEASE_DIR:-/tmp}/aka-gpu-lease.XXXXXXXX")" \
+        || die "Could not create the GPU lease directory"
+    chmod 0700 "$GPU_LEASE_ROOT"
+    mkdir -p "$GPU_LEASE_ROOT/locks" "$GPU_LEASE_ROOT/lib" "$GPU_LEASE_ROOT/audit" "$GPU_LEASE_ROOT/ready"
+    local worker
+    for (( worker = 0; worker < workers; worker++ )); do
+        mkdir -p "$GPU_LEASE_ROOT/worker-${worker}/locks" "$GPU_LEASE_ROOT/worker-${worker}/lib" \
+            "$GPU_LEASE_ROOT/worker-${worker}/audit" "$GPU_LEASE_ROOT/worker-${worker}/private"
+    done
+
+    # Built with the runtime image's own compiler, so the shim matches the libc
+    # of every process it is loaded into. No network, no devices, no credentials.
+    ensure_runtime_image
+    docker run --rm --network=none --user "${HOST_UID}:${HOST_GID}" \
+        -v "$HOST_ROOT/src/gpu_lease/shim.c:/aka-gpu-lease/shim.c:ro" -v "$GPU_LEASE_ROOT/lib:/aka-gpu-lease/out" \
+        --entrypoint /bin/sh "$SELECTED_IMAGE" -c '
+            for compiler in cc gcc clang; do
+                command -v "$compiler" >/dev/null 2>&1 || continue
+                "$compiler" -O2 -fPIC -shared -o /aka-gpu-lease/out/libaka_gpu_lease.so \
+                    /aka-gpu-lease/shim.c -ldl -lpthread && exit 0
+            done
+            echo "no C compiler in the runtime image could build the GPU lease shim" >&2
+            exit 1' \
+        || die "Could not build the GPU lease shim; GPU sharing cannot be enforced"
+    [[ -s "$GPU_LEASE_ROOT/lib/libaka_gpu_lease.so" ]] \
+        || die "The GPU lease shim was not built; GPU sharing cannot be enforced"
+    # Keep whatever the image itself preloads.
+    {
+        printf '%s\n' /run/aka-gpu/lib/libaka_gpu_lease.so
+        docker run --rm --network=none --entrypoint /bin/sh "$SELECTED_IMAGE" \
+            -c 'cat /etc/ld.so.preload 2>/dev/null || true'
+    } > "$GPU_LEASE_ROOT/ld.so.preload"
+
+    python3 "$HOST_ROOT/src/gpu_lease/host_audit.py" --output "$GPU_LEASE_ROOT/audit" --watch-pid "$$" &
+    GPU_LEASE_AUDIT_PID="$!"
+    local attempt
+    for attempt in $(seq 1 50); do
+        [[ -s "$GPU_LEASE_ROOT/audit/samples.jsonl" ]] && break
+        kill -0 "$GPU_LEASE_AUDIT_PID" 2>/dev/null || die "The GPU device-memory sampler stopped"
+        sleep 0.2
+    done
+    [[ -s "$GPU_LEASE_ROOT/audit/samples.jsonl" ]] || die "The GPU device-memory sampler wrote no sample"
+    # The run's name counts seconds. The lease directory's random suffix keeps the owner names of two runs
+    # that start on one node in the same second apart, so neither sampler takes the other's workers for its own.
+    export AKA_GPU_LEASE_ROOT="$GPU_LEASE_ROOT" AKA_GPU_LEASE_RUN="${run_label}.${GPU_LEASE_ROOT##*.}"
+    echo "GPU sharing: ${AKA_GPU_SHARING} agents per GPU, ${workers} workers, lease directory ${GPU_LEASE_ROOT}" >&2
+}
+
+# Evaluation-tool sidecars run positive controls on the GPU when they start. In a
+# GPU-sharing run no worker may begin its first task while another worker's
+# sidecars still do, so every worker waits here until all of them are up (or failed).
+wait_for_gpu_sharing_workers() {
+    local worker_id="$1" workers="$2" other missing
+    : > "$GPU_LEASE_ROOT/ready/${worker_id}"
+    while :; do
+        missing=0
+        for (( other = 0; other < workers; other++ )); do
+            [[ -e "$GPU_LEASE_ROOT/ready/${other}" ]] || missing=1
+        done
+        [[ "$missing" == 1 ]] || return 0
+        sleep 0.5
+    done
+}
+
 run_parallel() {
     local config_name
     config_name="$(extract_config_name "$@")"
@@ -2206,6 +2340,23 @@ run_parallel() {
         [[ -n "$gpu_id" ]] && gpu_ids+=("$gpu_id")
     done <<< "$groups_text"
 
+    # A gpu_sharing section leases the GPUs (0: no section). Its agents_per_gpu workers
+    # use each GPU: worker w uses GPU w mod N.
+    local agents_per_gpu round
+    agents_per_gpu="$(serving_runtime_metadata agents-per-gpu "$config_name")" || return 1
+    [[ "$agents_per_gpu" =~ ^[0-9]+$ ]] || die "Could not read gpu_sharing from $config_name"
+    if (( agents_per_gpu > 0 )); then
+        local -a shared_gpus=("${gpu_ids[@]}")
+        for gpu_id in "${shared_gpus[@]}"; do
+            [[ "$gpu_id" != *,* ]] || die "GPU sharing needs one GPU per worker, not the group $gpu_id"
+        done
+        for (( round = 1; round < agents_per_gpu; round++ )); do
+            gpu_ids+=("${shared_gpus[@]}")
+        done
+        export AKA_GPU_SHARING="$agents_per_gpu"
+        trap stop_gpu_sharing EXIT
+    fi
+
     echo "Parallel run: run_name=${run_name} workers=${#gpu_ids[@]} gpu_ids=${gpu_ids[*]}" >&2
 
     (
@@ -2216,6 +2367,10 @@ run_parallel() {
         export AGENT_HOME_ISOLATION=1
         docker_exec 0 bash src/scripts/docker_benchmark.sh _container_preflight "$config_name"
     )
+
+    if (( agents_per_gpu > 0 )); then
+        start_gpu_sharing "$safe_run_name" "${#gpu_ids[@]}"
+    fi
 
     (
         export AKA_VISIBLE_GPU="${gpu_ids[0]}"
@@ -2236,9 +2391,18 @@ run_parallel() {
             export AKA_CONTAINER_HOME="/tmp/aka-home-${safe_run_name}-worker-${worker_id}"
             export AKA_CACHE_SUFFIX="${safe_run_name}-worker-${worker_id}"
             export AGENT_HOME_ISOLATION=1
-            trap 'stop_serving_runtime; stop_eval_tool_sidecars' EXIT
+            if (( agents_per_gpu > 0 )); then
+                export AKA_GPU_LEASE_WORKER_DIR="${GPU_LEASE_ROOT}/worker-${worker_id}"
+                # Also on a failed start: the other workers must not wait for this one.
+                trap '{ : > "$GPU_LEASE_ROOT/ready/'"$worker_id"'"; } 2>/dev/null || true; stop_serving_runtime; stop_eval_tool_sidecars' EXIT
+            else
+                trap 'stop_serving_runtime; stop_eval_tool_sidecars' EXIT
+            fi
             start_serving_runtime "$config_name"
             start_eval_tool_sidecars "$config_name" "${safe_run_name}-worker-${worker_id}"
+            if (( agents_per_gpu > 0 )); then
+                wait_for_gpu_sharing_workers "$worker_id" "${#gpu_ids[@]}"
+            fi
             AKA_DEDICATED_CONTAINER=1 docker_exec 0 python main.py "$@" --parallel-worker --worker-id "$worker_id" --run-name "$run_name"
         ) &
         pids+=("$!")
@@ -2262,6 +2426,11 @@ run_parallel() {
         docker_exec 0 python main.py "$@" --postprocess-only --run-name "$run_name"
     ); then
         postprocess_failed=1
+    fi
+
+    if (( agents_per_gpu > 0 )); then
+        stop_gpu_sharing
+        trap - EXIT
     fi
 
     if [[ "$worker_failed" != "0" || "$postprocess_failed" != "0" ]]; then

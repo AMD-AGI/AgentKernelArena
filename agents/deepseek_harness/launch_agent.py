@@ -24,7 +24,7 @@ from src.prompts.agent_budget import time_budget_guidance
 from src.runtime_env import build_subprocess_env
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions,
+    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions, wait_for_process,
 )
 
 
@@ -184,7 +184,7 @@ def _run(
         thread.start()
     timed_out = False
     try:
-        process.wait(timeout=timeout)
+        wait_for_process(process, timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
     finally:

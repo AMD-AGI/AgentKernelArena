@@ -27,6 +27,7 @@ from .task_execution import CommandEvidence, _run_process
 from .task_runtime import bind_session_runtime
 from .task_session import TaskSession
 from .task_spec import TaskSpec, load_task_spec, resolve_task_path
+from .tools import agent_time_budget
 
 
 def _json_file(path: Path, value: dict) -> None:
@@ -312,6 +313,11 @@ def run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
     if unconfined_reason:
         logger.info("Agent sandbox not applied to %s: %s", task_name, unconfined_reason)
     sandbox_plan = {"mode": mode, "confine": confine, "reason": unconfined_reason}
+    from .gpu_lease import config as lease_config
+    shared_refusal = lease_config.refusal(eval_config, agent=agent.value, world_size=_world_size(spec),
+                                          serving=measurement_kind(spec.to_mapping()) == "serving")
+    if shared_refusal:
+        raise ValueError(shared_refusal)
     policy = budget_policy(eval_config)
     if policy and "final_evaluation_pairs" in policy and measurement_kind(spec.to_mapping()) != "serving":
         raise ValueError("final_evaluation_pairs applies only to serving tasks")
@@ -351,6 +357,7 @@ def _sweep_before_final_evaluation(config: dict, state: Path, logger: logging.Lo
     Serving measurements share the GPU and host network with this container, so
     a surviving agent-started server or script would distort the final A/B.
     """
+    from .gpu_lease import session as gpu_lease
     from .measurement import measurement_kind
     from .process_control import dedicated_container, sweep_foreign_processes
 
@@ -358,7 +365,7 @@ def _sweep_before_final_evaluation(config: dict, state: Path, logger: logging.Lo
         record = {"status": "unavailable", "reason": "not running in a dedicated framework container"}
     else:
         try:
-            record = sweep_foreign_processes()
+            record = sweep_foreign_processes(keep=gpu_lease.protected_pids())
         except (OSError, RuntimeError) as exc:
             record = {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
     record["required"] = measurement_kind(config) == "serving"
@@ -376,6 +383,30 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
                 logger: logging.Logger, spec: TaskSpec, budget_record: dict | None,
                 sandbox_plan: dict) -> tuple[bool, Path]:
     """Preserve agent failures and score the delivered files independently."""
+    from .gpu_lease import session as gpu_lease
+    from .gpu_lease.task import TaskLease
+    lease = TaskLease(gpu_lease.current(), task_name, run_directory)
+    try:
+        return _run_leased_task_v2(
+            eval_config=eval_config, agent=agent, agent_launcher=agent_launcher, task_name=task_name,
+            task_config_dir=task_config_dir, run_directory=run_directory, timestamp=timestamp, logger=logger,
+            spec=spec, budget_record=budget_record, sandbox_plan=sandbox_plan, lease=lease)
+    finally:
+        lease.finish()
+
+
+def _initial_action_seconds(session: TaskSession) -> list[float]:
+    """How long each initial check of the task took on this machine."""
+    return [sum(command.elapsed_s for command in executed.commands)
+            for (phase, _, _), executed in session.results.items() if phase == "task_validation"]
+
+
+def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
+                        task_config_dir: str, run_directory: Path, timestamp: str,
+                        logger: logging.Logger, spec: TaskSpec, budget_record: dict | None,
+                        sandbox_plan: dict, lease) -> tuple[bool, Path]:
+    """The task lifecycle. In a GPU-sharing run ``lease`` holds the GPU around the framework's own checks."""
+    from .gpu_lease import session as gpu_lease
     config = spec.to_mapping()
     from .measurement import measurement_kind, serving_pair_count
     if measurement_kind(config) == "serving":
@@ -398,8 +429,12 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
 
         verify_original_materialization(workspace)
         session = TaskSession.create(spec, workspace, state, logger)
-    bind_session_runtime(session)
-    initial = session.initial_validation or session.validate_initial()
+    with lease.evaluation("initial_validation"):
+        bind_session_runtime(session)
+        initial = session.initial_validation or session.validate_initial()
+        lease_plan = lease.set_plan(_initial_action_seconds(session))
+    if lease_plan:
+        logger.info("GPU sharing: %s", lease_plan)
     from .measurement import measurement_kind
     if initial.accepted and measurement_kind(config) == "serving":
         from .run_budget import reserve_from_validation
@@ -435,7 +470,8 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
         source_before = session.candidate_source_evidence()
         if sandbox_plan["confine"]:
             sandbox = agent_sandbox.prepare(sandbox_plan["mode"], workspace=workspace, state_directory=state,
-                                            baseline_workspace=session.baseline_workspace)
+                                            baseline_workspace=session.baseline_workspace,
+                                            hidden=gpu_lease.hidden_paths())
             environment.update(sandbox.environment)
             if not sandbox.policy.get("home_isolated"):
                 logger.warning("Agent HOME %s is not isolated to this worker; the sandbox lets the agent write "
@@ -455,7 +491,13 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
                 planned = agent_sandbox.off_record(sandbox_plan["mode"])
             # Written first: an interrupted invocation still leaves the evidence of its launch.
             _json_file(agent_record, {**agent_result, "status": "RUNNING", "sandbox": planned})
-            with _agent_environment(environment):
+            lease.begin_agent()
+            if lease.active:
+                agent_config = {**agent_config, "_gpu_sharing": lease.prompt_rules()}
+            # Time the agent's commands queue for a shared GPU is not the agent's: the launchers move
+            # their deadlines out by it.
+            with _agent_environment(environment), \
+                    agent_time_budget.crediting(lease.wait_seconds if lease.active else None):
                 agent_launcher(eval_config=agent_config, task_config_dir=task_config_dir, workspace=str(workspace))
             agent_result["status"] = "COMPLETED"
         except TimeoutError as exc:
@@ -475,7 +517,9 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
     # A resumed task keeps the candidate of earlier invocations, so its evidence covers all of them.
     sandbox_evidence = agent_sandbox.combine(sandbox_plan["mode"], _sandbox_history(state))
     sweep = _sweep_before_final_evaluation(config, state, logger)
-    with _private_build_caches(state):
+    # The agent phase ends only now: a process the agent left running is the agent's until it is stopped.
+    lease.end_agent()
+    with lease.evaluation("final_evaluation"), _private_build_caches(state):
         result = evaluate_task_session(
             session, eval_config={**eval_config, "agent": {**eval_config.get("agent", {}), "template": agent.value}},
             logger=logger, result_metadata={"agent_execution": agent_result, "process_sweep": sweep})
@@ -490,6 +534,13 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
     # a container the framework could sweep at all.
     if sweep["status"] == "leftovers" or (sweep["required"] and sweep["status"] != "clean"):
         accepted = False
+    if lease.active:
+        # Fail closed: a measurement during which the host sampler saw someone else on the GPU, or
+        # could not look, does not count. Neither does a candidate whose agent bypassed its lease.
+        result["gpu_lease"] = lease.record()
+        accepted = accepted and lease.accepted()
+        if not lease.accepted():
+            logger.error("GPU lease evidence rejects this result: %s", result["gpu_lease"])
     exports = []
     if accepted:
         with _private_build_caches(state):

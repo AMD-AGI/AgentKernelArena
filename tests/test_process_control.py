@@ -74,6 +74,18 @@ def test_ancestry_is_protected_and_orphans_are_foreign(tmp_path):
     assert 1 not in {row["pid"] for row in pc.list_foreign_processes(proc, self_pid=77)}
 
 
+def test_kept_framework_services_survive_the_sweep_but_their_children_do_not(tmp_path):
+    proc = fake_proc(tmp_path, [
+        (1, 0, "python", "S", "python main.py"),
+        (40, 1, "python", "S", "python main.py --parallel-worker"),
+        (50, 40, "python", "S", "python src/gpu_lease/broker.py"),
+        (51, 50, "sleep", "S", "sleep 9"),
+        (77, 1, "sleep", "S", "sleep 100"),
+    ])
+    assert [row["pid"] for row in pc.list_foreign_processes(proc, self_pid=40)] == [50, 51, 77]
+    assert [row["pid"] for row in pc.list_foreign_processes(proc, self_pid=40, keep=(50,))] == [51, 77]
+
+
 def test_sweep_refuses_outside_dedicated_container(monkeypatch, tmp_path):
     monkeypatch.delenv(pc.CONTAINER_MARKER, raising=False)
     with pytest.raises(RuntimeError, match="dedicated worker container"):

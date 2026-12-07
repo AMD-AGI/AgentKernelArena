@@ -78,12 +78,15 @@ def _stat_fields(text: str) -> tuple[str, str, int] | None:
     return comm, rest[0], int(rest[1])
 
 
-def list_foreign_processes(proc: Path = Path("/proc"), *, self_pid: int | None = None) -> list[dict]:
+def list_foreign_processes(proc: Path = Path("/proc"), *, self_pid: int | None = None,
+                           keep=()) -> list[dict]:
     """Processes in this PID namespace that are neither the caller nor its ancestors.
 
     Descendants count as foreign: after the agent phase nothing the framework
     started should still be running, and orphans re-parented to the namespace
-    init are exactly the leftovers this sweep exists to find.
+    init are exactly the leftovers this sweep exists to find. ``keep`` names
+    framework services that run for the whole worker (the GPU lease broker);
+    their descendants are still foreign.
     """
     self_pid = os.getpid() if self_pid is None else self_pid
     table: dict[int, dict] = {}
@@ -104,6 +107,7 @@ def list_foreign_processes(proc: Path = Path("/proc"), *, self_pid: int | None =
         protected.add(pid)
         pid = table[pid]["ppid"]
     protected.add(self_pid)
+    protected.update(keep)
     return [row for pid, row in sorted(table.items()) if pid not in protected and row["state"] != "Z"]
 
 
@@ -153,7 +157,7 @@ def terminate_processes(pids, *, proc: Path = Path("/proc"), grace_s: float = 5.
     return sorted(pid for pid in live if _alive(pid, proc))
 
 
-def sweep_foreign_processes(*, proc: Path = Path("/proc"), grace_s: float = 5.0) -> dict:
+def sweep_foreign_processes(*, proc: Path = Path("/proc"), grace_s: float = 5.0, keep=()) -> dict:
     """Stop everything outside the framework's own ancestry before final evaluation.
 
     Refuses to run outside a dedicated container: on a shared host the same
@@ -161,6 +165,6 @@ def sweep_foreign_processes(*, proc: Path = Path("/proc"), grace_s: float = 5.0)
     """
     if not dedicated_container():
         raise RuntimeError(f"Process sweep requires {CONTAINER_MARKER}=1 in a dedicated worker container")
-    found = list_foreign_processes(proc)
+    found = list_foreign_processes(proc, keep=keep)
     survivors = terminate_processes([row["pid"] for row in found], proc=proc, grace_s=grace_s)
     return {"status": "leftovers" if survivors else "clean", "terminated": found, "survivors": survivors}

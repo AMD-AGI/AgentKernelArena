@@ -20,6 +20,18 @@ This topic summarizes the features available in each AgentKernelArena release. F
   image and the evaluator's audit rules, so the prompt for those targets
   differs from earlier releases; compare scores only between runs with the
   same guides.
+- Several agents can share one GPU in a parallel run
+  ([guide](../how-to/parallel-run.md#share-a-gpu-between-agents)):
+  `gpu_sharing.agents_per_gpu` starts that many workers per GPU. A preloaded
+  library makes every process ask its worker's broker for the GPU when it first
+  initializes ROCm, so one worker uses the GPU at a time; the framework's
+  checks hold it exclusively and go first; and a sampler on the host rejects a
+  final evaluation during which anyone else held memory on the GPU, as well as
+  a candidate whose agent used the GPU without a lease. One agent process may
+  hold the GPU for 20 minutes (longer for tasks with long checks), queue time is
+  not counted against the agent's time, and the prompt states the rules.
+  `task_result.yaml` gains a `gpu_lease` record. Runs without the setting are
+  unchanged; compare scores only between runs with the same `agents_per_gpu`.
 - A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
   documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
   shared memory and semaphores were denied: `rocm-smi` failed with

@@ -15,10 +15,12 @@ Prompt text lives in ``src/prompts/agent_budget.py``.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import logging
+import subprocess
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from src.prompts.agent_budget import time_budget_continuation
 
@@ -30,6 +32,55 @@ TIME_BUDGET_AGENTS = frozenset({"claude_code", "codex", "cursor", "deepseek_harn
 MIN_RESUME_SECONDS = 600
 # Bound on sessions per task, so an agent that returns immediately cannot spin.
 MAX_SESSIONS = 20
+
+
+# Seconds the agent's commands have spent queued for a GPU that the run shares between agents
+# (``src/gpu_lease``). The worker installs the source for the length of the agent phase; without one the
+# credit is zero and every timeout below is the plain wall-clock one.
+_wait_seconds: Callable[[], float] | None = None
+# How often a waiting launcher asks for the credit.
+CREDIT_POLL_SECONDS = 5.0
+
+
+@contextmanager
+def crediting(wait_seconds: Callable[[], float] | None) -> Iterator[None]:
+    """Do not count the seconds ``wait_seconds()`` reports against agent timeouts inside this block."""
+    global _wait_seconds
+    previous, _wait_seconds = _wait_seconds, wait_seconds
+    try:
+        yield
+    finally:
+        _wait_seconds = previous
+
+
+def wait_credit() -> float:
+    """Queue seconds reported so far; never raises, and never goes down within one source."""
+    source = _wait_seconds
+    if source is None:
+        return 0.0
+    try:
+        return max(0.0, float(source()))
+    except Exception:  # noqa: BLE001 - a broken source must not change the agent's timeout handling
+        return 0.0
+
+
+def wait_for_process(process: subprocess.Popen, timeout: float, *,
+                     clock: Callable[[], float] = time.monotonic) -> int:
+    """``process.wait(timeout)`` that does not count time the agent's commands queued for the GPU.
+
+    Raises ``subprocess.TimeoutExpired`` like ``wait``; the caller stops the process.
+    """
+    if _wait_seconds is None:
+        return process.wait(timeout=timeout)
+    started, credit_at_start = clock(), wait_credit()
+    while True:
+        remaining = timeout + (wait_credit() - credit_at_start) - (clock() - started)
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(process.args, timeout)
+        try:
+            return process.wait(timeout=min(remaining, CREDIT_POLL_SECONDS))
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def resolve_budget_mode(agent_settings: Mapping[str, Any] | None) -> str:
@@ -90,18 +141,21 @@ def run_sessions(
     ``iterations`` mode is exactly one call with the full timeout. In ``time``
     mode each continuation's timeout is the time left until the deadline fixed
     before the first call, so the sessions together never exceed the budget
-    (apart from process-stop latency).
+    (apart from process-stop latency, and time queued for a shared GPU, which
+    is not counted: see :func:`crediting`).
     """
     if mode not in BUDGET_MODES:
         raise ValueError(f"unknown budget mode {mode!r}")
     floor = MIN_RESUME_SECONDS if min_resume_seconds is None else min_resume_seconds
     limit = MAX_SESSIONS if max_sessions is None else max_sessions
     deadline = clock() + timeout_seconds
+    credit_at_start = wait_credit()
     runs = [invoke(prompt, None, timeout_seconds)]
     if mode != "time":
         return runs
     while runs[-1].ok and len(runs) < limit:
-        remaining = deadline - clock()
+        # Time queued for a shared GPU moves the deadline out by as much.
+        remaining = deadline + (wait_credit() - credit_at_start) - clock()
         if remaining <= 0 or remaining < floor:
             logger.info("Time budget: %.0fs left; not resuming", max(remaining, 0.0))
             break

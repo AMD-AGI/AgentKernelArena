@@ -103,6 +103,28 @@ def _start_run(agent, **settings):
     return context, output.getvalue()
 
 
+def test_run_start_refuses_gpu_sharing_outside_the_parallel_runner(monkeypatch):
+    from src.gpu_lease import session as gpu_lease
+
+    monkeypatch.delenv(gpu_lease.SHARING_ENV, raising=False)
+    assert _start_run("claude_code", agent_sandbox="none")[0] == "started"
+    context, output = _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 2})
+    assert context is None and "docker-parallel-run" in output
+    monkeypatch.setenv(gpu_lease.SHARING_ENV, "2")
+    assert _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 2})[0] == "started"
+    context, output = _start_run("claude_code", agent_sandbox="none")
+    assert context is None and "started for 2" in output
+    context, output = _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 1})
+    assert context is None and "started for 2" in output
+    monkeypatch.setenv(gpu_lease.SHARING_ENV, "1")  # one agent per GPU, with leases
+    assert _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 1})[0] == "started"
+    monkeypatch.setenv(gpu_lease.SHARING_ENV, "2")
+    context, output = _start_run("geak", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 2})
+    assert context is None and "geak" in output
+    context, output = _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 0})
+    assert context is None and "agents_per_gpu" in output
+
+
 def test_run_start_notes_unconfined_auto_runs_and_refuses_strict_ones(landlock_host):
     assert _start_run("codex") == ("started", "")
     context, output = _start_run("geak")

@@ -352,6 +352,18 @@ def _build_context(
         return None
     try:
         validate_run_budget_mode(agent.value, config["agent"])
+        from src.gpu_lease import config as lease_config, session as gpu_lease
+        shared, started_for = lease_config.leases(config), gpu_lease.sharing_requested()
+        if shared != started_for:
+            # The Docker runner's parallel run starts the workers, the lease shim and the host sampler
+            # that GPU leases depend on; nothing else may run a config that asks for them.
+            asked = f"gpu_sharing.agents_per_gpu is {shared}" if shared else "The configuration has no gpu_sharing"
+            started = (f"was started for {started_for} agent(s) per GPU" if started_for
+                       else "was started without GPU leases")
+            raise ValueError(f"{asked}, but this process {started}; gpu_sharing runs only through "
+                             "`make docker-parallel-run`")
+        if shared and agent.value in lease_config.UNSHARED_AGENTS:
+            raise ValueError(lease_config.refusal(config, agent=agent.value))
         from src.agent_sandbox import resolve as resolve_sandbox, sandbox_mode
         mode = sandbox_mode(config)
         if need_agent_launcher:
@@ -788,11 +800,20 @@ def run_parallel_init(args: argparse.Namespace) -> int:
 
 def run_parallel_worker(args: argparse.Namespace) -> int:
     worker_id = args.worker_id or "0"
-    context = _build_context(
-        args,
-        need_agent_launcher=True,
-        role=f"worker{worker_id}",
-    )
+    from src.gpu_lease import session as gpu_lease
+    try:
+        # In a GPU-sharing run every GPU process of this container, the framework's
+        # own probes included, needs a lease from this worker's broker.
+        gpu_lease.start_for_worker(worker_id)
+        with gpu_lease.exclusive("worker_startup"):
+            context = _build_context(
+                args,
+                need_agent_launcher=True,
+                role=f"worker{worker_id}",
+            )
+    except gpu_lease.LeaseError as error:
+        print(f"Error: {error}")
+        return 1
     if context is None:
         return 1
 
