@@ -1,4 +1,4 @@
-# HIP Kernel Best Practices for RDNA3 (gfx1100, Radeon PRO W7900)
+# HIP Kernel Guide for RDNA3 (gfx1100, Radeon PRO W7900)
 
 Use the accompanying architecture context for device limits. These are tuning
 directions to measure, not guarantees of speedup.

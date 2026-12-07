@@ -11,6 +11,15 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- The hardware and language context of the prompt is now called a guide:
+  `src/prompts/cheatsheet/` became `src/prompts/guides/`,
+  `default_cheatsheet.yaml` became `default_guides.yaml`, and each language
+  file is `<language>_guide.md`. Run configurations do not name these files
+  and are unaffected. The MI355X hardware guide and the Triton, Gluon, FlyDSL,
+  HIP and assembly guides were revised against the toolchains in the default
+  image and the evaluator's audit rules, so the prompt for those targets
+  differs from earlier releases; compare scores only between runs with the
+  same guides.
 - The amortized timing's consistency bound measures the single-call reference
   on the timed draws a second time before it fails a case, and the lower of the
   two references decides (`single_call_timed_draws_first_ms` and

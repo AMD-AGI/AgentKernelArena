@@ -122,7 +122,7 @@ directory; a code object found on disk is never reused. The audit allows only
 name from one, so no macro expansion can produce those directives. The runtime
 rules are those of the other Python languages, and every call must launch an
 assembly kernel. The agent-facing guide is
-`src/prompts/cheatsheet/asm_cheatsheet.md`. A language whose toolchain
+`src/prompts/guides/asm_guide.md`. A language whose toolchain
 is missing fails the run before it starts. See the
 [task contract](add-task.md#run-configuration).
 

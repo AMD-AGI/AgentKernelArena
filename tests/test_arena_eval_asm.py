@@ -187,10 +187,10 @@ def test_asm_is_a_target_language_with_its_own_template_and_contract(tmp_path):
     assert (workspace / "_aka_eval/asm.py").is_file()
 
 
-def test_the_asm_cheatsheet_is_configured():
+def test_the_asm_guide_is_configured():
     import yaml
 
-    config = yaml.safe_load((ROOT / "src/prompts/cheatsheet/default_cheatsheet.yaml").read_text())
+    config = yaml.safe_load((ROOT / "src/prompts/guides/default_guides.yaml").read_text())
     path = ROOT / config["knowledge"]["asm"]
     assert path.is_file() and "aka_asm.load" in path.read_text()
 

@@ -2,7 +2,7 @@
 """Board identity checks for GPU models that qualify specific products.
 
 A gfx token names an instruction set, not a board. Consumer and workstation
-gfx11 boards share ISA tokens, so a cheatsheet model that lists
+gfx11 boards share ISA tokens, so a guide-registry model that lists
 ``marketing_names`` qualifies only those boards, and a gfx11 device under any
 other model is refused. The PCI device ID is recorded for provenance; it is
 never used as identity.
@@ -21,8 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-CHEATSHEET_PATH = (
-    Path(__file__).resolve().parent / "prompts" / "cheatsheet" / "default_cheatsheet.yaml"
+GUIDES_PATH = (
+    Path(__file__).resolve().parent / "prompts" / "guides" / "default_guides.yaml"
 )
 PRODUCT_GATED_ARCH_PREFIXES = ("gfx11",)
 ROCMINFO_TIMEOUT_S = 10
@@ -134,11 +134,11 @@ def probe_gpu_agents() -> list[GpuAgent] | None:
     return parse_rocminfo(result.stdout)
 
 
-def _load_architectures(cheatsheet_path: Path) -> Mapping[str, Any]:
+def _load_architectures(guides_path: Path) -> Mapping[str, Any]:
     import yaml
 
     try:
-        config = yaml.safe_load(Path(cheatsheet_path).read_text()) or {}
+        config = yaml.safe_load(Path(guides_path).read_text()) or {}
     except (OSError, yaml.YAMLError):
         return {}
     architectures = config.get("architecture") if isinstance(config, dict) else None
@@ -146,14 +146,14 @@ def _load_architectures(cheatsheet_path: Path) -> Mapping[str, Any]:
 
 
 def load_model_identity(
-    target_gpu_model: str | None, cheatsheet_path: Path = CHEATSHEET_PATH
+    target_gpu_model: str | None, guides_path: Path = GUIDES_PATH
 ) -> ModelIdentity:
     """Resolve a model the way preprocessing does (exact, upper, lower key)."""
 
     if target_gpu_model is None:
         return ModelIdentity(model=None, gfx_arch=None)
     model = str(target_gpu_model)
-    architectures = _load_architectures(cheatsheet_path)
+    architectures = _load_architectures(guides_path)
     entry = architectures.get(model) or architectures.get(model.upper()) or architectures.get(model.lower())
     if not isinstance(entry, dict):
         return ModelIdentity(model=model, gfx_arch=None)
@@ -165,10 +165,10 @@ def load_model_identity(
     )
 
 
-def qualifying_models(gfx_arch: str, cheatsheet_path: Path = CHEATSHEET_PATH) -> list[str]:
+def qualifying_models(gfx_arch: str, guides_path: Path = GUIDES_PATH) -> list[str]:
     return [
         str(model)
-        for model, entry in _load_architectures(cheatsheet_path).items()
+        for model, entry in _load_architectures(guides_path).items()
         if isinstance(entry, dict)
         and entry.get("gfx_arch") == gfx_arch
         and entry.get("marketing_names")
@@ -183,7 +183,7 @@ def identity_error(
     identity: ModelIdentity,
     agents: Sequence[GpuAgent] | None,
     eval_tools: Sequence[str] = (),
-    cheatsheet_path: Path = CHEATSHEET_PATH,
+    guides_path: Path = GUIDES_PATH,
 ) -> str | None:
     """Return the refusal reason for this model on these agents, or None."""
 
@@ -213,7 +213,7 @@ def identity_error(
     if not gated:
         return None
     suggestions = sorted(
-        {model for agent in gated for model in qualifying_models(agent.gfx_arch, cheatsheet_path)}
+        {model for agent in gated for model in qualifying_models(agent.gfx_arch, guides_path)}
     )
     hint = (
         f" Use target_gpu_model {' or '.join(suggestions)} if the board is qualified."

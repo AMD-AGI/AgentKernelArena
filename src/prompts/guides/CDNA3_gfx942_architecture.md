@@ -1,4 +1,4 @@
-# AMD CDNA 3 (`gfx942`) Kernel Optimization Context
+# AMD CDNA 3 (`gfx942`) Hardware Guide
 
 Use this shared architecture guidance together with the target GPU's model
 profile. The model profile is authoritative for XCD count, active compute units,

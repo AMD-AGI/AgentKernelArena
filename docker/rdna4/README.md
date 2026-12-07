@@ -88,9 +88,9 @@ a task or candidate was profiled; evaluation tools retain their separate gates.
 ## Agent architecture guidance
 
 `target_gpu_model: RDNA4` selects the
-[gfx1201 architecture context](../../src/prompts/cheatsheet/RDNA4_architecture.md)
+[gfx1201 architecture context](../../src/prompts/guides/RDNA4_architecture.md)
 and the existing HIP/Triton `knowledge_override` entries in
-[the cheatsheet map](../../src/prompts/cheatsheet/default_cheatsheet.yaml).
+[the guide registry](../../src/prompts/guides/default_guides.yaml).
 This shared prompt route does not require a GEAK workflow. Other target
 languages retain their default guides; selecting one does not qualify its
 runtime dependencies on RDNA4.
@@ -102,7 +102,7 @@ are for diagnostics inside this runtime; use the task's unchanged harness for
 scored timing. These prompt corrections do not establish a performance gain.
 
 `target_gpu_model: W7900` selects the
-[gfx1100 architecture context](../../src/prompts/cheatsheet/RDNA3_architecture.md)
+[gfx1100 architecture context](../../src/prompts/guides/RDNA3_architecture.md)
 and the RDNA3 HIP and Triton `knowledge_override` entries in the same map. The
 guides describe gfx11 WMMA (FP16, BF16, INT8 and INT4 inputs; no FP8, FP4,
 sparse WMMA or MFMA), wave32 launch geometry, the 64 KiB per-workgroup LDS

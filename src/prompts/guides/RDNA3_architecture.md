@@ -1,4 +1,4 @@
-# AMD RDNA 3 (gfx1100) Kernel Optimization Context: Radeon PRO W7900
+# AMD RDNA 3 (gfx1100) Hardware Guide: Radeon PRO W7900
 
 This guide targets AKA's `W7900` configuration: a Radeon PRO W7900 or W7900
 Dual Slot reporting `gfx1100`. AKA refuses the run on any other board, so the

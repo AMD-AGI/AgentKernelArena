@@ -6,29 +6,29 @@ from src.task_spec import load_task_spec
 from src.task_prompt import build_task_prompt
 
 
-def _load_cheatsheet(language: str, target_gpu_model: str, project_root: Path,
+def _load_guides(language: str, target_gpu_model: str, project_root: Path,
                      logger: logging.Logger) -> tuple[str, str | None]:
     """
-    Load the combined cheatsheet prompt and resolve the target gfx arch string.
+    Load the combined hardware and language guides and resolve the target gfx arch string.
 
-    The cheatsheet config (default_cheatsheet.yaml) has two independent sections:
+    The guide config (default_guides.yaml) has two independent sections:
       - architecture: maps GPU model name → hardware spec document(s) + gfx_arch string
       - knowledge:    maps candidate language → language best-practice guide (GPU-agnostic)
 
     An architecture entry may override a language guide (``knowledge_override``).
 
     Returns:
-        (cheatsheet_text, gfx_arch)  where gfx_arch may be None if not found.
+        (guide_text, gfx_arch)  where gfx_arch may be None if not found.
     """
     gfx_arch = None
     try:
-        cheatsheet_config_path = project_root / "src/prompts/cheatsheet/default_cheatsheet.yaml"
-        cheatsheet_config = yaml.safe_load(cheatsheet_config_path.read_text()) or {}
+        guides_config_path = project_root / "src/prompts/guides/default_guides.yaml"
+        guides_config = yaml.safe_load(guides_config_path.read_text()) or {}
 
         parts: list[str] = []
 
         # --- Architecture section ---
-        arch_map = cheatsheet_config.get('architecture', {})
+        arch_map = guides_config.get('architecture', {})
         gpu_key = str(target_gpu_model)
         arch_entry = (
             arch_map.get(gpu_key)
@@ -53,28 +53,28 @@ def _load_cheatsheet(language: str, target_gpu_model: str, project_root: Path,
                     f"Architecture entry for '{target_gpu_model}' has no 'file' or 'files' key"
                 )
         else:
-            logger.warning(f"No architecture entry for GPU '{target_gpu_model}' in default_cheatsheet.yaml")
+            logger.warning(f"No architecture entry for GPU '{target_gpu_model}' in default_guides.yaml")
 
         # --- Knowledge section ---
         target_language = language.lower()
         knowledge_override = arch_entry.get('knowledge_override', {}) if arch_entry else {}
-        knowledge_map = cheatsheet_config.get('knowledge', {})
+        knowledge_map = guides_config.get('knowledge', {})
         knowledge_file = knowledge_override.get(target_language) or knowledge_map.get(target_language)
         if knowledge_file:
             knowledge_path = project_root / knowledge_file
             parts.append(knowledge_path.read_text())
-            logger.info(f"Loaded knowledge cheatsheet for '{target_language}': {knowledge_path}")
+            logger.info(f"Loaded language guide for '{target_language}': {knowledge_path}")
         else:
-            logger.warning(f"No knowledge cheatsheet for language '{target_language}' in default_cheatsheet.yaml")
+            logger.warning(f"No language guide for language '{target_language}' in default_guides.yaml")
 
-        cheatsheet_text = "\n\n---\n\n".join(parts) if parts else ""
+        guide_text = "\n\n---\n\n".join(parts) if parts else ""
 
     except Exception as e:
-        logger.warning(f"Failed to load cheatsheet: {e}, using empty cheatsheet")
-        cheatsheet_text = ""
+        logger.warning(f"Failed to load the guides: {e}, using an empty guide")
+        guide_text = ""
         gfx_arch = None
 
-    return cheatsheet_text, gfx_arch
+    return guide_text, gfx_arch
 
 
 def prompt_builder(task_config_dir: str, workspace_directory: Path, eval_config: dict, logger: logging.Logger) -> str:
@@ -89,7 +89,7 @@ def prompt_builder(task_config_dir: str, workspace_directory: Path, eval_config:
 
     Returns:
         str: The complete prompt for the agent, rendered from the task
-        declaration plus the architecture and candidate-language cheatsheets.
+        declaration plus the architecture and candidate-language guides.
     """
     task_config_path = Path(task_config_dir)
     with open(task_config_path, 'r') as f:
@@ -116,6 +116,6 @@ def prompt_builder(task_config_dir: str, workspace_directory: Path, eval_config:
         spec = load_task_spec(Path(workspace_directory) / 'config.yaml', task_id=stable_id)
     else:
         spec = load_task_spec(task_config_path, task_id=stable_id)
-    context, gfx_arch = _load_cheatsheet(spec.candidate.language, target_gpu_model, project_root, logger)
+    context, gfx_arch = _load_guides(spec.candidate.language, target_gpu_model, project_root, logger)
     return build_task_prompt(spec, Path(workspace_directory), target_gpu=target_gpu_model,
                              hardware_context=context, target_arch=gfx_arch)

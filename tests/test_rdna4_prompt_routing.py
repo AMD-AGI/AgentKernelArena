@@ -6,12 +6,12 @@ import shutil
 
 import pytest
 
-from src.prompt_builder import _load_cheatsheet, prompt_builder
+from src.prompt_builder import _load_guides, prompt_builder
 from src.task_contract import render_workspace
 
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIDES = ROOT / "src/prompts/cheatsheet"
+GUIDES = ROOT / "src/prompts/guides"
 LOGGER = logging.getLogger(__name__)
 PILOT = ROOT / "tasks/triton/normalization/rms_norm/bf16_h8192"
 PILOT_ID = "triton/normalization/rms_norm/bf16_h8192"
@@ -24,11 +24,11 @@ def expected_guides(*names):
 @pytest.mark.parametrize("model", ["RDNA4", "rdna4"])
 @pytest.mark.parametrize("language", ["hip", "triton"])
 def test_rdna4_selects_its_language_guide(model, language):
-    text, arch = _load_cheatsheet(language, model, ROOT, LOGGER)
+    text, arch = _load_guides(language, model, ROOT, LOGGER)
 
     assert arch == "gfx1201"
     assert text == expected_guides(
-        "RDNA4_architecture.md", f"{language}_rdna_cheatsheet.md"
+        "RDNA4_architecture.md", f"{language}_rdna_guide.md"
     )
 
 
@@ -42,19 +42,19 @@ def test_rdna4_selects_its_language_guide(model, language):
 ])
 @pytest.mark.parametrize("language", ["hip", "triton"])
 def test_cdna_keeps_default_language_guide(model, arch, architecture_files, language):
-    text, actual_arch = _load_cheatsheet(language, model, ROOT, LOGGER)
+    text, actual_arch = _load_guides(language, model, ROOT, LOGGER)
 
     assert actual_arch == arch
-    assert text == expected_guides(*architecture_files, f"{language}_cheatsheet.md")
+    assert text == expected_guides(*architecture_files, f"{language}_guide.md")
 
 
 @pytest.mark.parametrize("language,guide", [
-    ("flydsl", "flydsl_cheatsheet.md"),
-    ("gluon", "gluon_cheatsheet.md"),
-    ("gpu", "gpu_cheatsheet.md"),
+    ("flydsl", "flydsl_guide.md"),
+    ("gluon", "gluon_guide.md"),
+    ("gpu", "gpu_guide.md"),
 ])
 def test_rdna4_uses_default_guides_for_languages_it_does_not_override(language, guide):
-    text, arch = _load_cheatsheet(language, "RDNA4", ROOT, LOGGER)
+    text, arch = _load_guides(language, "RDNA4", ROOT, LOGGER)
 
     assert arch == "gfx1201"
     assert text == expected_guides("RDNA4_architecture.md", guide)
@@ -63,21 +63,21 @@ def test_rdna4_uses_default_guides_for_languages_it_does_not_override(language, 
 @pytest.mark.parametrize("model", ["W7900", "w7900"])
 @pytest.mark.parametrize("language", ["hip", "triton"])
 def test_w7900_selects_rdna3_guides(model, language):
-    text, arch = _load_cheatsheet(language, model, ROOT, LOGGER)
+    text, arch = _load_guides(language, model, ROOT, LOGGER)
 
     assert arch == "gfx1100"
     assert text == expected_guides(
-        "RDNA3_architecture.md", f"{language}_rdna3_cheatsheet.md"
+        "RDNA3_architecture.md", f"{language}_rdna3_guide.md"
     )
 
 
 @pytest.mark.parametrize("language,guide", [
-    ("flydsl", "flydsl_cheatsheet.md"),
-    ("gluon", "gluon_cheatsheet.md"),
-    ("gpu", "gpu_cheatsheet.md"),
+    ("flydsl", "flydsl_guide.md"),
+    ("gluon", "gluon_guide.md"),
+    ("gpu", "gpu_guide.md"),
 ])
 def test_w7900_keeps_default_guide_for_languages_without_rdna3_override(language, guide):
-    text, arch = _load_cheatsheet(language, "W7900", ROOT, LOGGER)
+    text, arch = _load_guides(language, "W7900", ROOT, LOGGER)
 
     assert arch == "gfx1100"
     assert text == expected_guides("RDNA3_architecture.md", guide)
@@ -94,16 +94,16 @@ def test_w7900_task_prompt_names_gfx1100(tmp_path):
         LOGGER,
     )
 
-    assert expected_guides("RDNA3_architecture.md", "hip_rdna3_cheatsheet.md") in text
+    assert expected_guides("RDNA3_architecture.md", "hip_rdna3_guide.md") in text
     assert "architecture token: `gfx1100`" in text
     assert "gfx1201" not in text
 
 
 def test_unknown_gpu_does_not_infer_rdna_support():
-    text, arch = _load_cheatsheet("hip", "UNKNOWN_GPU", ROOT, LOGGER)
+    text, arch = _load_guides("hip", "UNKNOWN_GPU", ROOT, LOGGER)
 
     assert arch is None
-    assert text == expected_guides("hip_cheatsheet.md")
+    assert text == expected_guides("hip_guide.md")
 
 
 @pytest.mark.parametrize("language", ["hip", "triton"])
@@ -119,7 +119,7 @@ def test_complete_v3_prompt_includes_rdna_context_and_harness_rules(language, tm
     )
 
     assert expected_guides(
-        "RDNA4_architecture.md", f"{language}_rdna_cheatsheet.md"
+        "RDNA4_architecture.md", f"{language}_rdna_guide.md"
     ) in text
     assert f"Required final implementation backend: {language}" in text
     assert "architecture token: `gfx1201`" in text

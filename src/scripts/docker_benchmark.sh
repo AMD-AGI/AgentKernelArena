@@ -215,8 +215,8 @@ read_target_gpu_model() {
 
 resolve_gfx_arch_from_model() {
     local model="$1"
-    local cheatsheet="$HOST_ROOT/src/prompts/cheatsheet/default_cheatsheet.yaml"
-    [[ -f "$cheatsheet" ]] || die "default cheatsheet not found: $cheatsheet"
+    local guides="$HOST_ROOT/src/prompts/guides/default_guides.yaml"
+    [[ -f "$guides" ]] || die "guide registry not found: $guides"
     awk -v key="$model" '
         function trim(s) {
             sub(/^[[:space:]]+/, "", s)
@@ -237,7 +237,7 @@ resolve_gfx_arch_from_model() {
             print val
             exit
         }
-    ' "$cheatsheet"
+    ' "$guides"
 }
 
 resolve_config_gpu_arch() {
@@ -254,7 +254,7 @@ resolve_config_gpu_arch() {
 
     local arch
     arch="$(resolve_gfx_arch_from_model "$model")"
-    [[ -n "$arch" ]] || die "No gfx_arch mapping for target_gpu_model '$model' in default_cheatsheet.yaml"
+    [[ -n "$arch" ]] || die "No gfx_arch mapping for target_gpu_model '$model' in default_guides.yaml"
     normalize_gpu_arch "$arch"
 }
 
