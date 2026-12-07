@@ -96,6 +96,10 @@ ACCESS = {
 # excluded from the read-only tree: a privileged container exposes host disks.
 DEVICE_PATHS = ("/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
                 "/dev/tty", "/dev/ptmx", "/dev/pts", "/dev/kfd", "/dev/dri")
+# POSIX shared memory and named semaphores (shm_open, sem_open), which rocm-smi,
+# Python multiprocessing and PyTorch DataLoader workers use. It lies under /dev,
+# so it is granted read-write on its own.
+SHARED_MEMORY = "/dev/shm"
 CONTEXT_FILES = ("agent_context.json", "validation_context.json")
 
 
@@ -392,9 +396,16 @@ def build_rules(*, workspace: Path, repo_root: Path, home: str | None = None,
                            "(the Docker runner does)")
     excluded = [repo, "/dev"]
     rules = [{"path": path, "access": "ro"} for path in _complement("/", excluded)]
-    for root in ("/tmp", "/dev/shm", *([home] if home else []), *map(str, read_write)):
-        rules.extend({"path": path, "access": "rw"} for path in _complement(root, [repo, "/dev"])
+    for root in ("/tmp", *([home] if home else []), *map(str, read_write)):
+        rules.extend({"path": path, "access": "rw"} for path in _complement(root, excluded)
                      if os.path.exists(path))
+    # /dev is excluded above, so the shared-memory directory is granted by itself:
+    # whole, never entry by entry, and not at all where it would also cover /dev or
+    # overlap the checkout (a checkout kept in /dev/shm leaves the agent without it).
+    shared_memory = os.path.realpath(SHARED_MEMORY)
+    overlaps = _within("/dev", shared_memory) or _within(shared_memory, repo) or _within(repo, shared_memory)
+    if os.path.isdir(shared_memory) and not overlaps:
+        rules.append({"path": shared_memory, "access": "rw"})
     rules.append({"path": workspace_real, "access": "rw"})
     for path in map(str, read_only):
         if os.path.exists(path):

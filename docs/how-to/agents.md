@@ -242,6 +242,18 @@ stays reachable; as without the sandbox, the GPU is selected through the
 visible-device environment variables. With Landlock ABI 6 the agent also
 cannot signal processes outside its sandbox.
 
+`/dev/shm` holds POSIX shared memory and semaphores, which `rocm-smi`, Python
+`multiprocessing` and PyTorch DataLoader workers use, so the agent shares it
+with every other process that uses it. Under the default privileged runner
+(`--ipc=host`) it is the host's `/dev/shm`: other containers on the node use it
+too, and files left there outlive the run. With `AKA_DOCKER_PRIVILEGED=0` each
+container has its own.
+
+A directory that contains the checkout or `/dev`, such as `/`, cannot be
+listed, although its other entries can be used. Landlock grants a directory's
+rights to everything beneath it, so allowing such a listing would also allow
+listing the checkout.
+
 ## Agent cost records
 
 For every task whose agent was launched, `main.py` writes

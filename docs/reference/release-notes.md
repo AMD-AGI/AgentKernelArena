@@ -20,6 +20,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   image and the evaluator's audit rules, so the prompt for those targets
   differs from earlier releases; compare scores only between runs with the
   same guides.
+- A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
+  documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
+  shared memory and semaphores were denied: `rocm-smi` failed with
+  `shm_open: Permission denied`, and Python `multiprocessing` queues and
+  PyTorch DataLoader workers raised `PermissionError`. The rest of `/dev` stays
+  closed apart from the terminal, null/random and GPU device nodes.
 - The amortized timing's consistency bound measures the single-call reference
   on the timed draws a second time before it fails a case, and the lower of the
   two references decides (`single_call_timed_draws_first_ms` and

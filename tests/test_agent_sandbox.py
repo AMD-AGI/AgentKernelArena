@@ -150,8 +150,12 @@ def test_rules_grant_only_the_workspace_and_declared_files_inside_the_repository
     assert inside == {os.path.realpath(workspace): "rw", os.path.realpath(baseline): "ro",
                       os.path.realpath(state / "agent_context.json"): "ro",
                       os.path.realpath(repo / ".aka-pyuserbase"): "ro"}
-    assert not any(sandbox._within("/dev", rule["path"]) and rule["access"] != "dev" for rule in rules)
-    assert {rule["path"] for rule in rules if rule["access"] == "dev"} <= set(sandbox.DEVICE_PATHS)
+    # /dev stays closed except the listed device nodes and the shared-memory directory.
+    shared_memory = os.path.realpath(sandbox.SHARED_MEMORY)
+    allowed_under_dev = {(path, "dev") for path in sandbox.DEVICE_PATHS} | {(shared_memory, "rw")}
+    assert all((rule["path"], rule["access"]) in allowed_under_dev
+               for rule in rules if sandbox._within(rule["path"], "/dev"))
+    assert ({"path": shared_memory, "access": "rw"} in rules) == os.path.isdir(shared_memory)
     assert any(rule["path"] == os.path.realpath("/tmp") and rule["access"] == "rw" for rule in rules) \
         or sandbox._within(real_repo, os.path.realpath("/tmp"))
     with pytest.raises(sandbox.SandboxError, match="HOME"):
@@ -160,6 +164,35 @@ def test_rules_grant_only_the_workspace_and_declared_files_inside_the_repository
     outside.mkdir(parents=True)
     with pytest.raises(sandbox.SandboxError, match="outside the repository"):
         sandbox.build_rules(workspace=outside, repo_root=repo, home=str(tmp_path / "home"))
+
+
+def test_shared_memory_is_writable_without_opening_the_rest_of_dev(tmp_path, monkeypatch):
+    # /dev/shm used to fall under the exclusion of /dev, so shm_open and sem_open
+    # (rocm-smi, multiprocessing queues, DataLoader workers) were denied.
+    repo = tmp_path / "repo"
+    workspace = repo / "workspace_GPU_agent" / "run" / "task_ws"
+    workspace.mkdir(parents=True)
+    home = str(tmp_path / "home")
+
+    def rw_paths(shared_memory):
+        monkeypatch.setattr(sandbox, "SHARED_MEMORY", str(shared_memory))
+        return {rule["path"] for rule in sandbox.build_rules(workspace=workspace, repo_root=repo, home=home)
+                if rule["access"] == "rw"}
+
+    # Kept out of the repository's parent: where that lies in /tmp (Linux), its
+    # other entries are granted read-write one by one.
+    elsewhere = tmp_path / "elsewhere"
+    shm = elsewhere / "shm"
+    (shm / "planted").mkdir(parents=True)
+    (shm / "planted" / "dev").symlink_to("/dev")  # entries are never followed
+    targets = ("/dev", "/", str(tmp_path), str(workspace))
+    for index, target in enumerate(targets):
+        (elsewhere / f"link-{index}").symlink_to(target)
+    without = rw_paths(elsewhere / "missing")
+    assert rw_paths(shm) == without | {os.path.realpath(shm)}
+    # Nothing is granted where it would also cover /dev or overlap the checkout.
+    for index, target in enumerate(targets):
+        assert rw_paths(elsewhere / f"link-{index}") == without, target
 
 
 class _ModuleOs:
@@ -559,6 +592,19 @@ PROBE = textwrap.dedent("""
     results["child_read_framework"] = ("ok" if child.returncode == 0 else
                                        "denied" if "PermissionError" in child.stderr else child.stderr[-200:])
     attempt("dev_null", lambda: open("/dev/null", "w").write("x"))
+    attempt("list_dev", lambda: os.listdir("/dev"))
+    def shared_memory():
+        name = "/dev/shm/aka-sandbox-probe-%d" % os.getpid()
+        with open(name, "w") as handle:
+            handle.write("x")
+        os.unlink(name)
+    attempt("write_shm", shared_memory)
+    def queue():  # its lock is a POSIX named semaphore in /dev/shm
+        import multiprocessing
+        channel = multiprocessing.Queue()
+        channel.put(7)
+        assert channel.get(timeout=10) == 7
+    attempt("multiprocessing_queue", queue)
     print(json.dumps(results))
 """)
 
@@ -594,7 +640,8 @@ def test_landlock_confines_the_agent_process_tree(tmp_path):
         "read_workspace": "ok", "write_workspace": "ok", "read_baseline": "ok", "write_baseline": "denied",
         "read_framework": "denied", "truncate_framework": "denied", "list_repository": "denied",
         "read_other_workspace": "denied", "write_tmp": "ok", "read_system": "ok",
-        "child_read_framework": "denied", "dev_null": "ok"}
+        "child_read_framework": "denied", "dev_null": "ok", "list_dev": "denied", "write_shm": "ok",
+        "multiprocessing_queue": "ok"}
     assert secret.read_text() == "protected"
     assert prepared.record()["status"] == "enforced"
     attestations = list(state.glob(f"agent-sandbox-{prepared.policy['nonce']}-*.json"))
