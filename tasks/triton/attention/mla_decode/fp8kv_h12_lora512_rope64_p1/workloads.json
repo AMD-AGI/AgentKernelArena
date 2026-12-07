@@ -1,5 +1,5 @@
 {
- "description": "Kimi-K3 TP8 MLA decode steps over the 655360-token FP8 cache at the decode CUDA-graph batches Kimi-K3 serving ran (1-256): each sequence's length is ragged in [ctx/2, ctx], ctx = min(longest served context, 655360 // batch) (the cache shared by the batch), and its cache rows are scattered. The timed contexts are 100000 tokens at batches 1-4, 9000-81920 at batches 8-72 and 2000 at 128 and 256, plus batch 1 at ctx 1100, a single 1024-token request's decode, so the timed sizes span 100x. Batch 1 at ctx 1, 3 at 77, 5 at 1000, 17 at 2050, 48 at 333 and 200 at 3001 are correctness-only.",
+ "description": "Kimi-K3 TP8 MLA decode steps over the 655360-token FP8 cache at the decode CUDA-graph batches Kimi-K3 serving ran (1-256): each sequence's length is ragged in [ctx/2, ctx], ctx = min(longest served context, 655360 // batch) (the cache shared by the batch), and its cache rows are scattered. The timed contexts are 100000 tokens at batches 1-4, 9000-81920 at batches 8-72 and 2000 at 128 and 256, plus batch 1 at ctx 1100, a single 1024-token request's decode, so the timed sizes span 100x. Batch 1 at ctx 1, 3 at 77, 5 at 1000, 17 at 2050, 48 at 333 and 200 at 3001 are correctness-only, as are the cache-filling extremes: batches 1 and 5 at the declared maximum context 131072 and batch 256 at 2560, whose KV splits are longer than any served shape's, and one step at a YaRN-scaled softmax_scale (1/sqrt(192) * mscale(32, 1)^2).",
  "cases": [
   {
    "id": "b1_c1",
@@ -66,6 +66,53 @@
     "correctness"
    ],
    "source": "large odd batch, unaligned context near the cache bound"
+  },
+  {
+   "id": "b1_c131072",
+   "axes": {
+    "batch": 1,
+    "ctx": 131072
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "declared maximum context, 512-token KV splits"
+  },
+  {
+   "id": "b5_c131072",
+   "axes": {
+    "batch": 5,
+    "ctx": 131072
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "declared maximum context at the largest batch the cache holds"
+  },
+  {
+   "id": "b256_c2560",
+   "axes": {
+    "batch": 256,
+    "ctx": 2560
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "largest decode batch filling the cache, 448-token KV splits"
+  },
+  {
+   "id": "b7_c1500",
+   "axes": {
+    "batch": 7,
+    "ctx": 1500
+   },
+   "scalars": {
+    "softmax_scale": 0.130861
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "YaRN-scaled softmax_scale (factor 32, mscale_all_dim 1)"
   },
   {
    "id": "b1_c1100",

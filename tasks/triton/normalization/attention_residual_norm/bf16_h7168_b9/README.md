@@ -16,8 +16,9 @@ into the next bank row (`write_bank`).
 - **Scenario:** prefix, addend and bank rows are standard normal bfloat16; the score weight (the
   score RMSNorm weight times the score projection) is N(0, 0.02) float32, so the row scores have a
   standard deviation near 1.7 and the softmax is neither uniform nor one-hot; the output weight is
-  N(1, 0.1) bfloat16. Cases never combine a pending add with a bank write, and only write the bank
-  with at most 7 valid rows, as in the deployment.
+  N(1, 0.1) bfloat16. The deployment never combines a pending add with a bank write; two
+  correctness-only cases do, so the bank row is checked to hold the prefix after the add. Cases only
+  write the bank with at most 7 valid rows, as in the deployment.
 - **Workloads:** the decode shapes Kimi-K3 serving ran (1-256 tokens with 1-8 valid rows, in the
   read, add and write modes) are correctness-only, as are 3, 77, 333, 1000 and 4099 tokens; the
   performance cases are prefill chunks of 640-8192 tokens across row counts and modes. The decode

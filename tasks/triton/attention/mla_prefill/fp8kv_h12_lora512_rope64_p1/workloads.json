@@ -1,5 +1,5 @@
 {
- "description": "Kimi-K3 TP8 chunked-prefill MLA steps over a cached prefix, read from scattered rows of the 655360-token FP8 cache. The timed cases are the served prefix chunks that carried the most work: 8192 fresh tokens in one request over prefixes of 33000-94000 tokens and in two requests over 98000, 4096 tokens over 98000 and 2048 over 49000, plus one 1024-token chunk over an 8192-token prefix so the timed sizes span 100x. Small and odd shapes (1-8000 tokens in 1-7 requests over prefixes of 1-4097 tokens) are correctness-only.",
+ "description": "Kimi-K3 TP8 chunked-prefill MLA steps over a cached prefix, read from scattered rows of the 655360-token FP8 cache. The timed cases are the served prefix chunks that carried the most work: 8192 fresh tokens in one request over prefixes of 33000-94000 tokens and in two requests over 98000, 4096 tokens over 98000 and 2048 over 49000, plus one 1024-token chunk over an 8192-token prefix so the timed sizes span 100x. Small and odd shapes (1-8000 tokens in 1-7 requests over prefixes of 1-4097 tokens) are correctness-only, as is one chunk at a YaRN-scaled softmax_scale (1/sqrt(192) * mscale(32, 1)^2), so the scale is read rather than assumed.",
  "cases": [
   {
    "id": "t1_r1_p1",
@@ -72,6 +72,21 @@
     "correctness"
    ],
    "source": "large chunk split unevenly over a short prefix"
+  },
+  {
+   "id": "t100_r3_p1500",
+   "axes": {
+    "tokens": 100,
+    "requests": 3,
+    "prefix": 1500
+   },
+   "scalars": {
+    "softmax_scale": 0.130861
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "YaRN-scaled softmax_scale (factor 32, mscale_all_dim 1)"
   },
   {
    "id": "t1024_r1_p8192",

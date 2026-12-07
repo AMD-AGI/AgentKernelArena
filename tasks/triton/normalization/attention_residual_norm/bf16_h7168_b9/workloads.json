@@ -1,5 +1,5 @@
 {
- "description": "Kimi-K3 TP8 attention-residual aggregation over 1-8 valid snapshot rows, with a pending residual add, a bank snapshot, or neither. The decode shapes Kimi-K3 serving ran (1-256 tokens with 1-8 valid rows, in all three modes) are correctness-only, as are 3, 77, 333, 1000 and 4099 tokens; the performance cases are prefill chunks of 640-8192 tokens (the deployment's chunked-prefill size is 8192).",
+ "description": "Kimi-K3 TP8 attention-residual aggregation over 1-8 valid snapshot rows, with a pending residual add, a bank snapshot, or neither. The decode shapes Kimi-K3 serving ran (1-256 tokens with 1-8 valid rows, in all three modes) are correctness-only, as are 3, 77, 333, 1000 and 4099 tokens and two cases that combine a pending add with a bank write (the add comes first); the performance cases are prefill chunks of 640-8192 tokens (the deployment's chunked-prefill size is 8192).",
  "cases": [
   {
    "id": "t3_n3_add",
@@ -74,6 +74,38 @@
     "correctness"
    ],
    "source": "unaligned prefill chunk, block write"
+  },
+  {
+   "id": "t64_n3_add_write",
+   "axes": {
+    "tokens": 64,
+    "valid_rows": 3
+   },
+   "scalars": {
+    "n_valid": 3,
+    "has_addend": true,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "pending add and block write together: the bank row holds the prefix after the add"
+  },
+  {
+   "id": "t1000_n6_add_write",
+   "axes": {
+    "tokens": 1000,
+    "valid_rows": 6
+   },
+   "scalars": {
+    "n_valid": 6,
+    "has_addend": true,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned chunk, pending add and block write together"
   },
   {
    "id": "t640_n1_add",

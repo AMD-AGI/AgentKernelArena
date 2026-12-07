@@ -1,5 +1,5 @@
 {
- "description": "Decode batches of a Qwen3.5-397B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 16 value heads, head dimension 128, float32 state of 1 MB per sequence). The performance cases are the decode CUDA-graph batches Qwen3.5 serving ran, 1-256 sequences, all timed. Batches of 3, 37, 100, 333 and 1000 sequences are correctness-only.",
+ "description": "Decode batches of a Qwen3.5-397B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 16 value heads, head dimension 128, float32 state of 1 MB per sequence). The performance cases are the decode CUDA-graph batches Qwen3.5 serving ran, 1-256 sequences, all timed. Batches of 3, 37, 100, 333, 1000 and 2049 sequences and the declared maximum of 4096 are correctness-only.",
  "cases": [
   {
    "id": "b3",
@@ -50,6 +50,26 @@
     "correctness"
    ],
    "source": "unaligned large batch with padded rows"
+  },
+  {
+   "id": "b2049",
+   "axes": {
+    "batch": 2049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned batch past 2048 sequences"
+  },
+  {
+   "id": "b4096",
+   "axes": {
+    "batch": 4096
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "declared maximum batch"
   },
   {
    "id": "b256",

@@ -24,7 +24,7 @@ SGLang's padding row).
 - **Workloads:** the served prefix chunks that carried the most work are timed: 8192 tokens in one
   request over prefixes of 33000-94000 tokens and in two requests over 98000, 4096 tokens over 98000
   and 2048 over 49000. One 1024-token chunk over an 8192-token prefix makes the timed sizes span
-  100x. Small and odd shapes are correctness-only.
+  100x. Small and odd shapes are correctness-only, as is one chunk at a YaRN-scaled `softmax_scale`.
 - **Bounds:** default `baseline_relative`. Rounding the query and the prefix probabilities to FP8 puts
   the baseline at a relative L2 error of a few percent against the float64 reference; that is part
   of the baseline's error budget.

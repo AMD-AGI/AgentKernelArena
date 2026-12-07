@@ -41,9 +41,10 @@ history and the state live in per-sequence pool slots and are updated in place.
   - The prefills Qwen3.5 serving ran most, all timed: single prompts of 1024-8192 tokens, and
     packed batches of 2-15 sequences totalling 7168-16384 tokens (the deployment's
     chunked-prefill size).
-  - Five correctness cases cover the boundaries: one token, a prompt shorter than the convolution
-    history, unaligned sequences shorter than one chunk, unaligned multi-chunk sequences, and a
-    short sequence packed before a long one.
+  - Seven correctness cases cover the boundaries: one token, a continuing prompt shorter than the
+    convolution history, unaligned sequences shorter than one chunk, unaligned multi-chunk
+    sequences, a short sequence packed before a long one, and two packs whose fresh sequences have
+    1-2 tokens, so a fresh history is zero-filled rather than taken from the slot.
   - The smallest performance case, one 1024-token prompt, runs about a dozen launches. The GPU
     audit has to confirm that it clears the 10 us floor.
 - **Comparison:**

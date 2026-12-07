@@ -1,5 +1,5 @@
 {
- "description": "Decode batches of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 10 decode CUDA-graph batches Qwen3-Next serving ran, 1-256 sequences (48 among them); batch 256 carried 45.1% of the served work. Unaligned batches of 3, 37, 100, 333 and 1000 sequences are correctness-only.",
+ "description": "Decode batches of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 10 decode CUDA-graph batches Qwen3-Next serving ran, 1-256 sequences (48 among them); batch 256 carried 45.1% of the served work. Unaligned batches of 3, 37, 100, 333, 1000 and 4099 sequences and the declared maximum of 8192 are correctness-only.",
  "cases": [
   {
    "id": "b3",
@@ -50,6 +50,26 @@
     "correctness"
    ],
    "source": "unaligned large batch with padded rows"
+  },
+  {
+   "id": "b4099",
+   "axes": {
+    "batch": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned batch past 4096 sequences"
+  },
+  {
+   "id": "b8192",
+   "axes": {
+    "batch": 8192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "declared maximum batch"
   },
   {
    "id": "b256",

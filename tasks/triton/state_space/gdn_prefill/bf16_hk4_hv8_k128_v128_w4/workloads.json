@@ -1,5 +1,5 @@
 {
- "description": "Prefill (extend) passes of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 16 prefill passes Qwen3-Next serving ran most: single prompts of 1024-16384 tokens and one of 6 tokens, and packed batches of 2-15 ragged sequences totalling 7168-16384 tokens. The 16384-token passes carried 46.5% (one prompt) and 29.0% (two sequences) of the served work. Five boundary cases (1 and 3 tokens, and 77, 1000 and 2049 tokens in 3, 5 and 2 sequences) are correctness-only.",
+ "description": "Prefill (extend) passes of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 16 prefill passes Qwen3-Next serving ran most: single prompts of 1024-16384 tokens and one of 6 tokens, and packed batches of 2-15 ragged sequences totalling 7168-16384 tokens. The 16384-token passes carried 46.5% (one prompt) and 29.0% (two sequences) of the served work. Seven boundary cases (1 and 3 tokens; 77, 1000 and 2049 tokens in 3, 5 and 2 sequences; and 16 and 32 tokens in 6 sequences, whose fresh sequences have 1-2 tokens) are correctness-only.",
  "cases": [
   {
    "id": "t1_s1",
@@ -70,6 +70,34 @@
     "correctness"
    ],
    "source": "a short sequence packed before a long one"
+  },
+  {
+   "id": "t16_s6",
+   "axes": {
+    "tokens": 16,
+    "sequences": 6
+   },
+   "scalars": {
+    "max_seq_len": 5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "fresh sequences of 2 and 1 tokens, shorter than the convolution history"
+  },
+  {
+   "id": "t32_s6",
+   "axes": {
+    "tokens": 32,
+    "sequences": 6
+   },
+   "scalars": {
+    "max_seq_len": 10
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "packed short prompts, a fresh 2-token sequence"
   },
   {
    "id": "t16384_s1",

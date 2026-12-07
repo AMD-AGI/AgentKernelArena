@@ -25,7 +25,8 @@ on it.
 - **Workloads:** the decode CUDA-graph batches Kimi-K3 serving ran (1-256) are timed at ctx =
   min(longest served context, 655360 / batch): 100000 at batches 1-4, 9000-81920 at 8-72 and 2000 at
   128 and 256. Batch 1 at ctx 1100 (a single 1024-token request's decode) makes the timed sizes span
-  100x. Short and odd shapes are correctness-only.
+  100x. Short and odd shapes are correctness-only, as are the declared maximum context (131072 at
+  batches 1 and 5), batch 256 at 2560, and one step at a YaRN-scaled `softmax_scale`.
 - **Bounds:** default `baseline_relative`. Rounding the query to FP8 for the latent dot puts the
   baseline at a relative L2 error of about 3-4% against the float64 reference (measured on
   MI355X); that and the bfloat16 probability cast before the P.V dot are part of the baseline's
