@@ -14,12 +14,12 @@ from src.eval_tools.contracts import (
     Finding,
     FindingSeverity,
     FindingStatus,
+    ToolCapability,
     ToolInvocation,
     ToolRunResult,
 )
 from src.eval_tools.manager import EvalToolManager
 from src.eval_tools.registry import ToolRegistry
-from src.eval_tools.task_profile import resolve_builtin_capability
 
 
 @dataclass
@@ -30,7 +30,11 @@ class FakePlugin:
     parse_mode: str = "clean"
 
     def assess(self, context, runtime):
-        return resolve_builtin_capability(self.name, context.profile, runtime)
+        # The fake supports every task: engine and adapter are ready, so the
+        # probed runtime is the only dimension that can block it.
+        return ToolCapability(
+            self.name, CapabilityCheck.ready(), CapabilityCheck.ready(), runtime
+        )
 
     def build_invocation(self, context):
         return ToolInvocation(

@@ -951,8 +951,7 @@ For a task run, the relevant files are:
 At final evaluation initialization, the framework captures the original declared files
 from the session's frozen baseline into `tool_submission/`; an existing capture
 is loaded and verified before use. This is separate from the candidate being
-analyzed. Legacy runs use `.eval-tool-evidence/<task-workspace-name>/`, captured
-before agent execution.
+analyzed.
 
 Each tool attempt gets a newly created invocation directory, so a repeated plan
 cannot consume an old attestation or race report. Each stdout and stderr file is
@@ -1123,9 +1122,8 @@ Filesystem placement and a SHA-256 inside an agent-writable JSON file are
 integrity checks, not signatures.
 
 The `tool_submission` copy, captured from the frozen baseline at final
-evaluation initialization, is checked against its loaded manifest. Legacy runs
-instead capture `.eval-tool-evidence` before the agent. These checks detect
-ordinary mutation, but both layouts remain on the writable run mount and are
+evaluation initialization, is checked against its loaded manifest. This check
+detects ordinary mutation, but the copy remains on the writable run mount and is
 not signed. Resume verifies saved session/evidence consistency without creating
 an external trust anchor against an adversarial process that can rewrite both
 the manifests and copied files.

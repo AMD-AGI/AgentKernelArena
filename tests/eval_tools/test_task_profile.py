@@ -4,12 +4,10 @@ import pytest
 
 from src.eval_tools.contracts import (
     ArtifactKind,
-    CapabilityCheck,
-    CapabilityState,
     InstrumentationControl,
     KernelLanguage,
 )
-from src.eval_tools.task_profile import resolve_builtin_capability, resolve_task_profile
+from src.eval_tools.task_profile import resolve_task_profile
 
 
 @pytest.mark.parametrize(
@@ -168,44 +166,6 @@ def test_manual_instrumentation_evidence_is_explicit_and_auditable():
     )
 
 
-@pytest.mark.parametrize(
-    ("tool", "adapter"),
-    [
-        ("rocjitsu_waitcheck", "waitcheck_code_object"),
-        ("rocjitsu_consan", "consan_native"),
-    ],
-)
-def test_native_rocjitsu_profiles_are_explicitly_ready(tool, adapter):
-    profile = resolve_task_profile(
-        {
-            "task_type": "hip2hip",
-            "source_file_path": ["kernel.hip"],
-            "evaluation_profile": {"adapter": adapter},
-        }
-    )
-    capability = resolve_builtin_capability(
-        tool, profile, CapabilityCheck.ready(target_arch="gfx950")
-    )
-    assert capability.ready
-
-
-def test_consan_broad_library_runtime_is_unsupported():
-    profile = resolve_task_profile(
-        {
-            "task_type": "image_kernel",
-            "repository_language": "hip",
-            "image_repo_path": "/sgl-workspace/aiter",
-            "source_file_path": ["kernel.hip"],
-            "evaluation_profile": {"adapter": "consan_native"},
-        }
-    )
-    capability = resolve_builtin_capability(
-        "rocjitsu_consan", profile, CapabilityCheck.ready(target_arch="gfx950")
-    )
-    assert capability.engine.state == CapabilityState.UNSUPPORTED
-    assert capability.engine.reason_code == "CONSAN_BROAD_LIBRARY_RUNTIME_UNSUPPORTED"
-
-
 @pytest.mark.parametrize("language,artifact,adapter", [
     ("hip", ArtifactKind.SOURCE_AOT, "hip_source"),
     ("triton", ArtifactKind.PYTHON_JIT, "triton_python_jit"),
@@ -263,9 +223,6 @@ def test_v2_flydsl_does_not_acquire_unsupported_instrumentation():
     profile = resolve_task_profile({"schema_version": 2,
         "candidate": {"language": "flydsl", "editable": ["kernel.py"]}})
     assert profile.instrumentation_control == InstrumentationControl.NONE
-    runtime = CapabilityCheck.ready(target_arch="gfx950")
-    for tool in ("gpu_asan", "triton_fpsan"):
-        assert not resolve_builtin_capability(tool, profile, runtime).ready
 
 
 def test_artifact_override_recomputes_dependent_defaults():
@@ -283,4 +240,3 @@ def test_v2_unknown_backend_does_not_inherit_legacy_hip_capabilities(language):
         "candidate": {"language": language, "editable": ["kernel.cu"]}})
     assert profile.language == KernelLanguage.UNKNOWN
     assert profile.instrumentation_control == InstrumentationControl.UNKNOWN
-    assert not resolve_builtin_capability("gpu_asan", profile).ready

@@ -436,13 +436,7 @@ to make its declared measured unit graph-capturable. A legacy HIP extension
 that hard-codes stream `0` is a legitimate example of an incompatible launch:
 CUDA/HIP Graph capture begins on a non-default side
 stream, while capturable PyTorch allocation/fill nodes can otherwise make a
-graph look non-empty even when the target kernel escaped to stream zero. HIP
-task harnesses therefore run a conservative source preflight. Every visible
-launch must use a stream obtained from PyTorch's current CUDA/HIP stream; a
-literal legacy stream, capture-unsafe synchronization/allocation, or an
-unverifiable launch construct classifies the baseline case as Event-only. For
-comparisons against a HIP reference, the reference source fixes this policy; candidate source
-cannot downgrade a graph-capable reference to Events.
+graph look non-empty even when the target kernel escaped to stream zero.
 
 Fallback still uses device events; it does not use Python, subprocess, or CPU
 wall-clock timing.  Host and wall-time-only fields are rejected by the central
