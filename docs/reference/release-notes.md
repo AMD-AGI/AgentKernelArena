@@ -52,6 +52,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   run through it. It runs one session per task; `budget_mode: time` and
   `tokens`, the agent sandbox and `gpu_sharing` refuse it. See the
   [verification record](agent-model-defaults.md#grok-build).
+- The Cursor integration defaults to `grok-4.7-xhigh` instead of
+  `composer-2.5`: Grok 4.7 at the highest effort the Cursor CLI lists for it,
+  as the Codex and Claude Code defaults use their highest effort. A run that
+  should keep the earlier model sets `agent.model: composer-2.5`. See the
+  [verification record](agent-model-defaults.md#defaults-and-model-evidence).
 - On the MI355X image, `rocprofv3` now works for agents as it does for the
   framework. The runner's wrapper around the ROCm SDK core profiler is mounted
   read-only at `/opt/aka-runtime-bin` and stays first on `PATH`; before, an

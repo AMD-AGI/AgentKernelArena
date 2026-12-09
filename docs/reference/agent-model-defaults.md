@@ -2,9 +2,9 @@
 
 Verified on **2026-12-07**, using the installed Linux x86-64 CLIs and the
 authenticated accounts available to the maintainer; the Claude Code default was
-changed and checked again on **2026-12-08**, and Cursor was checked again and
-Grok Build added on **2026-12-09**. This is a dated verification
-record, not a promise that every account or provider has the same model access.
+changed and checked again on **2026-12-08**, and on **2026-12-09** the Cursor
+default was changed and checked and Grok Build was added. This is a dated
+verification record, not a promise that every account or provider has the same model access.
 The executable defaults remain in each agent's `agent_config.yaml`; when this
 page and a configuration file disagree, the file is what runs.
 
@@ -14,7 +14,7 @@ page and a configuration file disagree, the file is what runs.
 | --- | --- | --- | --- | --- |
 | [Codex](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/codex/agent_config.yaml) | `gpt-6.2-astra` | `xhigh` | `codex-cli 0.174.0` | The CLI's model catalog (`codex debug models`); a session and a resumed session through the launcher's argv in the Docker worker environment |
 | [Claude Code](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/claude_code/agent_config.yaml) | `claude-opus-5-5` | `max` | `2.1.337` | Official model configuration documentation; a session and a resumed session through the launcher's argv, both reporting this exact model |
-| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `composer-2.5` | Model-defined | `2026.09.10-fd3934a` | The account's `cursor-agent models` listing marks it as the current model; a session with the launcher's options answered with it (2026-12-09) |
+| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `grok-4.7-xhigh` | In the model ID (`xhigh`) | `2026.09.10-fd3934a` | The account's `cursor-agent models` listing; a session that ran a shell command and a resumed session through the launcher's argv in the Docker worker environment, also under the agent sandbox; one task run (2026-12-09) |
 | [Grok Build](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/grok_build/agent_config.yaml) | `grok-4.7` | Model default | `grok 2.0.15` | `grok models` names it as the account's default. **No model session has run**: the provider refused every session for the account (see [Grok Build](#grok-build)) |
 
 Codex moves from `gpt-6-astra` to `gpt-6.2-astra` and keeps `xhigh`. The CLI's
@@ -34,11 +34,15 @@ Provider-managed content fallback can still occur; inspect the returned
 experiments, use a run-level override and, if desired, `max_budget_usd`.
 [Claude model configuration](https://code.claude.com/docs/en/model-config).
 
-Cursor keeps its Composer default. On 2026-12-09, after a new login, the
-account's `cursor-agent models` listing marked `composer-2.5` as the current
-model and a session with it answered; on 2026-12-08 the same commands had ended
-with `Authentication required` although the status command reported a login.
-The vendor's list also names newer models of its own, but the documentation's
+Cursor moves from `composer-2.5` to `grok-4.7-xhigh` (2026-12-09). The newer
+Grok Build CLI of the same product defaults to Grok 4.7, and the Cursor CLI
+lists it in four effort variants (`low`, `medium`, `high`, `xhigh`); this
+integration takes the highest, as the Codex and Claude Code defaults do. The
+CLI reports the model as `Grok 4.7 256K Extra High`. `composer-2.5`, still the
+only Composer generation in the listing, stays selectable with a run-level
+override. On 2026-12-08 every Cursor command had ended with `Authentication
+required` although the status command reported a login; the checks below ran
+after a new login. The documentation's
 model marketing names are not necessarily CLI IDs. Use the installed CLI's
 account-specific
 `cursor-agent models` listing to select IDs; do not assume that an ID another
@@ -263,6 +267,10 @@ CLIs' error output were kept.
 | Claude under the agent sandbox, `claude-opus-5-5`, CLI 2.1.337 (2026-12-08) | Not verified that day: the stored browser login stopped refreshing during the checks. Every case after the first, with and without the sandbox and with either model, ended with `OAuth session expired and could not be refreshed` |
 | Claude under the agent sandbox, `claude-opus-5-5`, CLI 2.1.337 (2026-12-09, after a new login) | Session and continuation exit 0 (3.8 s and 3.1 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-opus-5-5` |
 | Cursor `composer-2.5` (2026-12-08) | Not verified that day: exit 1, `Authentication required`; `cursor-agent models` failed the same way on the host |
+| Cursor `grok-4.7-xhigh`, CLI `2026.09.10-fd3934a` (2026-12-09), through the launcher's argv in the worker environment | A session that had to run one shell command, then a continuation: exit 0 (7.5 s and 5.4 s). The command ran without an approval prompt, the continuation recalled the first reply, and the CLI named the model `Grok 4.7 256K Extra High`. `usage` named input, output, cache-read and cache-write tokens |
+| The same under the agent sandbox (Landlock enforced) | Exit 0 (4.9 s and 4.2 s); the command ran |
+| Cursor `grok-4.7-high` and `composer-2.5`, same check without the sandbox | Exit 0 for both (5.3 s and 4.0 s; 4.9 s and 4.0 s); the CLI named them `Grok 4.7 256K High` and `Composer 2.5` |
+| Cursor `grok-4.7-xhigh`, one task run through the Docker runner (2026-12-09): `triton/normalization/rms_norm/bf16_h8192` on one MI355X, agent sandbox on, evaluation tools off, one iteration with a 1200 s limit, the model named in the run configuration | The agent ended its session itself after 1092 s with a changed candidate, which compiled, passed the correctness cases and was accepted at 1.49x. Sandbox status `enforced`; no container was left. One run of one task shows that the integration works with this model, not how the model ranks |
 | Cursor `composer-2.5`, CLI `2026.09.10-fd3934a` (2026-12-09, after a new login; on the host, outside the worker) | `cursor-agent models` listed it as the current model; a session with the launcher's options except `--stream-partial-output` exited 0 with a `result` event whose `usage` named input, output, cache-read and cache-write tokens |
 
 The Claude checks used a browser login, which each case copies into a private

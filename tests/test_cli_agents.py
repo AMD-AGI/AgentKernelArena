@@ -23,7 +23,7 @@ ARGV_PROMPT_AGENTS = ("cursor",)
 DEFAULTS = {
     "codex": "gpt-6.2-astra",
     "claude_code": "claude-opus-5-5",
-    "cursor": "composer-2.5",
+    "cursor": "grok-4.7-xhigh",
     "grok_build": "grok-4.7",
 }
 

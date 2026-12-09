@@ -2,9 +2,9 @@ max_iterations: 3
 timeout_seconds: 3600
 python_path: null
 # Verified model and CLI evidence: docs/reference/agent-model-defaults.md.
-# The latest Composer release, and the one the account's `cursor-agent models`
-# listing marks as current.
+# Grok 4.7 at the highest effort the CLI lists for it; the ID carries the
+# effort. `composer-2.5`, the default until 2026-12-09, stays selectable.
 # Run config agent.model overrides this default.
-model: composer-2.5
+model: grok-4.7-xhigh
 # No standalone --effort flag. Select a variant from `cursor-agent models`,
-# e.g. claude-opus-5-thinking-medium; parameterized IDs need backend support.
+# e.g. grok-4.7-high; parameterized IDs need backend support.
