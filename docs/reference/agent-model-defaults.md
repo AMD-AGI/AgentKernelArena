@@ -1,7 +1,8 @@
 # CLI agent defaults and verification
 
 Verified on **2026-12-07**, using the installed Linux x86-64 CLIs and the
-authenticated accounts available to the maintainer. This is a dated verification
+authenticated accounts available to the maintainer; the Claude Code default was
+changed and checked again on **2026-12-08**. This is a dated verification
 record, not a promise that every account or provider has the same model access.
 The executable defaults remain in each agent's `agent_config.yaml`; when this
 page and a configuration file disagree, the file is what runs.
@@ -11,8 +12,8 @@ page and a configuration file disagree, the file is what runs.
 | Integration | Selected model | Effort | CLI tested | Evidence |
 | --- | --- | --- | --- | --- |
 | [Codex](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/codex/agent_config.yaml) | `gpt-6.2-astra` | `xhigh` | `codex-cli 0.174.0` | The CLI's model catalog (`codex debug models`); a session and a resumed session through the launcher's argv in the Docker worker environment |
-| [Claude Code](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/claude_code/agent_config.yaml) | `claude-fable-5-2` | `max` | `2.1.337` | Official model configuration documentation; a session and a resumed session through the launcher's argv, both reporting this exact model |
-| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `composer-2.5` | Model-defined | `2026.09.10-fd3934a` | Carried over from the 2026-09-15 record; not re-verified by a live call (see below) |
+| [Claude Code](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/claude_code/agent_config.yaml) | `claude-opus-5-5` | `max` | `2.1.337` | Official model configuration documentation; a session and a resumed session through the launcher's argv, both reporting this exact model |
+| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `composer-2.5` | Model-defined | `2026.09.10-fd3934a` | Carried over from the 2026-09-15 record; still the latest Composer release in the vendor's model list; not re-verified by a live call (see below) |
 
 Codex moves from `gpt-6-astra` to `gpt-6.2-astra` and keeps `xhigh`. The CLI's
 catalog describes the new model as the most capable one for complex coding and
@@ -22,24 +23,33 @@ and the catalog's own default effort for it is `low`. This integration uses the
 CLI's `model_reasoning_effort` setting, not a nonexistent `--effort` flag.
 [Models](https://learn.chatgpt.com/docs/models).
 
-Claude moves from Fable 5.1 to Fable 5.2 and keeps `max`. Fable 5.2 needs
-Claude Code 2.1.321 or later. The integration must not silently fall back to
-another model if access is unavailable. Provider-managed content fallback can
-still occur; inspect the returned `modelUsage` and transcript for the actual
-models used. This is the most expensive model tier; use a run-level override
-and, if desired, `max_budget_usd` for budgeted experiments.
+Claude Code uses Opus 5.5 and keeps `max`, the highest effort the CLI accepts.
+The default was Fable 5.2 until 2026-12-08; that model stays selectable with a
+run-level override and needs Claude Code 2.1.321 or later. The integration must
+not silently fall back to another model if access is unavailable.
+Provider-managed content fallback can still occur; inspect the returned
+`modelUsage` and transcript for the actual models used. For budgeted
+experiments, use a run-level override and, if desired, `max_budget_usd`.
 [Claude model configuration](https://code.claude.com/docs/en/model-config).
 
-Cursor keeps its Composer default. It could not be re-verified by a live call:
-the CLI's status command reported a login where the checks ran, but a session
-ended with `Authentication required`.
-The documentation's model marketing names are not necessarily CLI IDs. Use the
-installed CLI's account-specific `cursor-agent models` listing to select IDs; do
-not assume that an ID another provider's CLI accepts is accepted by Cursor. The
-`cursor.com/docs/cli` pages cited by the earlier revision of this record no
-longer describe the `cursor-agent` command; the installed CLI's `--help` is the
-reference for the options the launcher uses.
-[Cursor CLI](https://cursor.com/cli).
+Cursor keeps its Composer default, still the latest Composer release in the
+vendor's model list on 2026-12-08. It could not be re-verified by a live call:
+the CLI's status command reported a login where the checks ran, but
+`cursor-agent models` and a session both ended with `Authentication required`,
+on the host as well as in the worker environment. The vendor's list also names
+newer models of its own, but the documentation's model marketing names are not
+necessarily CLI IDs. Use the installed CLI's account-specific
+`cursor-agent models` listing to select IDs; do not assume that an ID another
+provider's CLI accepts is accepted by Cursor.
+[Models](https://docs.grok.com/build/agents-window/models-and-pricing).
+
+The product was renamed Grok Build on 2026-11-30. Its documentation describes a
+newer command-line client whose options differ from the ones this launcher
+passes, and the `cursor.com/docs/cli` pages cited by the earlier revision of
+this record now lead there. The launcher targets the `cursor-agent` command at
+the version in the table, and the installed CLI's `--help` is the reference for
+the options it uses; moving to the newer client is a port with its own
+qualification.
 
 DeepSeek Harness pins its CLI version and documents its model and provider
 settings in the
@@ -90,7 +100,7 @@ scratch experiments alone are not a delivered implementation.
 ```yaml
 agent:
   template: claude_code
-  model: claude-opus-5-5
+  model: claude-fable-5-2
   effort: high
   max_budget_usd: 5
 ```
@@ -196,9 +206,17 @@ CLIs' error output were kept.
 | Codex `gpt-6.2-astra`, CLI 0.162.0 | The service refused the model (`model_not_found`). The default needs a newer CLI than 0.162.0; 0.174.0 is the version tested |
 | Codex under the [agent sandbox](../how-to/agents.md#agent-sandbox), CLI 0.174.0, before the launcher named the CLI's SQLite locations | Session exit 0; continuation exit 1, `thread/resume failed: list_turns is not supported yet`. CLI 0.162.0 had failed the same way in a task run with the earlier default model |
 | Codex under the agent sandbox with the launcher's state directory, CLI 0.174.0, `low` and `xhigh` | Session and continuation exit 0 (6.3 s and 3.9 s; 6.9 s and 6.8 s); the thread is recorded in the state database |
-| Claude `claude-fable-5-2`, `max`, CLI 2.1.337 | Session and continuation exit 0 (4.9 s and 3.6 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-fable-5-2` |
-| Claude under the agent sandbox, CLI 2.1.337 | Session and continuation exit 0 (4.4 s and 3.8 s) with the same session ID |
-| Cursor `composer-2.5` | Not verified: exit 1, `Authentication required` |
+| Claude `claude-opus-5-5`, `max`, CLI 2.1.337 (2026-12-08) | Session and continuation exit 0 (4.1 s and 2.4 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-opus-5-5` |
+| Claude `claude-fable-5-2`, `max`, CLI 2.1.337 (the default until 2026-12-08) | Session and continuation exit 0 (4.9 s and 3.6 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-fable-5-2` |
+| Claude under the agent sandbox, `claude-fable-5-2`, CLI 2.1.337 | Session and continuation exit 0 (4.4 s and 3.8 s) with the same session ID |
+| Claude under the agent sandbox, `claude-opus-5-5`, CLI 2.1.337 (2026-12-08) | Not verified: the stored browser login stopped refreshing during the checks. Every case after the first, with and without the sandbox and with either model, ended with `OAuth session expired and could not be refreshed` |
+| Cursor `composer-2.5` | Not verified: exit 1, `Authentication required`; `cursor-agent models` failed the same way on the host |
+
+The Claude checks used a browser login, which each case copies into a private
+worker home as a parallel run does. Such a login holds rotating credentials, and
+a copy that refreshes them leaves the stored login stale; see
+[Runtime and authentication behavior](../how-to/slurm-run.md#runtime-and-authentication-behavior)
+for the long-lived token that unattended and parallel runs should use instead.
 
 Under the agent sandbox a Codex session could not be continued until the
 launcher named the CLI's SQLite locations. The CLI keeps a thread's record in

@@ -18,7 +18,7 @@ import pytest
 AGENTS = ("codex", "claude_code", "cursor")
 DEFAULTS = {
     "codex": "gpt-6.2-astra",
-    "claude_code": "claude-fable-5-2",
+    "claude_code": "claude-opus-5-5",
     "cursor": "composer-2.5",
 }
 
