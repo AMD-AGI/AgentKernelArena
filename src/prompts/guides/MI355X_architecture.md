@@ -117,10 +117,11 @@ Write long outputs to a file and search them.
 - Kernel times: `timeout -k 5 120 rocprofv3 --kernel-trace --stats --output-format csv -d prof -o run -- python3 script.py`
   writes `prof/run_kernel_stats.csv` (one row per kernel: calls and total, average, minimum and maximum
   ns) and `prof/run_kernel_trace.csv` (one row per dispatch, with its VGPR, AGPR, SGPR, LDS and scratch
-  sizes and its workgroup and grid sizes). Keep `--output-format csv`: the default database output fails
-  here with `unable to open database file`. Without `--kernel-trace` it writes nothing and still exits 0,
-  and `--kernel-include-regex` does not narrow it. Options such as `--kernel`, `-k` and `--kernel-time`
-  do not exist; `rocprofv3 --help` is authoritative.
+  sizes and its workgroup and grid sizes). Without `--output-format csv` the profiler writes one SQLite
+  database, `prof/run_results.db`, instead. That needs a temporary directory it can write: with `TMPDIR`
+  unset it aborted here with `unable to open database file`. Without `--kernel-trace` it writes nothing
+  and still exits 0, and `--kernel-include-regex` does not narrow it. Options such as `--kernel`, `-k`
+  and `--kernel-time` do not exist; `rocprofv3 --help` is authoritative.
 - Hardware counters: the command is
   `timeout -k 5 120 rocprofv3 --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE --output-format csv -d pmc -o run -- python3 script.py`,
   and `rocprofv3-avail pmc-check <names>` says whether a set can share one pass (`FETCH_SIZE` and

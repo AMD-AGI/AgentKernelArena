@@ -325,6 +325,37 @@ chmod +x "$FAKE_BIN/python"
 forwarded_agents="$(PATH="$FAKE_BIN:$PATH" bash "$RUNNER" _container_check_agents cursor)"
 [[ "$forwarded_agents" == "cursor" ]] || fail "container check received '$forwarded_agents', expected cursor"
 
+# The Grok Build login check says whether the CLI is signed in. It repeats nothing that
+# `grok whoami` prints, which names the account and its team, also when the command fails.
+GROK_CHECK_BIN="$TEST_HOME/grok-check-bin"
+mkdir -p "$GROK_CHECK_BIN"
+ln -s "$REAL_PYTHON3" "$GROK_CHECK_BIN/python"
+cat > "$GROK_CHECK_BIN/grok" <<'GROK_EOF'
+#!/usr/bin/env bash
+case "$1" in
+    --version) echo "grok 9.9.9 (test)" ;;
+    whoami)
+        if [[ "${FAKE_GROK_LOGIN:-1}" == "1" ]]; then
+            printf 'Logged in as acct-secret@example.com\nTeam: acct-secret-team\n'
+        else
+            echo "The session of acct-secret@example.com has expired" >&2
+            exit 1
+        fi
+        ;;
+esac
+GROK_EOF
+chmod +x "$GROK_CHECK_BIN/grok"
+grok_check="$(PATH="$GROK_CHECK_BIN:$PATH" bash "$RUNNER" _container_check_agents grok_build 2>&1)" \
+    || fail "Grok Build login check failed for a signed-in CLI: $grok_check"
+[[ "$grok_check" == *"grok_status=logged_in version=grok 9.9.9 (test)"* ]] \
+    || fail "Grok Build login check printed: $grok_check"
+[[ "$grok_check" != *acct-secret* ]] || fail "Grok Build login check printed the account"
+if grok_check="$(FAKE_GROK_LOGIN=0 PATH="$GROK_CHECK_BIN:$PATH" bash "$RUNNER" _container_check_agents grok_build 2>&1)"; then
+    fail "Grok Build login check passed for a CLI that is not signed in"
+fi
+[[ "$grok_check" == *"grok is not logged in"* ]] || fail "Grok Build login check failed with: $grok_check"
+[[ "$grok_check" != *acct-secret* ]] || fail "Grok Build login check printed the account of a failed login"
+
 # The gfx950 default uses the immutable manifest, not the movable dated tag,
 # and retains the verified image's writable caches.
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950)
@@ -589,11 +620,44 @@ assert_not_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
 assert_not_has "$GROK_HOST_HOME/.grok:/opt/aka-agent-state/.grok:ro" "${args[@]}"
 assert_not_has "$GROK_HOST_HOME/.cursor:/opt/aka-agent-state/.cursor:ro" "${args[@]}"
 
-# The short name selects the same agent; without worker isolation its home is used in place.
-printf 'agent:\n  template: grok\n' > "$GROK_CONFIG"
+# Without worker isolation the CLI's home is used in place.
 mapfile -t args < <(run_check_args "$GROK_HOST_HOME" "$GROK_CONFIG")
 assert_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
 assert_has "grok_build" "${args[@]}"
+
+# The runner reads the template as the agent registry does: `Grok-Build` selects the same agent
+# there, so it gets the same mounts here. `grok` alone names no agent in either place.
+printf 'agent:\n  template: "Grok-Build"\n' > "$GROK_CONFIG"
+mapfile -t args < <(run_check_args "$GROK_HOST_HOME" "$GROK_CONFIG")
+assert_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
+assert_has "grok_build" "${args[@]}"
+printf 'agent:\n  template: grok\n' > "$GROK_CONFIG"
+if grok_alias="$(HOME="$GROK_HOST_HOME" AKA_GPU_ARCH=gfx950 bash "$RUNNER" check-agents --config_name "$GROK_CONFIG" 2>&1)"; then
+    fail "check-agents accepted the template grok, which the agent registry refuses"
+fi
+[[ "$grok_alias" == *"only supports"*"got 'grok'"* ]] || fail "check-agents refused the template grok with: $grok_alias"
+
+# --resume-latest looks for a run where main.py wrote it: in the directory named after the agent's
+# registry name, whatever spelling or alias the run config uses.
+WORKSPACE_NAME_CONFIG="$TEST_HOME/workspace-name-config.yaml"
+while read -r spelling registry_name; do
+    printf 'workspace_directory_prefix: ws\ntarget_gpu_model: MI355X\nagent:\n  template: %s\n' "$spelling" \
+        > "$WORKSPACE_NAME_CONFIG"
+    workspace_name="$(bash "$RUNNER" _resolve_workspace_dir "$WORKSPACE_NAME_CONFIG")" \
+        || fail "the workspace directory of template $spelling was not resolved"
+    [[ "$workspace_name" == "$ROOT/ws_MI355X_$registry_name" ]] \
+        || fail "template $spelling: runs are looked up in $workspace_name, main.py writes ws_MI355X_$registry_name"
+done <<'WORKSPACE_NAMES'
+claude_code claude_code
+Claude-Code claude_code
+grok-build grok_build
+geak geak
+geak_v4 geak
+geak-v4 geak
+forge forge
+forge_operator2flydsl forge
+forge-operator2flydsl forge
+WORKSPACE_NAMES
 
 # The native Codex installer uses a ~/.local/bin symlink into the standalone
 # package tree and does not provide a Node.js prefix. Isolated Slurm workers

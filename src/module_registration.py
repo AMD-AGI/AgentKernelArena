@@ -5,7 +5,7 @@ from typing import Callable
 from agents import AGENT_REGISTRY
 
 
-AGENT_ALIASES = {"geak_v4": "geak", "forge_operator2flydsl": "forge", "grok": "grok_build"}
+AGENT_ALIASES = {"geak_v4": "geak", "forge_operator2flydsl": "forge"}
 
 
 class AgentType(Enum):

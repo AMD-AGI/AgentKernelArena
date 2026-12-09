@@ -55,7 +55,7 @@ a separate integration, `grok_build`; see [Grok Build](#grok-build).
 
 ### Grok Build
 
-`agent.template: grok_build` (or `grok`) runs the `grok` command. The launcher
+`agent.template: grok_build` runs the `grok` command. The launcher
 is written from the user guide the CLI installs with itself (version 2.0.15,
 `docs/user-guide/14-headless-mode.md` in its home directory) and from its
 `--help`:

@@ -130,7 +130,7 @@ record = json.dumps({
     'python': os.environ.get('AGENT_KERNEL_ARENA_PYTHON'),
     'memory': os.environ.get('CLAUDE_CODE_DISABLE_AUTO_MEMORY'),
     'sandbox': os.environ.get('IS_SANDBOX'),
-    'stdin': sys.stdin.read(),
+    'stdin': (stdin_text := sys.stdin.read()),
 })
 Path('invocation.json').write_text(record)
 with open('invocations.jsonl', 'a') as log:
@@ -160,7 +160,7 @@ if mode == 'refused':
     print(json.dumps({'type':'system','subtype':'init','session_id':'fake-grok-session',
                       'model':'grok-4.7','cwd':os.getcwd()}), flush=True)
     print(json.dumps({'type':'user','session_id':'fake-grok-session','message':{
-        'role':'user','content':[{'type':'text','text':'prompt'}]}}), flush=True)
+        'role':'user','content':[{'type':'text','text':stdin_text}]}}), flush=True)
     print("Error: Permission Denied: not available for this account", file=sys.stderr)
     raise SystemExit(1)
 codex = sys.argv[1] == 'exec'
@@ -180,6 +180,8 @@ elif sys.argv[-1] == '--single':
     # Grok Build writes Cursor's stream; the session is named on its first event.
     print(json.dumps({'type':'system','subtype':'init','session_id':'fake-grok-session',
                       'model':'grok-reported-model','cwd':os.getcwd()}))
+    print(json.dumps({'type':'user','session_id':'fake-grok-session','message':{
+        'role':'user','content':[{'type':'text','text':stdin_text}]}}))
     print(json.dumps({'type':'assistant','message':{
         'content':[{'type':'text','text':'ARENA_FAKE_OK'}]}}))
     print(json.dumps({'type':'result','subtype':'success','is_error':False,
@@ -188,6 +190,8 @@ elif sys.argv[-1] == '--single':
                                'cacheWriteTokens':2,'reasoningTokens':3}}))
 elif '--trust' in sys.argv:
     # Cursor reports this turn's tokens in camelCase and no dollars.
+    print(json.dumps({'type':'user','session_id':'fake-session','message':{
+        'role':'user','content':[{'type':'text','text':sys.argv[-1]}]}}))
     print(json.dumps({'type':'assistant','message':{
         'content':[{'type':'text','text':'ARENA_FAKE_OK'}]}}))
     print(json.dumps({'type':'result','subtype':'success','is_error':False,
@@ -513,6 +517,9 @@ def test_grok_build_session_refused_by_the_provider_is_a_failure(launcher, fake_
     with caplog.at_level("INFO"), pytest.raises(RuntimeError, match="Grok Build exited with code 1"):
         launcher.launch_agent({}, "unused", str(workspace))
     assert "Permission Denied" in caplog.text
+    # The CLI repeats the prompt in its stream before the refusal; the log does not.
+    assert "user message (" in caplog.text
+    assert "second line" not in caplog.text
 
 
 @pytest.mark.parametrize("mode", ["time", "tokens"])

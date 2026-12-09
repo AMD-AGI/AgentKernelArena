@@ -551,11 +551,13 @@ need_path() {
     return 1
 }
 
-# Parse the configured agent template from a run config (best-effort).
+# Parse the configured agent template from a run config (best-effort). The name is returned as
+# the agent registry reads it: in lower case, with `-` as `_`.
 read_agent_template() {
     local config="$1"
     [[ -f "$config" ]] || return 0
-    sed -nE 's/^[[:space:]]+template:[[:space:]]*["'"'"']?([A-Za-z0-9_]+).*/\1/p' "$config" | head -n 1
+    sed -nE 's/^[[:space:]]+template:[[:space:]]*["'"'"']?([A-Za-z0-9_-]+).*/\1/p' "$config" | head -n 1 \
+        | tr '[:upper:]' '[:lower:]' | tr '-' '_'
 }
 
 configure_geak_runtime() {
@@ -665,7 +667,7 @@ resolve_optimizer_agents() {
     case "$tmpl" in
         claude|claude_code) printf 'claude_code\n' ;;
         cursor|cursor-agent) printf 'cursor\n' ;;
-        grok|grok_build|grok-build) printf 'grok_build\n' ;;
+        grok_build) printf 'grok_build\n' ;;
         codex) printf 'codex\n' ;;
         # All retained v2 tasks use GEAK's unified Claude Workflow engine.
         geak|geak_v4|geak-v4) printf 'claude_code\n' ;;
@@ -711,7 +713,7 @@ normalize_check_agents() {
             cursor|cursor-agent)
                 normalized+=(cursor)
                 ;;
-            grok|grok_build|grok-build)
+            grok_build|grok-build)
                 normalized+=(grok_build)
                 ;;
             codex)
@@ -1394,7 +1396,9 @@ build_docker_args() {
     if [[ "$sdk_core_runtime" == "1" ]]; then
         # The image's own rocprofv3 entry point aborts when it is given a workload. The wrapper runs
         # the SDK core package's profiler instead. It is mounted read-only outside the checkout: a
-        # confined agent can read it there, and nothing in the container can replace it.
+        # confined agent can read it there and cannot rewrite it. The file is part of the checkout,
+        # like the rest of the framework: a process that may write the checkout (an unconfined
+        # agent) can edit it there, and the sandbox does not mediate a change of its mode.
         docker_args+=(-e "AKA_ROCM_SDK_CORE_RUNTIME=1" -e "AKA_RUNTIME_BIN=${RUNTIME_BIN_MOUNT}"
             -v "${HOST_ROOT}/src/scripts/rocm_sdk_runtime.py:${RUNTIME_BIN_MOUNT}/rocprofv3:ro")
     fi
@@ -1898,9 +1902,11 @@ if "cursor" in agents:
 if "grok_build" in agents:
     require_cmd("grok")
     grok_version = run_checked(["grok", "--version"]).splitlines()[-1]
-    # The account line names the user; report only whether there is one.
-    if "Logged in" not in run_checked(["grok", "whoami"]):
-        raise SystemExit("grok is not logged in")
+    # `grok whoami` names the account and its team. Nothing it prints is repeated here, also
+    # when it fails: only whether it reports a login.
+    whoami = subprocess.run(["grok", "whoami"], capture_output=True, text=True, check=False, timeout=30)
+    if whoami.returncode != 0 or "Logged in" not in (whoami.stdout or "") + (whoami.stderr or ""):
+        raise SystemExit(f"grok is not logged in (grok whoami exited {whoami.returncode})")
     print(f"grok_status=logged_in version={grok_version}")
 PY
 }
@@ -2176,12 +2182,23 @@ has_arg() {
     return 1
 }
 
+# The agent registry's aliases (AGENT_ALIASES in src/module_registration.py).
+canonical_agent_name() {
+    case "$1" in
+        geak_v4) printf 'geak\n' ;;
+        forge_operator2flydsl) printf 'forge\n' ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# main.py names a run's workspace directory after the agent's registry name, whatever spelling
+# or alias the run config uses.
 resolve_workspace_dir_for_config() {
     local config="$1"
     local prefix model agent
     prefix="$(read_workspace_prefix "$config")"
     model="$(read_target_gpu_model "$config")"
-    agent="$(read_agent_template "$config")"
+    agent="$(canonical_agent_name "$(read_agent_template "$config")")"
     [[ -n "$prefix" ]] || die "workspace_directory_prefix not found in $config"
     [[ -n "$model" ]] || die "target_gpu_model not found in $config"
     [[ -n "$agent" ]] || die "agent.template not found in $config"
@@ -2729,6 +2746,11 @@ case "${1:-}" in
             || die "_print_eval_tool_docker_args expects TOOL IMAGE NAME SOCKET SCRATCH ARTIFACT [RUNTIME_REF [PASSWD_FILE]]"
         build_eval_tool_docker_args "$@"
         printf '%s\n' "${eval_tool_docker_args[@]}"
+        ;;
+    _resolve_workspace_dir)
+        shift
+        [[ "$#" -eq 1 ]] || die "_resolve_workspace_dir expects CONFIG"
+        resolve_workspace_dir_for_config "$1"
         ;;
     _resolve_eval_tools)
         shift

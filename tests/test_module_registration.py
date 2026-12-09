@@ -27,7 +27,7 @@ def test_retired_agent_templates_are_rejected(name, spelling):
 
 
 @pytest.mark.parametrize("name", [
-    "cursor", "grok_build", "grok", "claude_code", "codex", "deepseek_harness", "qa_auditor", "geak", "geak_v4",
+    "cursor", "grok_build", "claude_code", "codex", "deepseek_harness", "qa_auditor", "geak", "geak_v4",
     "forge", "forge_operator2flydsl", "eval_only",
 ])
 def test_remaining_agents_load_with_their_postprocessors(name):

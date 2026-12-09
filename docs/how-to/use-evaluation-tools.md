@@ -1098,8 +1098,8 @@ commands are argv lists.
 Artifact isolation is narrower but not yet per-task/tool. Every sidecar for one
 worker gets the same writable repository-root
 `.eval-tool-artifacts/<worker-label>` namespace. It no longer receives a
-writable alias of the whole `experiments` tree, task workspaces, or
-`.eval-tool-evidence`, but candidate code in one sidecar can still modify another
+writable alias of the whole `experiments` tree or of task workspaces, but
+candidate code in one sidecar can still modify another
 task/tool report in that worker's diagnostic namespace. The runner explicitly
 mounts this namespace writable in the scoring container even when the broad
 repository mount is read-only.

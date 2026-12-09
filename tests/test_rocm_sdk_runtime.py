@@ -44,6 +44,32 @@ def test_missing_core_fails_closed(monkeypatch):
     monkeypatch.setattr(wrapper.importlib.util, "find_spec", lambda name: None)
     with pytest.raises(RuntimeError, match="no ROCm SDK core"):
         wrapper.runtime_environment({})
+    with pytest.raises(RuntimeError, match="no ROCm SDK core"):
+        wrapper.runtime_environment({"LD_LIBRARY_PATH": "/custom/lib:/opt/rocm/lib"})
+
+
+def _core_tree(root):
+    core = root / "site-packages" / "_rocm_sdk_core"
+    (core / "bin").mkdir(parents=True)
+    (core / "lib").mkdir()
+    profiler = core / "bin" / "rocprofv3"
+    profiler.write_text('#!/bin/sh\necho "core profiler: $*"\n')
+    profiler.chmod(0o755)
+    return core
+
+
+def test_an_interpreter_without_the_package_uses_the_core_tree_the_runner_selected(tmp_path, monkeypatch):
+    # An agent's own python_path puts another python3 first on PATH; the wrapper still has to work.
+    core = _core_tree(tmp_path)
+    monkeypatch.setattr(wrapper.importlib.util, "find_spec", lambda name: None)
+    env = {"LD_LIBRARY_PATH": f"/custom/lib:{core / 'lib'}"}
+    command, actual_env = wrapper.profiler_command(["--version"], env)
+    assert command == [str(core / "bin" / "rocprofv3"), "--version"]
+    assert actual_env["LD_LIBRARY_PATH"] == f"{core / 'lib'}:/custom/lib"
+    # A directory of that name without the profiler is not taken for the tree.
+    (core / "bin" / "rocprofv3").unlink()
+    with pytest.raises(RuntimeError, match="no ROCm SDK core"):
+        wrapper.profiler_command(["--version"], env)
 
 
 def test_the_runtime_command_directory_stays_ahead_of_the_interpreter(tmp_path, monkeypatch):
@@ -78,3 +104,12 @@ def test_the_wrapper_runs_as_a_single_file_outside_the_checkout(tmp_path):
                             cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 or "no ROCm SDK core package" in result.stderr, result.stderr
     assert "ModuleNotFoundError" not in result.stderr
+
+    # Started by an interpreter that cannot import the package (-S: no site-packages), the mounted
+    # file runs the profiler of the core tree on LD_LIBRARY_PATH with the caller's arguments.
+    core = _core_tree(tmp_path)
+    result = subprocess.run([sys.executable, "-I", "-S", str(mounted), "--kernel-trace", "--", "a b"],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                            env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": str(core / "lib")})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "core profiler: --kernel-trace -- a b"

@@ -272,16 +272,12 @@ def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lin
             return f"tool_call[{subtype}] {call_name} {details}".strip()
 
         if event_type == "user":
-            message = data.get("message", {}).get("content", [])
-            texts = []
-            for part in message:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    texts.append(part.get("text", ""))
-            text = " ".join(t.strip() for t in texts if t and t.strip())
-            if not text:
-                return "user (no text)"
-            text = " ".join(text.split())
-            return f"user: {text[:160]}{'...' if len(text) > 160 else ''}"
+            # The CLI repeats the prompt it was given. Its text stays out of the log and of the
+            # returned output, like the prompt itself.
+            content = (data.get("message") or {}).get("content") or []
+            parts = [content] if isinstance(content, str) else [
+                part.get("text") for part in content if isinstance(part, dict) and part.get("type") == "text"]
+            return f"user message ({sum(len(text) for text in parts if isinstance(text, str))} characters)"
 
         if event_type == "system":
             model = data.get("model")

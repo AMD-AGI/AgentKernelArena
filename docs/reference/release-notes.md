@@ -60,6 +60,13 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - A confined agent gets `TMPDIR` set to a directory it can write (`/tmp` unless
   the caller names another one it may write), so programs that would create
   temporary files in `/var/tmp`, such as SQLite, no longer fail there.
+- The Docker runner normalizes the agent template it reads from a run config
+  as the agent registry does, to lower case with `-` as `_`, and looks for a
+  run's workspace directory under the registry's name of the agent. A parallel
+  `--resume-latest` of a config that selects GEAK or Forge by an alias
+  (`geak_v4`, `forge_operator2flydsl`) looked in a directory named after the
+  alias and found no run. As before, the runner reads the template from a
+  block-style `template:` line.
 - A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
   documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
   shared memory and semaphores were denied: `rocm-smi` failed with

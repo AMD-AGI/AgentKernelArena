@@ -552,16 +552,75 @@ def test_confined_agents_are_given_a_temporary_directory_they_can_write(tmp_path
     assert sandbox._temporary_directory({"TMPDIR": str(read_only)}, rules) is None
     assert sandbox._temporary_directory({}, rules) is None
     # Otherwise /tmp replaces a missing, absent or unwritable choice.
-    with_tmp = [*rules, {"path": os.path.realpath("/tmp"), "access": "rw"}]
-    assert sandbox._temporary_directory({}, with_tmp) == "/tmp"
-    assert sandbox._temporary_directory({"TMPDIR": "/var/tmp"}, with_tmp) == "/tmp"
-    assert sandbox._temporary_directory({"TMPDIR": str(tmp_path / "missing")}, with_tmp) == "/tmp"
+    tmp = os.path.realpath("/tmp")
+    with_tmp = [*rules, {"path": tmp, "access": "rw"}]
+    assert sandbox._temporary_directory({}, with_tmp) == tmp
+    assert sandbox._temporary_directory({"TMPDIR": "/var/tmp"}, with_tmp) == tmp
+    assert sandbox._temporary_directory({"TMPDIR": str(tmp_path / "missing")}, with_tmp) == tmp
+    # A path through a missing component names nothing, although dropping the pair would name a directory.
+    through_missing = str(granted / "missing" / ".." / "tmp")
+    assert sandbox._temporary_directory({"TMPDIR": through_missing}, rules) is None
+    assert sandbox._temporary_directory({"TMPDIR": through_missing}, with_tmp) == tmp
+    # A relative choice is resolved here: the agent's CLI starts in another directory.
+    monkeypatch.chdir(granted)
+    assert sandbox._temporary_directory({"TMPDIR": "tmp"}, rules) == str(granted / "tmp")
+    assert sandbox._temporary_directory({"TMPDIR": "../read_only"}, rules) is None
+    # `..` after a symbolic link: the kernel follows the link first, Python's tempfile removes the
+    # pair first. The resolved path is the kernel's directory, and both read it the same way.
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "inner").mkdir(parents=True)
+    (elsewhere / "tmp").mkdir()
+    (granted / "link").symlink_to(elsewhere / "inner")
+    assert sandbox._temporary_directory({"TMPDIR": "link/../tmp"}, rules) is None
+    through_link = sandbox._temporary_directory({"TMPDIR": "link/../tmp"},
+                                                [{"path": os.path.realpath(elsewhere), "access": "rw"}])
+    assert through_link == os.path.realpath(elsewhere / "tmp") == os.path.abspath(through_link)
+    # A relative choice cannot be resolved in a working directory that no longer exists.
 
-    prepared = _prepared(tmp_path, monkeypatch)
-    prepared.policy["temporary_directory"] = "/tmp"
-    assert prepared.environment == {sandbox.POLICY_ENV: str(prepared.policy_path), "TMPDIR": "/tmp"}
-    prepared.policy["temporary_directory"] = None
-    assert prepared.environment == {sandbox.POLICY_ENV: str(prepared.policy_path)}
+    def gone():
+        raise FileNotFoundError(2, "No such file or directory")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getcwd", gone)
+        without_directory = sandbox._temporary_directory({"TMPDIR": "tmp"}, with_tmp)
+    assert without_directory == tmp
+    # A granted directory the process cannot write (its mode, or a read-only mount) is not named.
+    # The answer of access(2) is replaced, so that the case also holds for root.
+    real_access = os.access
+    monkeypatch.setattr(sandbox.os, "access", lambda path, mode: (
+        os.fspath(path) != str(granted / "tmp") and real_access(path, mode)))
+    assert sandbox._temporary_directory({"TMPDIR": str(granted / "tmp")}, rules) is None
+    assert sandbox._temporary_directory({"TMPDIR": str(granted / "tmp")}, with_tmp) == tmp
+
+
+def test_the_policy_and_the_launch_environment_name_the_temporary_directory(tmp_path, monkeypatch):
+    chosen = tmp_path / "home" / "scratch"
+    chosen.mkdir(parents=True)
+    monkeypatch.setattr(sandbox, "require_landlock", lambda minimum=sandbox.MIN_ABI: 6)
+    repo = tmp_path / "repo"
+    workspace, state = repo / "ws", repo / ".task-sessions" / "ws"
+    for path in (workspace, state / "baseline", repo / "src"):
+        path.mkdir(parents=True)
+    (repo / "src" / "framework.py").write_text("protected")
+
+    def prepare(environ):
+        return sandbox.prepare("landlock", workspace=workspace, state_directory=state,
+                               baseline_workspace=state / "baseline", environ=environ,
+                               repo_root=repo, self_test_path=repo / "src" / "framework.py")
+
+    # HOME is granted, so a directory below it is kept.
+    kept = prepare({"HOME": str(tmp_path / "home"), "TMPDIR": str(chosen)})
+    assert kept.policy["temporary_directory"] == str(chosen)
+    assert kept.environment == {sandbox.POLICY_ENV: str(kept.policy_path), "TMPDIR": str(chosen)}
+    # The checkout is not granted, so a directory in it is not kept. /tmp replaces it where /tmp is
+    # granted whole, which it is unless the checkout lives below it (as this test's own may).
+    replaced = prepare({"HOME": str(tmp_path / "home"), "TMPDIR": str(repo / "src")})
+    below_tmp = sandbox._within(os.path.realpath(repo), os.path.realpath("/tmp"))
+    assert replaced.policy["temporary_directory"] == (None if below_tmp else os.path.realpath("/tmp"))
+    # The directory is recorded beside the rules, not hashed with them.
+    assert kept.policy["policy_sha256"] == replaced.policy["policy_sha256"]
+    replaced.policy["temporary_directory"] = None
+    assert replaced.environment == {sandbox.POLICY_ENV: str(replaced.policy_path)}
 
 
 def test_home_isolation_is_recorded(tmp_path, monkeypatch):

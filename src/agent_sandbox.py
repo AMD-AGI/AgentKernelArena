@@ -428,12 +428,26 @@ def _temporary_directory(environ: Mapping[str, str], rules: Sequence[Mapping[str
     and then cannot create its file there. Naming a directory the policy grants
     keeps every confined tool on a writable one. The caller's ``TMPDIR`` is kept
     when the agent can write it; otherwise ``/tmp`` is used when it is granted.
+    The result is the resolved path of that directory. The agent's CLI starts in
+    the task workspace, where a relative ``TMPDIR`` would name another directory
+    than the one checked here. And programs read ``..`` after a symbolic link in
+    different ways (the kernel follows the link first, Python's ``tempfile``
+    removes the pair first), so only the resolved path names one directory to all.
     """
     writable = [rule["path"] for rule in rules if rule["access"] == "rw"]
     for candidate in (environ.get("TMPDIR"), "/tmp"):
-        if candidate and os.path.isdir(candidate) and any(
-                _within(os.path.realpath(candidate), root) for root in writable):
-            return candidate
+        if not candidate:
+            continue
+        try:
+            resolved = os.path.realpath(candidate)
+        except OSError:  # a relative value, in a working directory that no longer exists
+            continue
+        # The value has to name a directory as it is spelled: resolving it would also accept a
+        # path through a component that does not exist. A rule grants the right to write; the
+        # directory's mode and its mount decide the rest.
+        if (os.path.isdir(candidate) and os.access(resolved, os.W_OK | os.X_OK)
+                and any(_within(resolved, root) for root in writable)):
+            return resolved
     return None
 
 

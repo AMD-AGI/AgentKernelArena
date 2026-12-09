@@ -34,7 +34,7 @@ The following agents are available.
 
 The [registry](https://github.com/AMD-AGI/AgentKernelArena/blob/main/src/module_registration.py) maps the legacy names
 `geak_v4` to `geak` and `forge_operator2flydsl` to `forge`, with the same
-configuration and post-processing; `grok` selects `grok_build`. Forge and GEAK work on [schema-v3 tasks](add-task.md); the run's top-level `target_language` selects the candidate language, and an unsupported language, or a package that is not a v3 kernel task (such as the e2e serving tasks), fails before any engine work. See the [GEAK](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/geak/README.md) and
+configuration and post-processing. Forge and GEAK work on [schema-v3 tasks](add-task.md); the run's top-level `target_language` selects the candidate language, and an unsupported language, or a package that is not a v3 kernel task (such as the e2e serving tasks), fails before any engine work. See the [GEAK](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/geak/README.md) and
 [Forge](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/forge/README.md) guides for runtime requirements. Registry
 availability alone does not establish GPU or model qualification.
 
@@ -299,7 +299,7 @@ A confined agent:
 
 | Can | Cannot |
 | --- | --- |
-| Read and write its task workspace, its HOME, `/tmp` and `/dev/shm` | Open, list or change anything else in the checkout: `src/`, `tasks/`, other workspaces, `logs/` and other runs |
+| Read and write its task workspace, its HOME, `/tmp` and `/dev/shm` | Open for reading or writing, list, create, rename or remove anything else in the checkout: `src/`, `tasks/`, other workspaces, `logs/` and other runs |
 | Read the frozen baseline workspace and the framework's agent context files | Write the baseline workspace or the framework's task-session state |
 | Read and execute everything outside the checkout except `/dev` | Open device nodes other than the terminal, null/random and GPU devices |
 | Use the network | |
@@ -308,8 +308,14 @@ A confined agent:
 that prefers another one has to be told: SQLite creates its temporary files in
 `/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names a directory, and fails with
 `unable to open database file` when it needs one. The sandbox therefore sets
-`TMPDIR` for a confined agent: the caller's value when that directory is one the
-agent can write, otherwise `/tmp`.
+`TMPDIR` for a confined agent: the caller's directory, as its resolved path, when
+the agent can write it, otherwise `/tmp`.
+
+Landlock does not mediate a change of a file's metadata: `chmod` and timestamp
+updates are left to the ordinary Linux permissions. On a writable mount a
+confined agent can therefore change the mode or the timestamps of a file its
+user owns, also in the checkout, although it can neither read nor write that
+file.
 
 The framework writes one policy per task launch into the task-session state
 directory. Each launcher starts its CLI through `src/agent_sandbox.py`, which
