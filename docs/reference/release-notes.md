@@ -44,6 +44,9 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `agent_execution.token_budget`. The tokenizer calibration table ships empty,
   so a run sets `token_budget.uncalibrated: true` and counts each provider's
   own tokens. Other budget modes are unchanged.
+- A confined agent gets `TMPDIR` set to a directory it can write (`/tmp` unless
+  the caller names another one it may write), so programs that would create
+  temporary files in `/var/tmp`, such as SQLite, no longer fail there.
 - A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
   documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
   shared memory and semaphores were denied: `rocm-smi` failed with

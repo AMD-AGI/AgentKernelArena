@@ -13,7 +13,8 @@ agent out of other runs and the evaluator's state, so it is not applied.
 
 Inside the sandbox the agent can:
 
-- read and write its own workspace, its HOME, ``/tmp`` and ``/dev/shm``;
+- read and write its own workspace, its HOME, ``/tmp`` and ``/dev/shm``
+  (``TMPDIR`` names a directory it can write);
 - read the frozen baseline workspace and the framework's agent context files;
 - read and execute everything outside the repository checkout (toolchains,
   interpreters, agent installations), except ``/dev``;
@@ -419,6 +420,23 @@ def build_rules(*, workspace: Path, repo_root: Path, home: str | None = None,
     return rules
 
 
+def _temporary_directory(environ: Mapping[str, str], rules: Sequence[Mapping[str, str]]) -> str | None:
+    """The directory a confined process tree should use for temporary files.
+
+    Libraries that pick their own temporary directory test candidates with
+    ``access(2)``, which Landlock does not change: SQLite settles on ``/var/tmp``
+    and then cannot create its file there. Naming a directory the policy grants
+    keeps every confined tool on a writable one. The caller's ``TMPDIR`` is kept
+    when the agent can write it; otherwise ``/tmp`` is used when it is granted.
+    """
+    writable = [rule["path"] for rule in rules if rule["access"] == "rw"]
+    for candidate in (environ.get("TMPDIR"), "/tmp"):
+        if candidate and os.path.isdir(candidate) and any(
+                _within(os.path.realpath(candidate), root) for root in writable):
+            return candidate
+    return None
+
+
 class Prepared:
     """One task's active sandbox: the policy file, its environment and attestations."""
 
@@ -429,7 +447,10 @@ class Prepared:
 
     @property
     def environment(self) -> dict[str, str]:
-        return {POLICY_ENV: str(self.policy_path)}
+        environment = {POLICY_ENV: str(self.policy_path)}
+        if self.policy.get("temporary_directory"):
+            environment["TMPDIR"] = self.policy["temporary_directory"]
+        return environment
 
     def attestations(self) -> list[dict]:
         records = []
@@ -491,7 +512,8 @@ def prepare(mode: str, *, workspace: Path, state_directory: Path, baseline_works
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
     policy = {**body, "policy_sha256": digest, "nonce": secrets.token_hex(8), "host_abi": abi,
               "attestation_directory": str(Path(state_directory).resolve()),
-              "home_isolated": home_isolated(environ)}
+              "home_isolated": home_isolated(environ),
+              "temporary_directory": _temporary_directory(environ, rules)}
     path = Path(state_directory) / f"agent-sandbox-policy-{policy['nonce']}.json"
     path.write_text(json.dumps(policy, indent=1, sort_keys=True) + "\n")
     return Prepared(mode, path, policy)

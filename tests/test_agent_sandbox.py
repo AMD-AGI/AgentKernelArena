@@ -287,7 +287,8 @@ def test_record_is_enforced_only_when_every_launch_attested_the_policy(tmp_path,
     prepared = _prepared(tmp_path, monkeypatch)
     policy = json.loads(prepared.policy_path.read_text())
     assert policy["policy_sha256"] == prepared.policy["policy_sha256"]
-    assert prepared.environment == {sandbox.POLICY_ENV: str(prepared.policy_path)}
+    assert prepared.environment[sandbox.POLICY_ENV] == str(prepared.policy_path)
+    assert set(prepared.environment) <= {sandbox.POLICY_ENV, "TMPDIR"}
     assert prepared.record()["status"] == "unattested"
     assert prepared.record()["home_isolated"] is False and policy["home_isolated"] is False
     directory = Path(policy["attestation_directory"])
@@ -537,6 +538,30 @@ def test_combined_evidence_over_invocations(statuses, combined):
         assert sandbox.accepts(mode, result) is expected, (mode, combined)
     if "not_applied" in statuses:
         assert result["reason"] == "why"
+
+
+def test_confined_agents_are_given_a_temporary_directory_they_can_write(tmp_path, monkeypatch):
+    granted, read_only = tmp_path / "granted", tmp_path / "read_only"
+    (granted / "tmp").mkdir(parents=True)
+    read_only.mkdir()
+    rules = [{"path": os.path.realpath(granted), "access": "rw"},
+             {"path": os.path.realpath(read_only), "access": "ro"}]
+    # The caller's choice is kept when the agent can write it.
+    assert sandbox._temporary_directory({"TMPDIR": str(granted / "tmp")}, rules) == str(granted / "tmp")
+    # Nothing is named when neither the caller's directory nor /tmp is granted.
+    assert sandbox._temporary_directory({"TMPDIR": str(read_only)}, rules) is None
+    assert sandbox._temporary_directory({}, rules) is None
+    # Otherwise /tmp replaces a missing, absent or unwritable choice.
+    with_tmp = [*rules, {"path": os.path.realpath("/tmp"), "access": "rw"}]
+    assert sandbox._temporary_directory({}, with_tmp) == "/tmp"
+    assert sandbox._temporary_directory({"TMPDIR": "/var/tmp"}, with_tmp) == "/tmp"
+    assert sandbox._temporary_directory({"TMPDIR": str(tmp_path / "missing")}, with_tmp) == "/tmp"
+
+    prepared = _prepared(tmp_path, monkeypatch)
+    prepared.policy["temporary_directory"] = "/tmp"
+    assert prepared.environment == {sandbox.POLICY_ENV: str(prepared.policy_path), "TMPDIR": "/tmp"}
+    prepared.policy["temporary_directory"] = None
+    assert prepared.environment == {sandbox.POLICY_ENV: str(prepared.policy_path)}
 
 
 def test_home_isolation_is_recorded(tmp_path, monkeypatch):

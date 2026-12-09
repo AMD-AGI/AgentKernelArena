@@ -298,9 +298,10 @@ A confined agent:
 
 `/tmp` is the only temporary directory a confined agent can write. A program
 that prefers another one has to be told: SQLite creates its temporary files in
-`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names a directory (the Docker
-runner sets neither in the worker container), and fails with `unable to open
-database file` when it needs one.
+`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names a directory, and fails with
+`unable to open database file` when it needs one. The sandbox therefore sets
+`TMPDIR` for a confined agent: the caller's value when that directory is one the
+agent can write, otherwise `/tmp`.
 
 The framework writes one policy per task launch into the task-session state
 directory. Each launcher starts its CLI through `src/agent_sandbox.py`, which
