@@ -11,6 +11,16 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- Worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the multi-GPU rank
+  launcher applies the same default to its ranks. With the default socket IPC
+  path of the MI355X image, two TP4 groups on one node could fail
+  `hipIpcGetMemHandle` with `invalid argument`. That path names its sockets by
+  the PID inside each container, and those names collide in the host network
+  namespace that the workers share. The failed task was scored 0
+  ([#166](https://github.com/AMD-AGI/AgentKernelArena/issues/166)). A failure
+  to set up the ranks' peer memory now has failure kind `environment` instead
+  of `execution_error`. See
+  [the MI355X runtime guide](mi355x-runtime.md#known-issue-hip-ipc-sockets-across-host-network-workers).
 - The hardware and language context of the prompt is now called a guide:
   `src/prompts/cheatsheet/` became `src/prompts/guides/`,
   `default_cheatsheet.yaml` became `default_guides.yaml`, and each language

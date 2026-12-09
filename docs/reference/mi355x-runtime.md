@@ -69,6 +69,23 @@ As of 2026-11-27, no ROCm (TheRock) release up to and including 10.2 contains th
   [earlier runtime qualification record](runtime-upgrade-qualification.md) shows the procedure used for a previous
   image change.
 
+## Known issue: HIP IPC sockets across host-network workers
+
+The ROCr runtime in this image exports HIP IPC memory through a socket server by default. The server binds an
+abstract Unix socket named `hsa<pid>`, where `<pid>` is the PID inside the process's PID namespace. Abstract sockets
+are scoped to the network namespace, and the privileged worker containers share the host's network namespace
+while each has its own PID namespace. Two workers on one node, for example two TP4 groups of a parallel run, often
+spawn ranks with equal PIDs, and the second bind fails. `hipIpcGetMemHandle` then reports `invalid argument`
+([#166](https://github.com/AMD-AGI/AgentKernelArena/issues/166)).
+
+- **Runner setting:** every worker container sets `HSA_ENABLE_IPC_MODE_LEGACY=1`, which selects ROCr's legacy KFD
+  IPC path; it binds no socket. The multi-GPU rank launcher applies the same default to its ranks unless the
+  variable is already set, so the evaluator does not depend on the runner for it.
+- **Failure kind:** if the symmetric peer memory still cannot be set up, the action fails with failure kind
+  `environment`. The ranks set up that memory before they load the action's baseline or candidate code.
+- **Outside scoring:** an agent's own multi-process HIP IPC code (for example RCCL) in a worker inherits the
+  container's setting. Do not set `HSA_ENABLE_IPC_MODE_LEGACY=0` while another worker on the node uses HIP IPC.
+
 ## SDK and profiling
 
 The runner selects SDK core libraries before starting workloads and routes

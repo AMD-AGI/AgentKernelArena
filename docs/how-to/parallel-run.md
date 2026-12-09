@@ -126,6 +126,12 @@ resources:
   gpu_groups: [[0, 1, 2, 3]]     # world_size: 4
 ```
 
+Several groups on one node can set up their ranks' HIP IPC memory at the same
+time. The workers share the host network namespace, so the runner selects ROCr's
+legacy IPC path (`HSA_ENABLE_IPC_MODE_LEGACY=1`) in every container; the default
+socket path names its sockets by PID, and those names collide across workers.
+See [the MI355X runtime guide](../reference/mi355x-runtime.md#known-issue-hip-ipc-sockets-across-host-network-workers).
+
 ## Share a GPU between agents
 
 An agent spends most of a task reading and editing, and its GPU is idle for most

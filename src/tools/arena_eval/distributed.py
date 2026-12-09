@@ -52,6 +52,14 @@ class EnvironmentFailure(RuntimeError):
     kind = "environment"
 
 
+class PeerMemorySetupFailure(EnvironmentFailure):
+    """A rank could not allocate, export or map the symmetric peer memory.
+
+    The ranks set it up before they load the action's baseline or candidate code, so the failure
+    belongs to the worker's runtime, not to the code under evaluation.
+    """
+
+
 # --------------------------------------------------------------------------------------------------
 # Host-side communication between the ranks (gloo, CPU only).
 
@@ -777,6 +785,11 @@ def _worker(job: str, role: str, action: str, rank: int, world_size: int, scratc
     os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     # Rendezvous through the FileStore; rank-to-rank traffic stays on the loopback interface.
     os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo0" if sys.platform == "darwin" else "lo")
+    # ROCr's socket IPC names an abstract Unix socket after this process's PID in its PID namespace.
+    # Worker containers share the host network namespace, so two workers' ranks with the same PID
+    # collide there and hipIpcGetMemHandle fails. The legacy KFD path binds no socket. The Docker
+    # runner sets the same default; HIP has not started in this process yet, so this still applies.
+    os.environ.setdefault("HSA_ENABLE_IPC_MODE_LEGACY", "1")
     code = 0
     try:
         from datetime import timedelta
@@ -791,7 +804,13 @@ def _worker(job: str, role: str, action: str, rank: int, world_size: int, scratc
                                 timeout=timedelta(seconds=max(1.0, timeout_s)))
         comm = GlooComm(rank, world_size)
         nbytes = max(contract.symmetric_bytes(case) for case in contract.cases)
-        memory = platform.peer_memory(nbytes, comm, device, Path(scratch))
+        try:
+            memory = platform.peer_memory(nbytes, comm, device, Path(scratch))
+        except EnvironmentFailure:
+            raise
+        except Exception as exc:  # noqa: BLE001 - HIP, IPC and gloo errors before any task code ran
+            raise PeerMemorySetupFailure(f"peer memory setup failed before the action's task code ran: "
+                                         f"{type(exc).__name__}: {exc}") from exc
         context = RankContext(contract, rank, comm, device, platform, memory)
         local = _run_job(job, role, action, context)
         reports = comm.all_gather_object(local)
@@ -900,5 +919,5 @@ def launch(contract: Contract, job: str, role: str, action: str, *, platform: st
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-__all__ = ["GRANULE", "GlooComm", "HipPeerMemory", "RankContext", "SharedFilePeerMemory", "launch",
-           "merge_evaluation"]
+__all__ = ["GRANULE", "GlooComm", "HipPeerMemory", "PeerMemorySetupFailure", "RankContext",
+           "SharedFilePeerMemory", "launch", "merge_evaluation"]

@@ -703,6 +703,66 @@ def test_a_hanging_rank_is_killed_at_the_deadline(tmp_path):
     assert time.monotonic() - started < 80
 
 
+IPC_MODE_HOOK = (
+    "    import os\n"
+    "    if os.environ.get('HSA_ENABLE_IPC_MODE_LEGACY') != {expected!r}:\n"
+    "        raise RuntimeError('rank IPC mode: %r' % os.environ.get('HSA_ENABLE_IPC_MODE_LEGACY'))\n")
+
+
+@pytest.mark.parametrize("inherited, expected", [(None, "1"), ("0", "0")])
+def test_ranks_default_to_legacy_hip_ipc_and_keep_an_explicit_mode(tmp_path, monkeypatch, inherited, expected):
+    # Issue #166: the socket IPC path names its socket by PID, which collides across host-network workers.
+    if inherited is None:
+        monkeypatch.delenv("HSA_ENABLE_IPC_MODE_LEGACY", raising=False)
+    else:
+        monkeypatch.setenv("HSA_ENABLE_IPC_MODE_LEGACY", inherited)
+    workspace = _workspace(tmp_path, hook=IPC_MODE_HOOK.format(expected=expected))
+    launched = _launch(workspace, "baseline", "correctness")
+    assert launched["failure"] is None, launched["failure"]
+    assert launched["result"]["status"] == "PASS"
+
+
+# A script file, not ``-c``: spawned ranks re-run its top level, so they use the patched platform too.
+FAILING_PEER_MEMORY_LAUNCH = r"""
+import json, sys
+from _aka_eval import distributed
+from _aka_eval.contract import load_contract
+
+
+class FailingExport(distributed.CpuTestPlatform):
+    def peer_memory(self, nbytes, comm, device, scratch):
+        if comm.rank == 1:
+            raise RuntimeError("hipIpcGetMemHandle: invalid argument")
+        return super().peer_memory(nbytes, comm, device, scratch)
+
+
+distributed.PLATFORMS["cpu-test"] = FailingExport
+
+if __name__ == "__main__":
+    result, failure = distributed.launch(load_contract(), "evaluate", "baseline", "correctness",
+                                         platform="cpu-test", timeout_s=60)
+    print("LAUNCH=" + json.dumps({"result": result, "failure": failure}))
+"""
+
+
+def test_a_peer_memory_setup_failure_is_an_environment_failure(tmp_path):
+    workspace = _workspace(tmp_path)
+    (workspace / "failing_launch.py").write_text(FAILING_PEER_MEMORY_LAUNCH)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ARENA_")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    started = time.monotonic()
+    process = subprocess.run([sys.executable, "failing_launch.py"], cwd=workspace, env=env,
+                             capture_output=True, text=True, timeout=240)
+    lines = [line for line in process.stdout.splitlines() if line.startswith("LAUNCH=")]
+    assert lines, process.stdout[-3000:] + process.stderr[-3000:]
+    failure = json.loads(lines[-1].split("=", 1)[1])["failure"]
+    assert failure is not None and failure["kind"] == "environment"
+    assert "rank 1 of 2 failed" in failure["reason"]
+    assert "peer memory setup failed before the action's task code ran" in failure["reason"]
+    assert "hipIpcGetMemHandle: invalid argument" in failure["reason"]
+    assert time.monotonic() - started < 60  # rank 0 was waiting in the exchange and was stopped
+
+
 def test_the_command_line_reports_one_line_without_gpus(tmp_path):
     workspace = _workspace(tmp_path)
     env = {k: v for k, v in os.environ.items() if not k.startswith("ARENA_")}
@@ -763,6 +823,7 @@ def test_rank_failures_are_classified_by_exception_type():
     assert distributed._failure_kind(LaunchPolicyError("x")) == "policy_violation"
     assert distributed._failure_kind(PolicyError("x")) == "policy_violation"
     assert distributed._failure_kind(BuildError("x")) == "compile_error"
+    assert distributed._failure_kind(distributed.PeerMemorySetupFailure("x")) == "environment"
     # The message alone no longer decides: only the launch audit raises LaunchPolicyError.
     assert distributed._failure_kind(RuntimeError("issued PyTorch operation aten::mm")) == "execution_error"
 

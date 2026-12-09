@@ -646,7 +646,9 @@ and by the kernel). `_aka_eval/CANDIDATE.md` states the exact signature.
 (`hipExtMallocWithFlags(..., hipDeviceMallocUncached)`, rounded up to 2 MiB
 granules and sized for the largest case), exchanges its HIP IPC handle and maps
 every peer's buffer with `hipIpcMemLazyEnablePeerAccess`. The buffers live for
-the whole action. Before every call, outside timing, every rank zeroes its whole
+the whole action. The ranks set them up before they load the baseline or
+candidate, and a failure there fails the action with failure kind
+`environment`. Before every call, outside timing, every rank zeroes its whole
 buffer and restores `peers`, and no rank starts the call before every rank has
 finished its previous call and zeroed its buffer. A call never sees a previous
 call's mailbox words, so a fixed flag value is safe.

@@ -1377,6 +1377,12 @@ build_docker_args() {
         -e "AGENT_KERNEL_ARENA_DOCKER=1"
         -e "AGENT_KERNEL_ARENA_WORKDIR=${CONTAINER_WORKDIR}"
         -e "AGENT_KERNEL_ARENA_GPU_ARCH=${SELECTED_GPU_ARCH}"
+        # ROCr's socket IPC binds an abstract Unix socket named after the
+        # process's PID in its PID namespace. Workers share the host network
+        # namespace, where two workers' ranks with equal PIDs collide and
+        # hipIpcGetMemHandle fails. The legacy KFD IPC path binds no socket.
+        # Every container uses it, so all runs share one IPC path.
+        -e "HSA_ENABLE_IPC_MODE_LEGACY=1"
         # Bind ordinary runs as well as tool-enabled runs to their selected
         # runtime. Materialization and session resume compare this identity.
         -e "AKA_SCORING_IMAGE_REFERENCE=$scoring_image_reference"

@@ -185,12 +185,21 @@ bash -n "$RUNNER"
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950 AKA_DOCKER_PRIVILEGED=1)
 assert_has --privileged "${args[@]}"
 assert_has --cap-add=SYS_ADMIN "${args[@]}"
+# Host-network workers would otherwise collide on ROCr's PID-named IPC sockets
+# (issue #166); every mode and architecture uses the same IPC path.
+assert_has --network=host "${args[@]}"
+assert_has "HSA_ENABLE_IPC_MODE_LEGACY=1" "${args[@]}"
+for ipc_arch in gfx942 gfx1201; do
+    mapfile -t args < <(run_shell_args AKA_GPU_ARCH="$ipc_arch")
+    assert_has "HSA_ENABLE_IPC_MODE_LEGACY=1" "${args[@]}"
+done
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950 AKA_DOCKER_PRIVILEGED=0 AKA_VISIBLE_GPU=2)
 for elevated in --privileged --cap-add=SYS_ADMIN --cap-add=SYS_PTRACE \
     --security-opt=seccomp=unconfined --ipc=host --network=host; do
     assert_not_has "$elevated" "${args[@]}"
 done
 assert_has 'ROCR_VISIBLE_DEVICES=2' "${args[@]}"
+assert_has "HSA_ENABLE_IPC_MODE_LEGACY=1" "${args[@]}"
 assert_has "$(id -u):$(id -g)" "${args[@]}"
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950 AKA_DOCKER_PRIVILEGED=0 AKA_DOCKER_NETWORK=host)
 assert_has --network=host "${args[@]}"
@@ -212,6 +221,7 @@ mapfile -t args < <(env HOME="$TEST_HOME" AKA_GPU_ARCH=gfx950 AKA_VISIBLE_GPU=3 
     ANTHROPIC_AUTH_TOKEN=exec-must-not-receive-this \
     bash "$RUNNER" exec python3 -c 'print("screen")' 2>/dev/null)
 assert_has 'ROCR_VISIBLE_DEVICES=3' "${args[@]}"
+assert_has "HSA_ENABLE_IPC_MODE_LEGACY=1" "${args[@]}"
 assert_has 'print("screen")' "${args[@]}"
 assert_not_has "ANTHROPIC_AUTH_TOKEN" "${args[@]}"
 assert_not_has "-it" "${args[@]}"
