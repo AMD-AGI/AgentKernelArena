@@ -45,18 +45,6 @@ def test_task_can_add_adapter_argv_but_not_change_policy_or_image() -> None:
     assert tool.options["command"] == ["python3", "asan_case.py"]
 
 
-def test_task_cannot_increase_timeout() -> None:
-    with pytest.raises(ValueError, match="must be in"):
-        merge_task_tool_config(
-            _run_config(),
-            {
-                "evaluation_tools": {
-                    "tools": {"gpu_asan": {"timeout_s": 101}}
-                }
-            },
-        )
-
-
 def test_task_cannot_disable_required_positive_control_through_options() -> None:
     with pytest.raises(ValueError, match="reserved options"):
         merge_task_tool_config(

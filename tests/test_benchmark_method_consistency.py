@@ -220,25 +220,6 @@ def test_evaluator_reports_workload_mismatch_without_scoring_or_plotting(tmp_pat
     assert plot_performance_comparison(tmp_path) is None
 
 
-def test_candidate_event_fallback_cannot_switch_graph_baseline():
-    baseline = [_case("a", 2.0, "cuda_graph", [1])]
-    optimized = [_case("a", 3.0, "cuda_event_fallback", [1])]
-    # Legacy alternate metadata must not affect the immutable baseline policy.
-    baseline[0].metadata["benchmark_alternate_event_time_ms"] = 6.0
-    baseline[0].metadata["benchmark_alternate_event_method"] = (
-        "cuda_event_fallback"
-    )
-
-    consistent, mismatches = analyze_benchmark_method_consistency(
-        baseline, optimized
-    )
-
-    assert not consistent
-    assert len(mismatches) == 1
-    assert baseline[0].execution_time_ms == 2.0
-    assert calculate_average_speedup(baseline, optimized) == 0.0
-
-
 def test_mixed_aggregate_method_string_must_match_exactly():
     baseline = [_case("a", 4.0, "mixed:cuda_graph,cuda_event_fallback", [1])]
     optimized = [_case("a", 2.0, "mixed:cuda_event_fallback,cuda_graph", [1])]

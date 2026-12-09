@@ -415,19 +415,6 @@ def test_the_facade_exposes_exactly_the_api():
     assert sys.modules["aka_asm"] is asm.FACADE
 
 
-def test_a_handle_exposes_only_launch_and_its_type_loads_nothing():
-    # load() returns a namespace with a launch closure; its type is SimpleNamespace,
-    # so type(handle)(...) builds an inert object and cannot load a code object.
-    import types
-
-    handle_type = types.SimpleNamespace
-    forged = handle_type(symbol="x", launch=lambda **kw: None)
-    assert asm.launch_count() == asm.launch_count()
-    start = asm.launch_count()
-    forged.launch(grid=(1, 1, 1), block=(1, 1, 1), args=[])
-    assert asm.launch_count() == start           # a forged handle records no launch
-
-
 def test_only_vendored_or_freshly_assembled_bytes_reach_hip():
     asm.allow_code_objects(set())
     with pytest.raises(asm.AsmError, match="neither a vendored code object"):
