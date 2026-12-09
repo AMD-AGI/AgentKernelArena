@@ -274,10 +274,22 @@ CLIs' error output were kept.
 | Cursor `composer-2.5`, CLI `2026.09.10-fd3934a` (2026-12-09, after a new login; on the host, outside the worker) | `cursor-agent models` listed it as the current model; a session with the launcher's options except `--stream-partial-output` exited 0 with a `result` event whose `usage` named input, output, cache-read and cache-write tokens |
 
 The Claude checks used a browser login, which each case copies into a private
-worker home as a parallel run does. Such a login holds rotating credentials, and
-a copy that refreshes them leaves the stored login stale; see
-[Runtime and authentication behavior](../how-to/slurm-run.md#runtime-and-authentication-behavior)
-for the long-lived token that unattended and parallel runs should use instead.
+worker home as a parallel run does. The failure on 2026-12-08 came about 28
+days after that login's sign-in. For the sign-in that replaced it the CLI
+reports an end 26 to 29 days after sign-in
+(`Sign-in ends: between 2027-01-04 and 2027-01-07`, CLI 2.1.337), so the
+login most likely reached its end. Two things stay open. The failure began one
+minute after a session from another copy had succeeded, and the provider does
+not document what a renewal in one copy does to the login the host still
+holds; that was not tested. And the CLI gave its general message, not the one
+it has for a sign-in at its time limit. With a fixture token in
+`CLAUDE_CODE_OAUTH_TOKEN` and no login files (2026-12-09), the runner's check
+printed `claude_login=CLAUDE_CODE_OAUTH_TOKEN (long-lived token; a run renews
+nothing)` in the worker environment, and a task launch ended in 3.4 s with
+`Claude Code could not sign in with the token in CLAUDE_CODE_OAUTH_TOKEN:
+Failed to authenticate. API Error: 401 Invalid bearer token`. A session with a
+real long-lived token was not run. See
+[Agent logins in a run](../how-to/agents.md#agent-logins-in-a-run).
 
 Under the agent sandbox a Codex session could not be continued until the
 launcher named the CLI's SQLite locations. The CLI keeps a thread's record in

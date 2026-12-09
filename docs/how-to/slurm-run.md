@@ -159,10 +159,12 @@ native and npm-based Claude Code installations, and native Cursor Agent and
 Grok Build installations are supported. A worker receives Grok Build's login
 and configuration files only, not the host's sessions, memory or logs.
 
-Claude subscription logins contain rotating OAuth credentials. Independent
-copies can become stale after another worker refreshes the same login. A
-successful `claude auth status` only confirms local login state; it does not
-prove that the next inference or token refresh will succeed. An agent startup
+A Claude browser sign-in has an end date that use does not extend (26 to 29
+days after sign-in for the account used in the checks), and until then each
+worker renews its own copy of the login. The provider does not document
+whether a renewal in one copy affects the others. A successful
+`claude auth status` only confirms local login state; it does not prove that
+the next inference or token refresh will succeed. An agent startup
 failure is not a completed optimization, even when the unchanged starting
 implementation passes the final numerical checks.
 
@@ -184,6 +186,10 @@ updating a seed does not update already-running copies, and Arena does not
 write refreshed credentials back to the user's login. Coordinate renewal or
 use setup-token for runs that outlast the current login lease. Preserve failed
 run evidence and launch a new attempt after authentication is restored.
+
+[Agent logins in a run](agents.md#agent-logins-in-a-run) gives the token's setup
+step by step, the line the login check prints for each kind of login, and the
+error a task records when a session cannot sign in.
 
 DeepSeek Harness uses a read-only Node/CLI prefix and an exported API key.
 Follow [its setup guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md), including

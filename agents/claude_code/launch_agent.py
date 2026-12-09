@@ -29,6 +29,11 @@ from src.tools.agent_time_budget import (
     run_sessions, wait_for_process,
 )
 
+# How the CLI words a session that ended because it could not sign in (its error reference, "Authentication").
+_LOGIN_FAILURES = ("Failed to authenticate", "Not logged in", "Please run /login", "OAuth token revoked",
+                   "API Error: 401", "Invalid API key", "does not have access to Claude")
+LOGIN_GUIDE = "docs/how-to/agents.md#agent-logins-in-a-run"
+
 # Providers that are not reached through ANTHROPIC_BASE_URL: their requests are signed for another host.
 _OTHER_PROVIDER_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 
@@ -85,6 +90,21 @@ class _ResponseUsage:
 # Since 2.1.277 a headless resume restores the session's running cost, so
 # result.total_cost_usd is a session total rather than this process's spend.
 _SESSION_COST_SINCE = (2, 1, 277)
+
+
+def _login_failure(text: str | None, environ: dict[str, str]) -> str | None:
+    """The error for a session the CLI ended because it could not sign in, else None.
+
+    "Exited with code 1" hides the one failure that a rerun alone cannot fix. The message names the login the
+    session used, which is the CLI's own order: the long-lived token when the variable is set, else
+    the login files this worker was given.
+    """
+    if not text or not any(marker in text for marker in _LOGIN_FAILURES):
+        return None
+    login = ("the token in CLAUDE_CODE_OAUTH_TOKEN" if environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+             else "this worker's copy of the host's Claude Code login")
+    return (f"Claude Code could not sign in with {login}: {' '.join(text.split())[:300]}. "
+            f"Renew the login and run the task again; see {LOGIN_GUIDE}")
 
 
 def _load_agent_config(eval_config: dict[str, Any]) -> dict[str, Any]:
@@ -255,6 +275,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     timeout_seconds = int(agent_config.get("timeout_seconds", 300))
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
+    # The CLI's own text for the last session's failed result, if it had one.
+    last_error: dict[str, str | None] = {"text": None}
 
     def invoke(prompt_text: str, resume_id: str | None, invoke_timeout: float) -> SessionOutcome:
         started = time.monotonic()
@@ -268,6 +290,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
                 text=True, cwd=workspace, bufsize=1, env=process_env, start_new_session=True,
             )
         failed_result = threading.Event()
+        last_error["text"] = None
         # Raw provider values from result events. One invocation can emit more
         # than one result: their usage covers disjoint parts and is summed, while
         # total_cost_usd is a running total, so the last value is kept.
@@ -283,6 +306,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
                 data.get("is_error") or str(data.get("subtype", "")).startswith("error")
             ):
                 failed_result.set()
+                if isinstance(data.get("result"), str):
+                    last_error["text"] = data["result"]
             if event_type == "result":
                 if data.get("total_cost_usd") is not None:
                     result_info["cost_usd"] = data.get("total_cost_usd")
@@ -487,6 +512,10 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     if stderr_lines:
         output += "\n=== STDERR ===\n" + "\n".join(stderr_lines)
 
+    login_failure = _login_failure(last_error["text"], process_env)
+    if login_failure and not runs[-1].timed_out:
+        logger.error(login_failure)
+        raise RuntimeError(login_failure)
     raise_for_sessions(runs, mode=budget_mode, agent_label="Claude Code",
                        timeout_seconds=timeout_seconds)
     return output

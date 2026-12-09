@@ -105,6 +105,89 @@ DeepSeek's run-level overrides and per-invocation budget follow
 [its integration guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md#install-and-configure).
 It uses `reasoning_effort` rather than the other CLIs' `effort` field. Agent completion and independent candidate acceptance are reported separately.
 
+## Agent logins in a run
+
+Every container of a run (the preflight, each worker, post-processing) gets a
+private `HOME`. The selected CLI's login files are mounted read-only and copied
+into it, and a worker keeps its copy for the whole run. Nothing a CLI writes
+there reaches the host. A login that a CLI renews inside a container therefore
+stays in that container: the host's files and the other workers' copies still
+hold what they held when their containers started.
+
+What limits each login:
+
+| CLI and login | Limit | Long or parallel runs |
+| --- | --- | --- |
+| Claude Code, long-lived token (`CLAUDE_CODE_OAUTH_TOKEN`) | One token, valid for a year. A run renews nothing | Recommended; see below |
+| Claude Code, browser sign-in | The sign-in has an end date, which use does not extend: 26 to 29 days after sign-in for the account used in the checks. Until then the CLI renews the stored login whenever its access token expires | Usable for a campaign that ends before that date; `make docker-check-agents` prints it. A campaign that crosses it fails from then on |
+| Codex, ChatGPT sign-in | The CLI renews a login that it last renewed more than about eight days ago | Sign in shortly before a campaign that runs for days. A login with an API key is never renewed |
+| Cursor, Grok Build | Not examined | Unknown |
+
+For a browser sign-in, two things can end a campaign early:
+
+- **The end date.** One login failure was seen while these integrations were
+  checked: every Claude Code session failed with `OAuth session expired and
+  could not be refreshed`, about four weeks after the sign-in, until someone
+  signed in again on the host.
+- **Renewals in copies.** The CLI coordinates a renewal between the sessions
+  that share one stored login on one machine. Containers hold separate
+  copies, and the provider does not say what a renewal in one copy does to the
+  others. This was not tested here.
+
+The long-lived token has neither limit. Use it where a campaign that stops
+half-way is expensive.
+
+### Claude Code with a long-lived token
+
+1. Where the account is signed in with a browser, run `claude setup-token` and
+   finish the browser step. The CLI prints the token once and stores it nowhere
+   ([its documentation](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)).
+2. Keep the token in your credential manager and export it as
+   `CLAUDE_CODE_OAUTH_TOKEN` in the shell that starts the run: `make docker-run`,
+   `make docker-parallel-run`, or a `make slurm-*` target (`sbatch` hands the
+   submitting shell's environment to the job unless the site or an `--export`
+   option changes that). Never put the value in a run YAML, a command argument,
+   a tracked file or a report.
+3. Check the run configuration:
+
+   ```bash
+   make docker-check-agents CONFIG="$CONFIG_PATH"
+   ```
+
+   With the variable set the check prints
+   `claude_login=CLAUDE_CODE_OAUTH_TOKEN (long-lived token; a run renews nothing)`.
+   Without it the line starts with `claude_login=copy of the host's login files`.
+
+The runner passes the variable by name, and only to containers that run Claude
+Code (GEAK included). With it set, the browser sign-in's files are not
+required. No code or run configuration changes.
+
+The check reads the CLI's local state and does not contact the provider: it
+reports a token that the provider would refuse (mistyped, expired, revoked) as
+signed in. Such a token shows at the first session. Before a long campaign,
+run a configuration with one task.
+
+### When a session cannot sign in
+
+A Claude Code session that cannot sign in ends at once. The task fails with
+the CLI's own message and the login the session used, for example:
+
+```text
+Claude Code could not sign in with this worker's copy of the host's Claude Code login:
+Failed to authenticate: OAuth session expired and could not be refreshed. Renew the login
+and run the task again; see docs/how-to/agents.md#agent-logins-in-a-run
+```
+
+Such a task is an agent failure, not an optimization attempt, even when the
+unchanged starting implementation passes the final checks. Renew the login,
+check it, and run those tasks again.
+
+| The CLI's message | Meaning | What to do |
+| --- | --- | --- |
+| `OAuth session expired and could not be refreshed` | The provider rejected the stored login when the CLI tried to renew it | Sign in again on the host and start the run again: containers that started earlier keep the rejected copy. Or switch to the token |
+| `this login reached its time limit` (CLI 2.1.318 or later) | The browser sign-in reached its end date | The same |
+| `API Error: 401 Invalid bearer token`, with `CLAUDE_CODE_OAUTH_TOKEN` named as the login | The provider refused the token: mistyped, expired or revoked | Export the right value, or generate a new token with `claude setup-token` |
+
 ## Iteration and time budgets
 
 Cursor, Claude Code, Codex, and DeepSeek Harness accept `agent.budget_mode`

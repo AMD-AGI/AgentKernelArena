@@ -325,6 +325,46 @@ chmod +x "$FAKE_BIN/python"
 forwarded_agents="$(PATH="$FAKE_BIN:$PATH" bash "$RUNNER" _container_check_agents cursor)"
 [[ "$forwarded_agents" == "cursor" ]] || fail "container check received '$forwarded_agents', expected cursor"
 
+# The Claude Code login check names the login a run's sessions will use: the long-lived token when
+# the variable is set, otherwise the copied login files with the end of the sign-in. It prints
+# neither the account nor the token.
+CLAUDE_CHECK_BIN="$TEST_HOME/claude-check-bin"
+mkdir -p "$CLAUDE_CHECK_BIN"
+ln -s "$REAL_PYTHON3" "$CLAUDE_CHECK_BIN/python"
+cat > "$CLAUDE_CHECK_BIN/claude" <<'CLAUDE_EOF'
+#!/usr/bin/env bash
+case "$*" in
+    --version) echo "9.9.9 (Claude Code)" ;;
+    "auth status")
+        printf '{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "team", "email": "acct-secret@example.com"}\n' ;;
+    "auth status --text")
+        printf 'Login method: Claude Team account\nOrganization: acct-secret-org\nEmail: acct-secret@example.com\n'
+        [[ -n "${FAKE_CLAUDE_NO_END:-}" ]] \
+            || printf 'Sign-in ends: between 2026-12-20 and 2026-12-23 (2026-12-23T17:04:11.000Z)\n' ;;
+esac
+CLAUDE_EOF
+chmod +x "$CLAUDE_CHECK_BIN/claude"
+claude_check="$(env -u CLAUDE_CODE_OAUTH_TOKEN PATH="$CLAUDE_CHECK_BIN:$PATH" \
+    bash "$RUNNER" _container_check_agents claude_code 2>&1)" || fail "Claude Code login check failed: $claude_check"
+[[ "$claude_check" == *"claude_status=loggedIn authMethod=claude.ai subscriptionType=team version=9.9.9 (Claude Code)"* ]] \
+    || fail "Claude Code login check output changed: $claude_check"
+[[ "$claude_check" == *"claude_login=copy of the host's login files (Sign-in ends: between 2026-12-20 and 2026-12-23"* ]] \
+    || fail "Claude Code login check did not name the copied login and its end: $claude_check"
+[[ "$claude_check" == *"Sessions fail once the sign-in ends"*"docs/how-to/agents.md#agent-logins-in-a-run"* ]] \
+    || fail "Claude Code login check did not point to the login guide: $claude_check"
+# A CLI that reports no end (an older release, or a login without one) is said to report none.
+claude_check="$(env -u CLAUDE_CODE_OAUTH_TOKEN FAKE_CLAUDE_NO_END=1 PATH="$CLAUDE_CHECK_BIN:$PATH" \
+    bash "$RUNNER" _container_check_agents claude_code 2>&1)" || fail "Claude Code login check failed: $claude_check"
+[[ "$claude_check" == *"claude_login=copy of the host's login files (the CLI reports no end of the sign-in)."* ]] \
+    || fail "Claude Code login check did not say that no end is reported: $claude_check"
+[[ "$claude_check" != *"acct-secret"* ]] || fail "Claude Code login check repeated account details: $claude_check"
+claude_check="$(CLAUDE_CODE_OAUTH_TOKEN=fixture-token-not-a-secret PATH="$CLAUDE_CHECK_BIN:$PATH" \
+    bash "$RUNNER" _container_check_agents claude_code 2>&1)" || fail "Claude Code token check failed: $claude_check"
+[[ "$claude_check" == *"claude_login=CLAUDE_CODE_OAUTH_TOKEN (long-lived token; a run renews nothing)"* ]] \
+    || fail "Claude Code login check did not name the token: $claude_check"
+[[ "$claude_check" != *"copy of the host's login files"* && "$claude_check" != *"fixture-token-not-a-secret"* ]] \
+    || fail "Claude Code token check named the login files or printed the token: $claude_check"
+
 # The Grok Build login check says whether the CLI is signed in. It repeats nothing that
 # `grok whoami` prints, which names the account and its team, also when the command fails.
 GROK_CHECK_BIN="$TEST_HOME/grok-check-bin"

@@ -1885,6 +1885,19 @@ if "claude_code" in agents:
         f"subscriptionType={claude_status.get('subscriptionType')} "
         f"version={claude_version}"
     )
+    # Which login the run's sessions use, and what goes with it. Both lines come from the CLI's
+    # local state: they do not show that the provider accepts the login.
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        print("claude_login=CLAUDE_CODE_OAUTH_TOKEN (long-lived token; a run renews nothing)")
+    else:
+        # The CLI names the end of a browser sign-in on a line of its own (dates only).
+        text_status = subprocess.run(["claude", "auth", "status", "--text"], capture_output=True, text=True,
+                                     check=False, timeout=30).stdout
+        sign_in = next((line.strip() for line in text_status.splitlines() if line.strip().startswith("Sign-in")), None)
+        print("claude_login=copy of the host's login files"
+              + (f" ({sign_in})" if sign_in else " (the CLI reports no end of the sign-in)")
+              + ". Sessions fail once the sign-in ends, and a login renewed inside a worker is not"
+              " written back to the host; see docs/how-to/agents.md#agent-logins-in-a-run")
 
 if "cursor" in agents:
     require_cmd("cursor-agent")

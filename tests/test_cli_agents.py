@@ -163,6 +163,15 @@ if mode == 'refused':
         'role':'user','content':[{'type':'text','text':stdin_text}]}}), flush=True)
     print("Error: Permission Denied: not available for this account", file=sys.stderr)
     raise SystemExit(1)
+if mode == 'login_expired':
+    # Claude Code when the stored login is refused: a synthetic reply and an error result that
+    # both carry the CLI's message, then exit code 1.
+    text = 'Failed to authenticate: OAuth session expired and could not be refreshed'
+    print(json.dumps({'type':'assistant','message':{
+        'model':'<synthetic>','content':[{'type':'text','text':text}]}}), flush=True)
+    print(json.dumps({'type':'result','subtype':'success','is_error':True,'result':text,
+                      'session_id':'fake-session','usage':{'input_tokens':0,'output_tokens':0}}), flush=True)
+    raise SystemExit(1)
 codex = sys.argv[1] == 'exec'
 if mode == 'failed_event':
     event = ({'type':'turn.failed','error':{'message':'request failed'}} if codex
@@ -291,6 +300,34 @@ def test_cli_failure_is_not_returned_as_success(launcher, fake_cli, monkeypatch,
     workspace, _ = fake_cli
     monkeypatch.setenv("ARENA_TEST_CLI_MODE", mode)
     with pytest.raises(RuntimeError, match="exited with code 7|failed"):
+        launcher.launch_agent({}, "unused", str(workspace))
+
+
+@pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)
+@pytest.mark.parametrize("token", [None, "fixture-token-not-a-secret"])
+def test_claude_refused_login_is_named_in_the_failure(launcher, fake_cli, monkeypatch, caplog, token):
+    workspace, _ = fake_cli
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "login_expired")
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    if token:
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError) as failure:
+        launcher.launch_agent({}, "unused", str(workspace))
+    message = str(failure.value)
+    assert "OAuth session expired and could not be refreshed" in message
+    assert "Renew the login and run the task again; see docs/how-to/agents.md#agent-logins-in-a-run" in message
+    # Which login the session used, and never the value of a token.
+    assert ("the token in CLAUDE_CODE_OAUTH_TOKEN" in message) is bool(token)
+    assert ("this worker's copy of the host's Claude Code login" in message) is not bool(token)
+    assert "fixture-token-not-a-secret" not in message + caplog.text
+    assert message in caplog.text
+
+
+@pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)
+def test_claude_failure_without_a_login_message_keeps_the_general_error(launcher, fake_cli, monkeypatch):
+    workspace, _ = fake_cli
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "failed_event")
+    with pytest.raises(RuntimeError, match="reported a failed result"):
         launcher.launch_agent({}, "unused", str(workspace))
 
 

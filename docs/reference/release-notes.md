@@ -57,6 +57,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   as the Codex and Claude Code defaults use their highest effort. A run that
   should keep the earlier model sets `agent.model: composer-2.5`. See the
   [verification record](agent-model-defaults.md#defaults-and-model-evidence).
+- A Claude Code session that cannot sign in fails its task with the CLI's own
+  message and the login the session used, instead of `exited with code 1`, and
+  `make docker-check-agents` prints which login a run will use
+  (`claude_login=`): the long-lived token of `CLAUDE_CODE_OAUTH_TOKEN`, or a
+  copy of the host's login files with the end of that sign-in. See
+  [Agent logins in a run](../how-to/agents.md#agent-logins-in-a-run).
 - On the MI355X image, `rocprofv3` now works for agents as it does for the
   framework. The runner's wrapper around the ROCm SDK core profiler is mounted
   read-only at `/opt/aka-runtime-bin` and stays first on `PATH`; before, an
