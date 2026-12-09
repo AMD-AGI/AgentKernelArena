@@ -27,6 +27,8 @@ CONFIG_DOCKER_IMAGE=""
 AGENT_STATE_MOUNT_ROOT="${AKA_AGENT_STATE_MOUNT_ROOT:-/opt/aka-agent-state}"
 # Framework commands that must come before the image's own on PATH (src/runtime_env.py keeps it first).
 RUNTIME_BIN_MOUNT="/opt/aka-runtime-bin"
+# What the Grok Build CLI needs from the host's ~/.grok to be signed in.
+GROK_LOGIN_FILES="auth.json config.toml"
 DEFAULT_RUN_CONFIG="example_configs/quickstart_claude_mi300.yaml"
 # Set by host-side commands after reading the selected run config. Keep this
 # separate from REQUIRED_AGENTS because GEAK templates normalize to claude_code
@@ -663,6 +665,7 @@ resolve_optimizer_agents() {
     case "$tmpl" in
         claude|claude_code) printf 'claude_code\n' ;;
         cursor|cursor-agent) printf 'cursor\n' ;;
+        grok|grok_build|grok-build) printf 'grok_build\n' ;;
         codex) printf 'codex\n' ;;
         # All retained v2 tasks use GEAK's unified Claude Workflow engine.
         geak|geak_v4|geak-v4) printf 'claude_code\n' ;;
@@ -708,6 +711,9 @@ normalize_check_agents() {
             cursor|cursor-agent)
                 normalized+=(cursor)
                 ;;
+            grok|grok_build|grok-build)
+                normalized+=(grok_build)
+                ;;
             codex)
                 normalized+=(codex)
                 ;;
@@ -715,7 +721,7 @@ normalize_check_agents() {
                 normalized+=(deepseek_harness)
                 ;;
             *)
-                die "docker-check-agents only supports codex, claude_code, cursor, deepseek_harness, or all; got '$agent'"
+                die "docker-check-agents only supports codex, claude_code, cursor, grok_build, deepseek_harness, or all; got '$agent'"
                 ;;
         esac
     done
@@ -826,6 +832,28 @@ mount_agent() {
             else
                 add_mount "$HOST_HOME/.cursor" "$HOST_HOME/.cursor"
                 add_mount "$HOST_HOME/.config/cursor" "$HOST_HOME/.config/cursor"
+            fi
+            ;;
+        grok_build)
+            # The installer links ~/.local/bin/grok into ~/.grok/bin, whose links
+            # point at the binary in ~/.grok/downloads.
+            need_path "$HOST_HOME/.local/bin/grok" "Grok Build launcher" "$strict" || return 0
+            need_path "$HOST_HOME/.grok/bin" "Grok Build install directory" "$strict" || return 0
+            need_path "$HOST_HOME/.grok/downloads" "Grok Build binaries" "$strict" || return 0
+            add_mount "$HOST_HOME/.local/bin" "$HOST_HOME/.local/bin" ro
+            if [[ "$isolate" == "1" ]]; then
+                # The installation stays read-only at its own path. A worker's
+                # private home receives the login and configuration files only:
+                # the host's sessions, memory and logs are not mounted.
+                add_mount "$HOST_HOME/.grok/bin" "$HOST_HOME/.grok/bin" ro
+                add_mount "$HOST_HOME/.grok/downloads" "$HOST_HOME/.grok/downloads" ro
+                local grok_file
+                for grok_file in $GROK_LOGIN_FILES; do
+                    [[ ! -f "$HOST_HOME/.grok/$grok_file" ]] \
+                        || add_mount "$HOST_HOME/.grok/$grok_file" "$AGENT_STATE_MOUNT_ROOT/.grok/$grok_file" ro
+                done
+            else
+                add_mount "$HOST_HOME/.grok" "$HOST_HOME/.grok"
             fi
             ;;
         *)
@@ -1866,6 +1894,14 @@ if "cursor" in agents:
         f"hasRefreshToken={cursor_status.get('hasRefreshToken')} "
         f"version={cursor_version}"
     )
+
+if "grok_build" in agents:
+    require_cmd("grok")
+    grok_version = run_checked(["grok", "--version"]).splitlines()[-1]
+    # The account line names the user; report only whether there is one.
+    if "Logged in" not in run_checked(["grok", "whoami"]):
+        raise SystemExit("grok is not logged in")
+    print(f"grok_status=logged_in version={grok_version}")
 PY
 }
 
@@ -2079,6 +2115,9 @@ container_prepare_worker_home() {
     if [[ -d "$state_root/.config/cursor" ]]; then
         mkdir -p "$HOME/.config"
         copy_worker_state "$state_root/.config/cursor" "$HOME/.config/cursor" directory
+    fi
+    if [[ -d "$state_root/.grok" ]]; then
+        copy_worker_state "$state_root/.grok" "$HOME/.grok" directory
     fi
 }
 

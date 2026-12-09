@@ -169,8 +169,8 @@ agent CLI or forwarding credentials (for example, a baseline-only measurement):
 AKA_VISIBLE_GPU=0 bash src/scripts/docker_benchmark.sh exec python3 <script> [args...]
 ```
 
-The Docker runner currently supports Codex, Claude Code, and Cursor Agent login
-reuse from the host. It preflights the selected config before starting the run.
+The Docker runner currently supports Codex, Claude Code, Cursor Agent, and Grok
+Build login reuse from the host. It preflights the selected config before starting the run.
 
 ## Run across multiple GPUs
 

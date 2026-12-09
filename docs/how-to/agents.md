@@ -23,6 +23,7 @@ The following agents are available.
 | `agent.template` | Description |
 | --- | --- |
 | `cursor` | Cursor Agent CLI |
+| `grok_build` | Grok Build CLI (`grok`), the newer client of the same product. One session per task; no time or token budget, agent sandbox or GPU sharing yet ([what was verified](../reference/agent-model-defaults.md#grok-build)) |
 | `claude_code` | Anthropic Claude Code CLI |
 | `codex` | Codex CLI |
 | `deepseek_harness` | DeepSeek Harness headless CLI ([setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md)) |
@@ -33,7 +34,7 @@ The following agents are available.
 
 The [registry](https://github.com/AMD-AGI/AgentKernelArena/blob/main/src/module_registration.py) maps the legacy names
 `geak_v4` to `geak` and `forge_operator2flydsl` to `forge`, with the same
-configuration and post-processing. Forge and GEAK work on [schema-v3 tasks](add-task.md); the run's top-level `target_language` selects the candidate language, and an unsupported language, or a package that is not a v3 kernel task (such as the e2e serving tasks), fails before any engine work. See the [GEAK](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/geak/README.md) and
+configuration and post-processing; `grok` selects `grok_build`. Forge and GEAK work on [schema-v3 tasks](add-task.md); the run's top-level `target_language` selects the candidate language, and an unsupported language, or a package that is not a v3 kernel task (such as the e2e serving tasks), fails before any engine work. See the [GEAK](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/geak/README.md) and
 [Forge](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/forge/README.md) guides for runtime requirements. Registry
 availability alone does not establish GPU or model qualification.
 
@@ -51,8 +52,8 @@ The supported identifiers are defined by `AgentType` in
 `src/module_registration.py`. Retired templates and compatibility notes are
 listed in the [release notes](../reference/release-notes.md).
 
-The Cursor, Claude Code, and Codex integrations reuse their host CLI login
-state. Specialized integrations have additional setup and configuration under
+The Cursor, Grok Build, Claude Code, and Codex integrations reuse their host CLI
+login state. Specialized integrations have additional setup and configuration under
 their respective `agents/<agent_name>/` directories.
 
 `quality_loop` is intentionally not an `agent.template`. It is a repository-level
@@ -70,7 +71,7 @@ timeout, and iteration settings. Its defaults live in its CLI and
 and each specialized integration's guide for supported fields and precedence.
 These settings do not belong in task configurations.
 
-For Cursor, Claude Code, and Codex, authenticate with the host CLI. A normal run
+For Cursor, Grok Build, Claude Code, and Codex, authenticate with the host CLI. A normal run
 preflights only the selected CLI. When the config selects one of these
 first-class integrations (or `qa_auditor`), select the run configuration
 first and check its CLI/backend:
@@ -87,6 +88,11 @@ Claude Code for this check; normal runs also check the pinned GEAK engine and
 SDK. Other specialized integrations have their own checks; their README files
 document dependencies and provider configuration.
 
+Grok Build is checked when the config selects it, or with `AGENTS=grok_build`.
+The check runs `grok whoami`, which shows that the CLI is signed in, not that
+the account may start a session: the provider decides that when a session
+starts.
+
 DeepSeek Harness supports config-selected checks and explicit
 `AGENTS=deepseek_harness`. Install its pinned CLI, export `DEEPSEEK_API_KEY`,
 and select one of the `quickstart_deepseek_harness_*` example configurations.
@@ -101,7 +107,8 @@ It uses `reasoning_effort` rather than the other CLIs' `effort` field. Agent com
 
 ## Iteration and time budgets
 
-Cursor, Claude Code, Codex, and DeepSeek Harness accept `agent.budget_mode`:
+Cursor, Claude Code, Codex, and DeepSeek Harness accept `agent.budget_mode`
+(Grok Build runs with `iterations` only):
 
 | `budget_mode` | Behavior |
 | --- | --- |
@@ -264,7 +271,8 @@ agent_sandbox: auto   # the default; or landlock, or none
 The sandbox supports a launch when all of these hold:
 
 - the agent is Claude Code, Codex, Cursor, DeepSeek Harness or the `eval_only`
-  agent (whose file installer runs confined). GEAK and Forge are not supported;
+  agent (whose file installer runs confined). GEAK, Forge and Grok Build are
+  not supported;
   the QA auditor is part of the framework and is never confined;
 - the task is a single-GPU kernel task. Serving tasks under `tasks/e2e/` need
   the full checkout, and multi-GPU tasks (a `task.yaml` whose `distributed`
@@ -382,6 +390,7 @@ value is not reported. Arena never estimates dollars from tokens.
 | `claude_code` | `result.total_cost_usd` | `result.usage` |
 | `codex` | `null` (not reported by the CLI) | `turn.completed.usage` |
 | `cursor` | `null` (not reported by the CLI) | `result.usage`, when the CLI version emits it |
+| `grok_build` | `null` | `result.usage` of the CLI's `stream-json` output |
 | `geak` | Claude Agent SDK `ResultMessage.total_cost_usd` | `ResultMessage.usage` |
 | `forge` | KernelForge `llm_usage.total_cost_usd`, when `cost_available` is not false | KernelForge `llm_usage` counters |
 | `deepseek_harness` | `null` | The `--json` final event's `usage`, when emitted; otherwise `null` |

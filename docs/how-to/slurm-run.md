@@ -155,8 +155,9 @@ does not permit; AgentKernelArena tasks use `/dev/kfd` and `/dev/dri`.
 Agent installation and authentication state are mounted read-only as the source
 for each run. The Docker runner copies mutable state into an isolated temporary
 `HOME` for each worker. Native standalone and npm-based Codex installations,
-native and npm-based Claude Code installations, and native Cursor Agent
-installations are supported.
+native and npm-based Claude Code installations, and native Cursor Agent and
+Grok Build installations are supported. A worker receives Grok Build's login
+and configuration files only, not the host's sessions, memory or logs.
 
 Claude subscription logins contain rotating OAuth credentials. Independent
 copies can become stale after another worker refreshes the same login. A

@@ -196,12 +196,17 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     return output
 
 
-def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lines, stderr_lines, logger):
-    """Run one cursor-agent process, streaming output; return its raw outcome."""
+def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lines, stderr_lines, logger,
+                        *, label="Cursor agent", stdin=None):
+    """Run one process that writes cursor-agent's stream-json events; return its raw outcome.
+
+    ``stdin`` is a stream holding the prompt for a CLI that reads it there.
+    """
     # Use Popen for real-time output streaming with interactive input support
     process = subprocess.Popen(
         wrap_command(cmd, process_env),
-        stdin=subprocess.PIPE,  # Keep stdin closed so the agent exits when done
+        # Without a prompt stream, keep stdin closed so the agent exits when done
+        stdin=subprocess.PIPE if stdin is None else stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -349,7 +354,7 @@ def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lin
         wait_for_process(process, timeout_seconds)
     except subprocess.TimeoutExpired:
         timed_out = True
-        logger.warning(f"Cursor agent timed out after {timeout_seconds:.0f}s; terminating process")
+        logger.warning(f"{label} timed out after {timeout_seconds:.0f}s; terminating process")
         _stop_process(process)
     except BaseException:
         _stop_process(process)

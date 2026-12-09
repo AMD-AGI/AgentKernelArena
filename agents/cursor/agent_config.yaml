@@ -2,8 +2,8 @@ max_iterations: 3
 timeout_seconds: 3600
 python_path: null
 # Verified model and CLI evidence: docs/reference/agent-model-defaults.md.
-# The latest Composer release; the account's `cursor-agent models` listing
-# could not be read when this was last checked.
+# The latest Composer release, and the one the account's `cursor-agent models`
+# listing marks as current.
 # Run config agent.model overrides this default.
 model: composer-2.5
 # No standalone --effort flag. Select a variant from `cursor-agent models`,

@@ -559,6 +559,42 @@ assert_not_has "$GEAK_SDK_PYTHONPATH" "${args[@]}"
 assert_not_has "$UNRELATED_GEAK_WORKFLOW_DIR:$UNRELATED_GEAK_WORKFLOW_DIR:ro" "${args[@]}"
 assert_not_has "GEAK_V4_WORKFLOW_DIR=$UNRELATED_GEAK_WORKFLOW_DIR" "${args[@]}"
 
+# Grok Build's launcher in ~/.local/bin links into ~/.grok/bin, whose links point
+# at the binary in ~/.grok/downloads. An isolated worker gets that installation
+# read-only in place and the login and configuration files alone as state: the
+# host's sessions, memory and logs are not mounted.
+GROK_HOST_HOME="$TEST_HOME/grok-home"
+GROK_CONFIG="$TEST_HOME/grok-config.yaml"
+mkdir -p "$GROK_HOST_HOME/.local/bin" "$GROK_HOST_HOME/.grok/bin" "$GROK_HOST_HOME/.grok/downloads" \
+    "$GROK_HOST_HOME/.grok/sessions"
+touch "$GROK_HOST_HOME/.grok/downloads/agent-host" "$GROK_HOST_HOME/.grok/auth.json" \
+    "$GROK_HOST_HOME/.grok/config.toml" "$GROK_HOST_HOME/.grok/sessions/private"
+ln -s "$GROK_HOST_HOME/.grok/downloads/agent-host" "$GROK_HOST_HOME/.grok/bin/grok"
+ln -s "$GROK_HOST_HOME/.grok/bin/grok" "$GROK_HOST_HOME/.local/bin/grok"
+printf 'agent:\n  template: grok_build\n' > "$GROK_CONFIG"
+
+mapfile -t args < <(run_check_args \
+    "$GROK_HOST_HOME" \
+    "$GROK_CONFIG" \
+    AGENT_HOME_ISOLATION=1 \
+    AKA_CONTAINER_HOME=/tmp/grok-worker-home)
+assert_has "$GROK_HOST_HOME/.local/bin:$GROK_HOST_HOME/.local/bin:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/bin:$GROK_HOST_HOME/.grok/bin:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/downloads:$GROK_HOST_HOME/.grok/downloads:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/auth.json:/opt/aka-agent-state/.grok/auth.json:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/config.toml:/opt/aka-agent-state/.grok/config.toml:ro" "${args[@]}"
+assert_has "_container_check_agents" "${args[@]}"
+assert_has "grok_build" "${args[@]}"
+assert_not_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
+assert_not_has "$GROK_HOST_HOME/.grok:/opt/aka-agent-state/.grok:ro" "${args[@]}"
+assert_not_has "$GROK_HOST_HOME/.cursor:/opt/aka-agent-state/.cursor:ro" "${args[@]}"
+
+# The short name selects the same agent; without worker isolation its home is used in place.
+printf 'agent:\n  template: grok\n' > "$GROK_CONFIG"
+mapfile -t args < <(run_check_args "$GROK_HOST_HOME" "$GROK_CONFIG")
+assert_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
+assert_has "grok_build" "${args[@]}"
+
 # The native Codex installer uses a ~/.local/bin symlink into the standalone
 # package tree and does not provide a Node.js prefix. Isolated Slurm workers
 # mount the immutable package tree in place and copy auth/config state from the

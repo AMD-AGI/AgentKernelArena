@@ -15,11 +15,16 @@ except ModuleNotFoundError:  # pytest depends on tomli for Python < 3.11.
 import pytest
 
 
-AGENTS = ("codex", "claude_code", "cursor")
+AGENTS = ("codex", "claude_code", "cursor", "grok_build")
+# Agents whose session can be continued, which a time or token budget needs.
+RESUMING_AGENTS = ("codex", "claude_code", "cursor")
+# The CLI that takes the prompt as an argument; the others read it from stdin.
+ARGV_PROMPT_AGENTS = ("cursor",)
 DEFAULTS = {
     "codex": "gpt-6.2-astra",
     "claude_code": "claude-opus-5-5",
     "cursor": "composer-2.5",
+    "grok_build": "grok-4.7",
 }
 
 
@@ -50,6 +55,8 @@ def test_null_model_explicitly_uses_cli_default(launcher):
     config = launcher._load_agent_config({"agent": {"model": None}})
     if agent_name(launcher) == "claude_code":
         cmd = launcher._build_command("cli", "prompt", config)
+    elif agent_name(launcher) == "grok_build":
+        cmd = launcher._build_command("cli", "/workspace", config)
     else:
         cmd = launcher._build_command("cli", "/workspace", "prompt", config)
     assert "--model" not in cmd
@@ -147,6 +154,15 @@ if mode == 'timeout':
 if mode == 'nonzero':
     print('Unsupported model', file=sys.stderr)
     raise SystemExit(7)
+if mode == 'refused':
+    # What the Grok Build CLI writes when the provider refuses the session: the
+    # session exists, no result event follows, the error is on stderr.
+    print(json.dumps({'type':'system','subtype':'init','session_id':'fake-grok-session',
+                      'model':'grok-4.7','cwd':os.getcwd()}), flush=True)
+    print(json.dumps({'type':'user','session_id':'fake-grok-session','message':{
+        'role':'user','content':[{'type':'text','text':'prompt'}]}}), flush=True)
+    print("Error: Permission Denied: not available for this account", file=sys.stderr)
+    raise SystemExit(1)
 codex = sys.argv[1] == 'exec'
 if mode == 'failed_event':
     event = ({'type':'turn.failed','error':{'message':'request failed'}} if codex
@@ -160,6 +176,16 @@ if codex:
         'type':'agent_message','text':'ARENA_FAKE_OK'}}))
     print(json.dumps({'type':'turn.completed','usage':{
         'input_tokens':100 * n,'cached_input_tokens':0,'output_tokens':10 * n}}))
+elif sys.argv[-1] == '--single':
+    # Grok Build writes Cursor's stream; the session is named on its first event.
+    print(json.dumps({'type':'system','subtype':'init','session_id':'fake-grok-session',
+                      'model':'grok-reported-model','cwd':os.getcwd()}))
+    print(json.dumps({'type':'assistant','message':{
+        'content':[{'type':'text','text':'ARENA_FAKE_OK'}]}}))
+    print(json.dumps({'type':'result','subtype':'success','is_error':False,
+                      'session_id':'fake-grok-session',
+                      'usage':{'inputTokens':100,'outputTokens':10,'cacheReadTokens':5,
+                               'cacheWriteTokens':2,'reasoningTokens':3}}))
 elif '--trust' in sys.argv:
     # Cursor reports this turn's tokens in camelCase and no dollars.
     print(json.dumps({'type':'assistant','message':{
@@ -234,9 +260,17 @@ def test_launch_forwards_literal_argv_and_run_settings(launcher, fake_cli, caplo
     if name == "cursor":
         assert "--trust" in args
         assert args[args.index("--workspace") + 1] == str(workspace)
+    if name == "grok_build":
+        # Headless mode with no prompt argument: the CLI reads the prompt from stdin.
+        assert args[-1] == "--single"
+        assert args[args.index("--output-format") + 1] == "stream-json"
+        assert args[args.index("--cwd") + 1] == str(workspace)
+        assert args[args.index("--reasoning-effort") + 1] == "medium"
+        # No prompt for approval, no update, nothing from another session, no slash commands.
+        assert {"--always-approve", "--no-auto-update", "--no-memory", "--verbatim"} <= set(args)
 
 
-@pytest.mark.parametrize("launcher", ["codex", "claude_code"], indirect=True)
+@pytest.mark.parametrize("launcher", ["codex", "claude_code", "grok_build"], indirect=True)
 def test_large_prompts_use_stdin_without_exec_argument_limits(launcher, fake_cli, monkeypatch):
     workspace, _ = fake_cli
     prompt = "literal 汉字 `x` $(x)\n" * 20000
@@ -307,7 +341,7 @@ def _invocations(workspace):
 
 
 def _delivered_prompt(name, invocation):
-    return invocation["argv"][-1] if name == "cursor" else invocation["stdin"]
+    return invocation["argv"][-1] if name in ARGV_PROMPT_AGENTS else invocation["stdin"]
 
 
 def _launch_collecting(launcher, config, workspace):
@@ -343,6 +377,7 @@ def test_iterations_mode_is_unchanged(launcher, fake_cli):
     assert attempt["usage"]["input_tokens"] == 100
 
 
+@pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
 def test_time_mode_resumes_the_session_and_counts_cost_once(launcher, fake_cli, monkeypatch):
     from src.tools import agent_time_budget
 
@@ -444,6 +479,7 @@ def test_claude_cost_with_unknown_cli_version_is_not_guessed_after_resume(launch
     assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "ambiguous"
 
 
+@pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
 def test_time_mode_does_not_resume_without_budget_left(launcher, fake_cli):
     workspace, _ = fake_cli
     launcher.launch_agent({"agent": {"budget_mode": "time", "timeout_seconds": 60}},
@@ -455,3 +491,45 @@ def test_time_mode_does_not_resume_without_budget_left(launcher, fake_cli):
 def test_invalid_budget_mode_rejected(launcher, value):
     with pytest.raises(ValueError, match="budget_mode"):
         launcher._load_agent_config({"agent": {"budget_mode": value}})
+
+
+@pytest.mark.parametrize("launcher", ["grok_build"], indirect=True)
+def test_grok_build_reports_the_session_and_its_tokens(launcher, fake_cli):
+    workspace, _ = fake_cli
+    config = {"agent": {"timeout_seconds": 10, "python_path": sys.executable}}
+    attempt = _launch_collecting(launcher, config, workspace)
+    report, = attempt["invocations"]
+    assert report["session_id"] == "fake-grok-session"
+    assert report["model"] == "grok-reported-model"
+    assert report["usage"] == {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 5,
+                               "cache_creation_input_tokens": 2, "reasoning_tokens": 3}
+    assert "--reasoning-effort" not in _invocations(workspace)[0]["argv"]
+
+
+@pytest.mark.parametrize("launcher", ["grok_build"], indirect=True)
+def test_grok_build_session_refused_by_the_provider_is_a_failure(launcher, fake_cli, monkeypatch, caplog):
+    workspace, _ = fake_cli
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "refused")
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError, match="Grok Build exited with code 1"):
+        launcher.launch_agent({}, "unused", str(workspace))
+    assert "Permission Denied" in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["time", "tokens"])
+def test_grok_build_runs_with_the_iteration_budget_only(mode):
+    from src.tools.agent_time_budget import validate_run_budget_mode
+
+    module = importlib.import_module("agents.grok_build.launch_agent")
+    with pytest.raises(ValueError, match="not supported by grok_build"):
+        module._load_agent_config({"agent": {"budget_mode": mode}})
+    with pytest.raises(ValueError, match="not supported by agent 'grok_build'"):
+        validate_run_budget_mode("grok_build", {"budget_mode": mode})
+
+
+def test_grok_build_effort_is_checked_before_launch():
+    module = importlib.import_module("agents.grok_build.launch_agent")
+    with pytest.raises(ValueError, match="effort"):
+        module._load_agent_config({"agent": {"effort": "extreme"}})
+    config = module._load_agent_config({"agent": {"effort": "high"}})
+    cmd = module._build_command("grok", "/workspace", config)
+    assert cmd[cmd.index("--reasoning-effort") + 1] == "high"

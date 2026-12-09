@@ -11,8 +11,9 @@ MIN_PROCESS_CAP_S = 1200.0
 PROCESS_CAP_FACTOR = 3.0
 # A task with a check longer than this keeps its GPU to itself for the whole task.
 EXCLUSIVE_ABOVE_S = 600.0
-# Agents that drive the GPU from the framework side or hold it for a whole task.
-UNSHARED_AGENTS = frozenset({"geak", "forge", "qa_auditor"})
+# Agents that drive the GPU from the framework side or hold it for a whole task, and
+# grok_build, whose tool processes have not been observed to stop with its CLI.
+UNSHARED_AGENTS = frozenset({"geak", "forge", "qa_auditor", "grok_build"})
 
 
 def agents_per_gpu(config: Mapping[str, Any] | None) -> int:

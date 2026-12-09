@@ -193,8 +193,8 @@ Requirements and limits:
   matters for a run that is stopped while its workers are running (a signal, a
   scheduler's time limit): their containers would otherwise stay on the GPU
   with no sampler watching them.
-- Multi-GPU tasks, serving tasks, and the GEAK, Forge and `qa_auditor` agents
-  cannot be leased; a run that selects them with a `gpu_sharing` section fails
+- Multi-GPU tasks, serving tasks, and the GEAK, Forge, Grok Build and
+  `qa_auditor` agents cannot be leased; a run that selects them with a `gpu_sharing` section fails
   when it starts.
 - An agent now waits for the GPU at times, is told so in its prompt, and its
   processes are capped. Compare scores only between runs with the same

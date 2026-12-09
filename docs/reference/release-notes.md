@@ -44,6 +44,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `agent_execution.token_budget`. The tokenizer calibration table ships empty,
   so a run sets `token_budget.uncalibrated: true` and counts each provider's
   own tokens. Other budget modes are unchanged.
+- `agent.template: grok_build` runs the Grok Build CLI (`grok`), the newer
+  client of the product behind the Cursor Agent CLI; `cursor` keeps running
+  `cursor-agent`. The integration follows the CLI's own headless-mode guide and
+  was checked up to the start of a session: the account available for the
+  checks is not allowed to start Grok Build sessions, so no model session has
+  run through it. It runs one session per task; `budget_mode: time` and
+  `tokens`, the agent sandbox and `gpu_sharing` refuse it. See the
+  [verification record](agent-model-defaults.md#grok-build).
 - On the MI355X image, `rocprofv3` now works for agents as it does for the
   framework. The runner's wrapper around the ROCm SDK core profiler is mounted
   read-only at `/opt/aka-runtime-bin` and stays first on `PATH`; before, an

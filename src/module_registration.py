@@ -5,12 +5,13 @@ from typing import Callable
 from agents import AGENT_REGISTRY
 
 
-AGENT_ALIASES = {"geak_v4": "geak", "forge_operator2flydsl": "forge"}
+AGENT_ALIASES = {"geak_v4": "geak", "forge_operator2flydsl": "forge", "grok": "grok_build"}
 
 
 class AgentType(Enum):
     """Enumeration of supported agent types."""
     CURSOR = "cursor"
+    GROK_BUILD = "grok_build"
     CLAUDE_CODE = "claude_code"
     CODEX = "codex"
     DEEPSEEK_HARNESS = "deepseek_harness"
@@ -63,6 +64,8 @@ def load_agent_launcher(agent_type: AgentType, logger: logging.Logger) -> Callab
     try:
         if agent_type == AgentType.CURSOR:
             from agents.cursor import launch_agent  # noqa: F401
+        elif agent_type == AgentType.GROK_BUILD:
+            from agents.grok_build import launch_agent  # noqa: F401
         elif agent_type == AgentType.CLAUDE_CODE:
             from agents.claude_code import launch_agent  # noqa: F401
         elif agent_type == AgentType.CODEX:
@@ -112,8 +115,8 @@ def load_post_processing_handler(agent_type: AgentType, logger: logging.Logger) 
         from agents.qa_auditor.postprocessing import audit_post_processing
         logger.info(f"Using audit_post_processing for agent: {agent_name}")
         return audit_post_processing
-    elif agent_type in [AgentType.CURSOR, AgentType.CLAUDE_CODE, AgentType.CODEX, AgentType.DEEPSEEK_HARNESS,
-                        AgentType.GEAK, AgentType.FORGE, AgentType.EVAL_ONLY]:
+    elif agent_type in [AgentType.CURSOR, AgentType.GROK_BUILD, AgentType.CLAUDE_CODE, AgentType.CODEX,
+                        AgentType.DEEPSEEK_HARNESS, AgentType.GEAK, AgentType.FORGE, AgentType.EVAL_ONLY]:
         logger.info(f"Using general_post_processing for agent: {agent_name}")
         return general_post_processing
     else:
@@ -139,7 +142,8 @@ def load_prompt_builder(agent_type: AgentType, logger: logging.Logger) -> Callab
     agent_name = agent_type.value
 
     # Map agents to their prompt builder functions
-    if agent_type in [AgentType.CURSOR, AgentType.CLAUDE_CODE, AgentType.CODEX, AgentType.DEEPSEEK_HARNESS]:
+    if agent_type in [AgentType.CURSOR, AgentType.GROK_BUILD, AgentType.CLAUDE_CODE, AgentType.CODEX,
+                      AgentType.DEEPSEEK_HARNESS]:
         logger.info(f"Using standard prompt_builder for agent: {agent_name}")
         return prompt_builder
     else:

@@ -2,7 +2,8 @@
 
 Verified on **2026-12-07**, using the installed Linux x86-64 CLIs and the
 authenticated accounts available to the maintainer; the Claude Code default was
-changed and checked again on **2026-12-08**. This is a dated verification
+changed and checked again on **2026-12-08**, and Cursor was checked again and
+Grok Build added on **2026-12-09**. This is a dated verification
 record, not a promise that every account or provider has the same model access.
 The executable defaults remain in each agent's `agent_config.yaml`; when this
 page and a configuration file disagree, the file is what runs.
@@ -13,7 +14,8 @@ page and a configuration file disagree, the file is what runs.
 | --- | --- | --- | --- | --- |
 | [Codex](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/codex/agent_config.yaml) | `gpt-6.2-astra` | `xhigh` | `codex-cli 0.174.0` | The CLI's model catalog (`codex debug models`); a session and a resumed session through the launcher's argv in the Docker worker environment |
 | [Claude Code](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/claude_code/agent_config.yaml) | `claude-opus-5-5` | `max` | `2.1.337` | Official model configuration documentation; a session and a resumed session through the launcher's argv, both reporting this exact model |
-| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `composer-2.5` | Model-defined | `2026.09.10-fd3934a` | Carried over from the 2026-09-15 record; still the latest Composer release in the vendor's model list; not re-verified by a live call (see below) |
+| [Cursor](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/cursor/agent_config.yaml) | `composer-2.5` | Model-defined | `2026.09.10-fd3934a` | The account's `cursor-agent models` listing marks it as the current model; a session with the launcher's options answered with it (2026-12-09) |
+| [Grok Build](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/grok_build/agent_config.yaml) | `grok-4.7` | Model default | `grok 2.0.15` | `grok models` names it as the account's default. **No model session has run**: the provider refused every session for the account (see [Grok Build](#grok-build)) |
 
 Codex moves from `gpt-6-astra` to `gpt-6.2-astra` and keeps `xhigh`. The CLI's
 catalog describes the new model as the most capable one for complex coding and
@@ -32,24 +34,69 @@ Provider-managed content fallback can still occur; inspect the returned
 experiments, use a run-level override and, if desired, `max_budget_usd`.
 [Claude model configuration](https://code.claude.com/docs/en/model-config).
 
-Cursor keeps its Composer default, still the latest Composer release in the
-vendor's model list on 2026-12-08. It could not be re-verified by a live call:
-the CLI's status command reported a login where the checks ran, but
-`cursor-agent models` and a session both ended with `Authentication required`,
-on the host as well as in the worker environment. The vendor's list also names
-newer models of its own, but the documentation's model marketing names are not
-necessarily CLI IDs. Use the installed CLI's account-specific
+Cursor keeps its Composer default. On 2026-12-09, after a new login, the
+account's `cursor-agent models` listing marked `composer-2.5` as the current
+model and a session with it answered; on 2026-12-08 the same commands had ended
+with `Authentication required` although the status command reported a login.
+The vendor's list also names newer models of its own, but the documentation's
+model marketing names are not necessarily CLI IDs. Use the installed CLI's
+account-specific
 `cursor-agent models` listing to select IDs; do not assume that an ID another
 provider's CLI accepts is accepted by Cursor.
 [Models](https://docs.grok.com/build/agents-window/models-and-pricing).
 
 The product was renamed Grok Build on 2026-11-30. Its documentation describes a
-newer command-line client whose options differ from the ones this launcher
-passes, and the `cursor.com/docs/cli` pages cited by the earlier revision of
-this record now lead there. The launcher targets the `cursor-agent` command at
-the version in the table, and the installed CLI's `--help` is the reference for
-the options it uses; moving to the newer client is a port with its own
-qualification.
+newer command-line client, `grok`, whose options differ from the ones the
+Cursor launcher passes, and the `cursor.com/docs/cli` pages cited by the
+earlier revision of this record now lead there. The `cursor` integration keeps
+targeting the `cursor-agent` command at the version in the table, with the
+installed CLI's `--help` as the reference for its options. The newer client is
+a separate integration, `grok_build`; see [Grok Build](#grok-build).
+
+### Grok Build
+
+`agent.template: grok_build` (or `grok`) runs the `grok` command. The launcher
+is written from the user guide the CLI installs with itself (version 2.0.15,
+`docs/user-guide/14-headless-mode.md` in its home directory) and from its
+`--help`:
+
+```text
+grok --output-format stream-json --always-approve --no-auto-update --no-memory
+  --verbatim --cwd <workspace> --model <model> [--reasoning-effort <effort>]
+  --single < <prompt>
+```
+
+`--single` is the headless mode; with no prompt after it the CLI reads the
+prompt from stdin, where the launcher passes it as it does for Codex and
+Claude. `stream-json` is the event stream of the Cursor Agent CLI, which the
+launcher reads with the Cursor launcher's reader: an init event with the
+session ID and the model, assistant and tool events, and a final `result` event
+with the token counts. A run that fails writes no `result` event; its error is
+on stderr and its exit code is not zero. `--always-approve` lets tool calls run
+without the approval a headless run cannot give, `--no-memory` and
+`--no-auto-update` keep earlier sessions and a newer release out of the run,
+and `--verbatim` sends the prompt as written instead of reading a leading `/`
+as a command. `effort` is optional and passed as `--reasoning-effort`; the
+levels a model accepts are the CLI's to check.
+
+The account the checks used signs in through the Cursor login. For it the
+provider refuses every session with `Permission Denied: Grok Build isn't
+available for this account yet`, for the default model and for eight others
+from the CLI's list. What that leaves verified and unverified:
+
+| | |
+| --- | --- |
+| Verified in the worker environment of the Docker runner, with and without Landlock enforced | The runner's check (`grok --version`, `grok whoami`) passes in a worker home that holds only `auth.json` and `config.toml` from the host's `~/.grok`. The launcher's command creates a session: the init event names `grok-4.7`, with `--model grok-4.7` and with no `--model`; `--reasoning-effort high` is accepted. The stream's own `user` event repeats the prompt byte for byte, for a prompt that starts with `--` or `/` and for one of 200 kB. The refusal reaches the launcher as exit code 1 with the message on stderr, and the launcher raises. No `grok` process is left afterwards |
+| Why the prompt is on stdin | As an argument, a prompt that starts with `--` ends in a usage error (exit 2) unless it is attached as `--single=<prompt>`, and one of 200 kB cannot be started at all (`Argument list too long`) |
+| Not verified | Any model reply, tool call or `result` event; the token counts of a real run, and whether its output count includes reasoning; that tool calls run without approval (the init event reported `permissionMode: default` with `--always-approve`, `--yolo` and `--permission-mode bypassPermissions` alike, where the guide says `bypassPermissions`); continuing a session; what a stop at the time limit leaves of the CLI's background service and the tools it started |
+
+Until a session has run, the integration is limited accordingly: one session
+per task (`budget_mode: iterations`; `time` and `tokens` are refused), no
+[agent sandbox](../how-to/agents.md#agent-sandbox) (`auto` runs it unconfined
+and records why, `landlock` refuses the run), and no
+[GPU sharing](../how-to/parallel-run.md#share-a-gpu-between-agents).
+`make docker-check-agents` shows that the CLI is signed in, not that the
+account may start a session.
 
 DeepSeek Harness pins its CLI version and documents its model and provider
 settings in the
@@ -60,8 +107,8 @@ so moving the pin needs its own qualification.
 
 ## Run-level overrides
 
-The three launchers read known settings from the run config's `agent` mapping,
-with precedence over their agent-local defaults:
+The Codex, Claude Code and Cursor launchers read known settings from the run
+config's `agent` mapping, with precedence over their agent-local defaults:
 
 ```yaml
 agent:
@@ -87,7 +134,9 @@ the CLI; omitting the field uses Arena's checked-in default. Explicit
 `effort: null` similarly omits that flag.
 
 DeepSeek Harness also supports `budget_mode`, with its own model/provider
-settings described in its guide.
+settings described in its guide. Grok Build reads `model`, `effort`,
+`timeout_seconds`, `max_iterations` and `python_path`, and accepts only the
+default `budget_mode`.
 
 All three CLI prompts also expose the resolved per-invocation time budget and
 ask the agent to retain its best implementation at the declared delivery paths,
@@ -147,6 +196,8 @@ cursor-agent --force --print --output-format stream-json
   --stream-partial-output --trust --workspace <workspace>
   --model <model> [--resume <id>] -- <prompt>
 ```
+
+The Grok Build command is under [Grok Build](#grok-build).
 
 In the default `iterations` mode a task is one process, and Codex and Claude do
 not record the session (`--ephemeral`, `--no-session-persistence`). The `time`
@@ -209,8 +260,10 @@ CLIs' error output were kept.
 | Claude `claude-opus-5-5`, `max`, CLI 2.1.337 (2026-12-08) | Session and continuation exit 0 (4.1 s and 2.4 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-opus-5-5` |
 | Claude `claude-fable-5-2`, `max`, CLI 2.1.337 (the default until 2026-12-08) | Session and continuation exit 0 (4.9 s and 3.6 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-fable-5-2` |
 | Claude under the agent sandbox, `claude-fable-5-2`, CLI 2.1.337 | Session and continuation exit 0 (4.4 s and 3.8 s) with the same session ID |
-| Claude under the agent sandbox, `claude-opus-5-5`, CLI 2.1.337 (2026-12-08) | Not verified: the stored browser login stopped refreshing during the checks. Every case after the first, with and without the sandbox and with either model, ended with `OAuth session expired and could not be refreshed` |
-| Cursor `composer-2.5` | Not verified: exit 1, `Authentication required`; `cursor-agent models` failed the same way on the host |
+| Claude under the agent sandbox, `claude-opus-5-5`, CLI 2.1.337 (2026-12-08) | Not verified that day: the stored browser login stopped refreshing during the checks. Every case after the first, with and without the sandbox and with either model, ended with `OAuth session expired and could not be refreshed` |
+| Claude under the agent sandbox, `claude-opus-5-5`, CLI 2.1.337 (2026-12-09, after a new login) | Session and continuation exit 0 (3.8 s and 3.1 s) with the same session ID; the init event, the assistant messages and `modelUsage` named `claude-opus-5-5` |
+| Cursor `composer-2.5` (2026-12-08) | Not verified that day: exit 1, `Authentication required`; `cursor-agent models` failed the same way on the host |
+| Cursor `composer-2.5`, CLI `2026.09.10-fd3934a` (2026-12-09, after a new login; on the host, outside the worker) | `cursor-agent models` listed it as the current model; a session with the launcher's options except `--stream-partial-output` exited 0 with a `result` event whose `usage` named input, output, cache-read and cache-write tokens |
 
 The Claude checks used a browser login, which each case copies into a private
 worker home as a parallel run does. Such a login holds rotating credentials, and
@@ -237,11 +290,12 @@ CPU regression command:
 python3 -m pytest -q tests/test_cli_agents.py
 ```
 
-The focused suite passed **93 tests**. It covers model/effort overrides,
+The focused suite passed **123 tests**. It covers model/effort overrides,
 literal argv and paths with spaces, malformed settings, optional spending
 limits, explicit CLI errors, failure events with exit code zero, timeout
-cleanup of an actual child process, session continuation in the `time` mode
-and the private SQLite directory of a Codex launch. It uses fake CLIs and
+cleanup of an actual child process, session continuation in the `time` mode,
+the private SQLite directory of a Codex launch, and for Grok Build the
+command, the prompt on stdin and a session the provider refuses. It uses fake CLIs and
 requires no credentials or GPU. The test environment was CPython 3.12.15,
 pytest 9.2.0, and PyYAML 6.0.4 in an isolated virtual environment. Live checks
 are not run by pytest.

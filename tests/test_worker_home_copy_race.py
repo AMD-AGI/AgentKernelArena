@@ -23,6 +23,8 @@ def _run_copy(tmp_path, mode):
     (state / ".cursor" / "settings.json").write_text("synthetic-cursor")
     (state / ".config" / "cursor").mkdir(parents=True)
     (state / ".config" / "cursor" / "settings.json").write_text("synthetic-cursor-config")
+    (state / ".grok").mkdir()
+    (state / ".grok" / "auth.json").write_text("synthetic-grok-auth")
 
     home = tmp_path / "worker-home"
     shim_dir = tmp_path / "bin"
@@ -74,9 +76,11 @@ def test_replaced_source_retries_before_publishing_complete_worker_state(tmp_pat
     assert (home / ".claude.json").read_text() == "synthetic-claude-root"
     assert (home / ".cursor" / "settings.json").read_text() == "synthetic-cursor"
     assert (home / ".config" / "cursor" / "settings.json").read_text() == "synthetic-cursor-config"
+    assert (home / ".grok" / "auth.json").read_text() == "synthetic-grok-auth"
     assert not list(home.glob(".aka-agent-state-stage.*"))
     assert "retrying (1/4)" in result.stderr
     assert "synthetic-auth" not in result.stdout + result.stderr
+    assert "synthetic-grok-auth" not in result.stdout + result.stderr
 
 
 def test_exhausted_copy_failure_leaves_no_live_or_staged_worker_state(tmp_path):

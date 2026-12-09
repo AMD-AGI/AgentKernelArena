@@ -105,6 +105,7 @@ The following templates are selectable in the current `AgentType` registry. See
 | Template | Runtime dependency |
 | --- | --- |
 | `cursor` | Cursor Agent CLI and host login state. |
+| `grok_build` | Grok Build CLI (`grok`) and host login state, with an account the provider lets start Grok Build sessions. |
 | `claude_code` | Native/local or npm-installed Claude Code CLI and host login state. |
 | `codex` | Codex CLI and host login state. |
 | `deepseek_harness` | Dedicated Node.js 24 prefix with the `dsh` version pinned in [agent_config.yaml](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/agent_config.yaml), plus `DEEPSEEK_API_KEY`; see [setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md). |
