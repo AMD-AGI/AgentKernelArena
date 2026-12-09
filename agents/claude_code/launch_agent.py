@@ -18,17 +18,93 @@ from agents.prompt_input import prompt_input
 from agents.run_budget import append_run_budget
 from src.module_registration import AgentType, load_prompt_builder
 from src.process_control import stop_process_group as _stop_process
-from src.prompts.agent_budget import iteration_budget_guidance, time_budget_guidance
+from src.prompts.agent_budget import iteration_budget_guidance
 from src.agent_sandbox import wrap_command
+from src import model_gateway
 from src.runtime_env import PYTHON_ENV_VAR, build_subprocess_env
+from src.tools import agent_token_budget
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions,
+    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, resumes_sessions,
+    run_sessions, wait_for_process,
 )
+
+# How the CLI words a session that ended because it could not sign in (its error reference, "Authentication").
+_LOGIN_FAILURES = ("Failed to authenticate", "Not logged in", "Please run /login", "OAuth token revoked",
+                   "API Error: 401", "Invalid API key", "does not have access to Claude")
+LOGIN_GUIDE = "docs/how-to/agents.md#agent-logins-in-a-run"
+
+# Providers that are not reached through ANTHROPIC_BASE_URL: their requests are signed for another host.
+_OTHER_PROVIDER_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+
+
+def _route_through_gateway(process_env: dict[str, str]) -> str | None:
+    """Point the CLI at the task's model gateway (``budget_mode: tokens``); the upstream it replaces."""
+    if any(process_env.get(name) for name in _OTHER_PROVIDER_SWITCHES):
+        return None
+    upstream = process_env.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
+    local = model_gateway.endpoint(upstream, ca_file=process_env.get("NODE_EXTRA_CA_CERTS") or None)
+    if local is None:
+        return None
+    process_env["ANTHROPIC_BASE_URL"] = local
+    model_gateway.reach_directly(process_env)
+    return upstream
+
+
+class _ResponseUsage:
+    """Feeds the task's token meter from the event stream, one model response at a time.
+
+    The meter uses this feed only where the model gateway saw nothing. Sub-agent responses appear in
+    the stream too; they are told apart by ``parent_tool_use_id``. The stream is read on its own
+    thread, so the meter is taken when the launcher starts, not looked up per event.
+    """
+
+    def __init__(self, meter: agent_token_budget.TokenMeter | None) -> None:
+        self._meter = meter
+        self._open: dict[tuple[Any, Any], dict[str, Any]] = {}
+
+    def event(self, data: dict[str, Any], event: dict[str, Any]) -> None:
+        meter = self._meter
+        if meter is None:
+            return
+        key = (data.get("session_id"), data.get("parent_tool_use_id"))
+        kind = event.get("type")
+        if kind == "message_start":
+            self._open[key] = self._numbers((event.get("message") or {}).get("usage"))
+        elif kind == "message_delta":
+            # Cumulative: the final output count replaces the one the response started with.
+            self._open.setdefault(key, {}).update(self._numbers(event.get("usage")))
+        elif kind == "message_stop":
+            usage = self._open.pop(key, None)
+            if usage:
+                meter.observe(usage, convention="cache_separate", source="stream")
+
+    @staticmethod
+    def _numbers(usage: Any) -> dict[str, Any]:
+        if not isinstance(usage, dict):
+            return {}
+        return {name: value for name, value in usage.items()
+                if isinstance(value, (int, float)) and not isinstance(value, bool)}
+
 
 # Since 2.1.277 a headless resume restores the session's running cost, so
 # result.total_cost_usd is a session total rather than this process's spend.
 _SESSION_COST_SINCE = (2, 1, 277)
+
+
+def _login_failure(text: str | None, environ: dict[str, str]) -> str | None:
+    """The error for a session the CLI ended because it could not sign in, else None.
+
+    "Exited with code 1" hides the one failure that a rerun alone cannot fix. The message names the login the
+    session used, which is the CLI's own order: the long-lived token when the variable is set, else
+    the login files this worker was given.
+    """
+    if not text or not any(marker in text for marker in _LOGIN_FAILURES):
+        return None
+    login = ("the token in CLAUDE_CODE_OAUTH_TOKEN" if environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+             else "this worker's copy of the host's Claude Code login")
+    return (f"Claude Code could not sign in with {login}: {' '.join(text.split())[:300]}. "
+            f"Renew the login and run the task again; see {LOGIN_GUIDE}")
 
 
 def _load_agent_config(eval_config: dict[str, Any]) -> dict[str, Any]:
@@ -123,8 +199,9 @@ def integrate_agent_config(prompt: str, agent_config: dict[str, Any], python_pat
     """
     Integrate agent config into prompt.
     """
-    if resolve_budget_mode(agent_config) == "time":
-        prompt = prompt.rstrip() + time_budget_guidance()
+    open_ended = open_ended_guidance(resolve_budget_mode(agent_config))
+    if open_ended:
+        prompt = prompt.rstrip() + open_ended
     else:
         guidance = iteration_budget_guidance(agent_config.get("max_iterations"))
         if guidance:
@@ -171,8 +248,10 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     process_env = build_subprocess_env(runtime_python)
     process_env.update(IS_SANDBOX="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
     budget_mode = agent_config["budget_mode"]
-    # A time budget resumes the session, so it needs a known, persisted id.
-    session_id = str(uuid.uuid4()) if budget_mode == "time" else None
+    gateway_upstream = _route_through_gateway(process_env)
+    response_usage = _ResponseUsage(agent_token_budget.active())
+    # A time or token budget resumes the session, so it needs a known, persisted id.
+    session_id = str(uuid.uuid4()) if resumes_sessions(budget_mode) else None
     cmd = _build_command(agent_bin, None, agent_config, session_id)
     cli_version = _get_cli_version(agent_bin)
     cost_scope = _cost_scope(cli_version)
@@ -185,6 +264,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     logger.info(f"  model: {configured_model if configured_model else '<claude CLI default/config>'}")
     logger.info(f"  effort: {configured_effort if configured_effort else '<claude CLI default/config>'}")
     logger.info(f"  budget: {budget_mode} (timeout {agent_config.get('timeout_seconds')}s)")
+    if gateway_upstream:
+        logger.info("  model requests: through the task's model gateway")
 
     logger.info("Running command: %s <stdin prompt>", shlex.join(cmd))
     logger.info("=" * 80)
@@ -194,6 +275,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     timeout_seconds = int(agent_config.get("timeout_seconds", 300))
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
+    # The CLI's own text for the last session's failed result, if it had one.
+    last_error: dict[str, str | None] = {"text": None}
 
     def invoke(prompt_text: str, resume_id: str | None, invoke_timeout: float) -> SessionOutcome:
         started = time.monotonic()
@@ -207,6 +290,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
                 text=True, cwd=workspace, bufsize=1, env=process_env, start_new_session=True,
             )
         failed_result = threading.Event()
+        last_error["text"] = None
         # Raw provider values from result events. One invocation can emit more
         # than one result: their usage covers disjoint parts and is summed, while
         # total_cost_usd is a running total, so the last value is kept.
@@ -222,6 +306,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
                 data.get("is_error") or str(data.get("subtype", "")).startswith("error")
             ):
                 failed_result.set()
+                if isinstance(data.get("result"), str):
+                    last_error["text"] = data["result"]
             if event_type == "result":
                 if data.get("total_cost_usd") is not None:
                     result_info["cost_usd"] = data.get("total_cost_usd")
@@ -329,8 +415,9 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
                         flush_buffer(idx)
                     return
 
-                # Skip noisy message envelope events.
+                # Message envelope events are not logged; they carry the usage of one model response.
                 if ev_type in ("message_start", "message_delta", "message_stop"):
+                    response_usage.event(data, ev)
                     return
 
                 # System init / other top-level events.
@@ -384,7 +471,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
 
         timed_out = False
         try:
-            process.wait(timeout=invoke_timeout)
+            wait_for_process(process, invoke_timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             logger.warning(f"Claude Code timed out after {invoke_timeout:.0f}s; terminating process")
@@ -408,7 +495,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
         invocation_session = session_id or result_info.get("session_id")
         report_agent_usage(
             cost_usd=result_info["cost_usd"], cost_scope=cost_scope,
-            usage=result_info["usage"] or None, usage_scope="invocation",
+            usage=result_info["usage"] or None, usage_scope="invocation", usage_convention="cache_separate",
             session_id=invocation_session, source="claude_code stream-json result",
             model=result_info.get("model") or configured_model, timed_out=timed_out, seconds=seconds,
         )
@@ -425,6 +512,10 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     if stderr_lines:
         output += "\n=== STDERR ===\n" + "\n".join(stderr_lines)
 
+    login_failure = _login_failure(last_error["text"], process_env)
+    if login_failure and not runs[-1].timed_out:
+        logger.error(login_failure)
+        raise RuntimeError(login_failure)
     raise_for_sessions(runs, mode=budget_mode, agent_label="Claude Code",
                        timeout_seconds=timeout_seconds)
     return output

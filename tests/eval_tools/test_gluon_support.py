@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import pytest
 
-from src.eval_tools.contracts import ArtifactKind, CapabilityCheck, CapabilityState, KernelLanguage
+from src.eval_tools.contracts import ArtifactKind, CapabilityState, KernelLanguage
 from src.eval_tools.plugins import get_plugin, plugin_ids
 from src.eval_tools.task_declarations import candidate_paths, candidate_symbols, protected_paths
-from src.eval_tools.task_profile import resolve_builtin_capability, resolve_task_profile
+from src.eval_tools.task_profile import resolve_task_profile
 from tests.eval_tools.test_plugins import context, profile, runtime
 
 
@@ -53,16 +53,6 @@ def test_v2_symbols_and_protection_are_unchanged_without_a_contract():
     del config["contract"]
     assert candidate_symbols(config) == ("run",)
     assert "_aka_eval" not in protected_paths(config)
-
-
-@pytest.mark.parametrize("language", ["gluon", "gpu", "tilelang", "other"])
-def test_builtin_matrix_reports_unsupported_not_not_applicable(language):
-    profile_ = resolve_task_profile(_v3_config(language))
-    for tool in ("triton_fpsan", "gpu_asan", "rocjitsu", "rocjitsu_waitcheck", "rocjitsu_consan", "hip_fpsan"):
-        capability = resolve_builtin_capability(tool, profile_, CapabilityCheck.ready())
-        assert capability.effective.state == CapabilityState.UNSUPPORTED, tool
-        assert not capability.ready
-        assert capability.engine.reason_code.endswith("_GLUON_UNSUPPORTED" if language == "gluon" else "_LANGUAGE_UNSUPPORTED")
 
 
 # page_fault_guard, csan and tilelens exist only through the schema-v3 runner;

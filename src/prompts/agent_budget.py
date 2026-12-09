@@ -4,6 +4,7 @@
 ``iterations`` mode keeps the historical "iterate up to N versions" sentence
 byte for byte. ``time`` mode replaces it with open-ended guidance, and later
 sessions of the same agent conversation receive :func:`time_budget_continuation`.
+``tokens`` mode states the token limits instead (``src/tools/agent_token_budget.py``).
 The per-invocation wall-clock sentence remains in ``agents/run_budget.py``.
 """
 
@@ -34,4 +35,48 @@ def time_budget_continuation(remaining_seconds: float, *, finish_margin_seconds:
         "validate each one with the task's compile, correctness and performance commands, "
         "and keep the best correct implementation at the declared candidate paths. Finish "
         f"your last change and its checks at least {margin} minutes before the budget expires."
+    )
+
+
+def _count(tokens: int) -> str:
+    return f"{tokens:,}"
+
+
+def token_budget_guidance(limits: dict, *, status_variable: str) -> str:
+    """``limits`` holds ``output_tokens`` and optionally ``context_tokens`` and ``gpu_seconds``."""
+    text = (
+        "\n\nThere is no fixed number of versions for this optimization. Your budget is the model output "
+        f"you generate: {_count(limits['output_tokens'])} output tokens for the whole task, reasoning "
+        "included. Thinking, tool calls and sub-agents all spend it; waiting for a command does not."
+    )
+    if limits.get("context_tokens"):
+        text += (
+            f" Model input is limited as well, to {_count(limits['context_tokens'])} tokens summed over "
+            "every request, cached input included, so a large command output that enters the "
+            "conversation is counted again on every later turn."
+        )
+    if limits.get("gpu_seconds"):
+        text += (
+            f" Your processes may hold the GPU for {int(limits['gpu_seconds'])} seconds in total; after "
+            "that they are stopped and new ones are refused, and you continue without the GPU."
+        )
+    return text + (
+        " The framework counts all of this itself and stops the session when a token limit is reached; "
+        "whatever is at the declared candidate paths at that moment is evaluated, so keep your best "
+        f"correct implementation there at all times. `cat \"${status_variable}\"` prints what is left. "
+        "If you end your turn early, the framework resumes this session with the remaining budget."
+    )
+
+
+def token_budget_continuation(remaining: dict, remaining_seconds: float) -> str:
+    """Prompt for a resumed session of a token-budget task."""
+    minutes = max(0, int(remaining_seconds // 60))
+    parts = [f"{_count(remaining['output_tokens'])} output tokens"]
+    if "context_tokens" in remaining:
+        parts.append(f"{_count(remaining['context_tokens'])} input tokens")
+    return (
+        f"Your budget is not used up: {' and '.join(parts)} remain, and about {minutes} minutes of the "
+        "time limit. Continue optimizing: look for further improvements, validate each one with the "
+        "task's compile, correctness and performance commands, and keep the best correct implementation "
+        "at the declared candidate paths."
     )

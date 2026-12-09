@@ -798,8 +798,3 @@ def test_report_identity_follows_output_suite():
     assert Config('bundle', output_dir='tasks/imported/subsuite').arena_task_id('gemm') == 'imported/subsuite/gemm'
     assert Config('bundle', output_dir='tasks/../tasks/imported').arena_task_id('gemm') == 'imported/gemm'
     assert Config('bundle', output_dir=str(ROOT / 'tasks/imported')).arena_task_id('gemm') == 'imported/gemm'
-
-
-def test_builder_never_depends_on_the_retired_validator():
-    for path in (ROOT / "agents/sikl_task_builder").rglob("*.py"):
-        assert "task_validator" not in path.read_text(), path

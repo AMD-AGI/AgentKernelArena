@@ -1,0 +1,9 @@
+max_iterations: 3
+timeout_seconds: 3600
+python_path: null
+# CLI evidence and what has not been verified: docs/reference/agent-model-defaults.md.
+# The CLI's own default model for a signed-in account (`grok models`).
+# Run config agent.model overrides this default.
+model: grok-4.7
+# Passed with --reasoning-effort when set; the accepted levels depend on the model.
+effort: null

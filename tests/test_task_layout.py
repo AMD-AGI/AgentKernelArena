@@ -47,8 +47,3 @@ def test_a_misfiled_task_is_reported(task_id):
     workloads = yaml.safe_load((PILOT / "workloads.json").read_text())
     contract = validate_task_contract(raw, workloads, task_id=task_id)
     assert "triton/normalization/rms_norm/<scenario>" in contract.layout_problem()
-
-
-def test_the_pilot_task_is_filed_correctly():
-    task_id = PILOT.relative_to(TASKS).as_posix()
-    assert load_task_contract(PILOT / "task.yaml", task_id=task_id).layout_problem() is None

@@ -401,29 +401,6 @@ def test_loading_modified_manifest_cannot_accept_stale_fingerprint(tmp_path):
 
 
 
-def test_legacy_schema_two_evidence_remains_loadable(tmp_path):
-    import hashlib
-
-    workspace = tmp_path / "workspace"
-    kernel = _write(workspace, "kernel.py", "original")
-    storage = tmp_path / "evidence"
-    _write(storage, "files/kernel.py", "original")
-    record = {"declared_path": "kernel.py", "workspace_relative_path": "kernel.py",
-              "resolved_workspace_relative_path": "kernel.py", "symlink_target": None,
-              "exists": True, "sha256": hashlib.sha256(kernel.read_bytes()).hexdigest(), "size": 8}
-    body = {"schema_version": 2, "workspace": str(workspace), "entries": [record]}
-    def digest(value):
-        return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    manifest = {**body, "fingerprint": digest(body)}
-    (storage / "manifest.json").write_text(json.dumps(manifest))
-    evidence = load_submission_evidence(storage)
-    assert evidence.candidate_fingerprint() == digest([record])
-    with pytest.raises(RuntimeError, match="schema-3"):
-        load_submission_evidence(storage, task_config=_v2_config())
-    kernel.write_text("modified")
-    assert evidence.candidate_fingerprint() != digest([record])
-
-
 @pytest.mark.parametrize("value", ["", ".", "../out", "/tmp/out", "bad\x00path"])
 def test_v2_declared_paths_reject_invalid_roots(value):
     with pytest.raises(ValueError, match="workspace-relative"):

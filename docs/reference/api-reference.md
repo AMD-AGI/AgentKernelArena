@@ -38,7 +38,8 @@ and the selected integration's directory for supported fields and precedence.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `agent.budget_mode` | `iterations` or `time` | `iterations` | Cursor, Claude Code, Codex, and DeepSeek Harness. `time` resumes the agent session with the remaining `timeout_seconds` instead of asking for `max_iterations` versions. Any other value, or `time` with another agent, fails when the run starts. See [Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets). |
+| `agent.budget_mode` | `iterations`, `time` or `tokens` | `iterations` | Cursor, Claude Code, Codex, and DeepSeek Harness. `time` resumes the agent session with the remaining `timeout_seconds` instead of asking for `max_iterations` versions; `tokens` does the same against `agent.token_budget`. Any other value, or `time` or `tokens` with another agent, fails when the run starts. See [Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets). |
+| `agent.token_budget` | mapping | none | Required by, and only allowed with, `budget_mode: tokens`. `output_tokens` (positive integer, required) is the budget; `context_tokens` (positive integer) and `gpu_seconds` (positive number, needs a `gpu_sharing` section) are optional limits; `uncalibrated: true` counts each provider's own tokens; `gateway: false` keeps the CLIs off the model gateway. See [Token budgets](../how-to/agents.md#token-budgets). |
 
 Each launched task also gets an agent cost record at
 `<run_dir>/agent_costs/<task_workspace>.json`. Unreported dollars and tokens

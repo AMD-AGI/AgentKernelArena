@@ -23,6 +23,7 @@ The following agents are available.
 | `agent.template` | Description |
 | --- | --- |
 | `cursor` | Cursor Agent CLI |
+| `grok_build` | Grok Build CLI (`grok`), the newer client of the same product. One session per task; no time or token budget, agent sandbox or GPU sharing yet ([what was verified](../reference/agent-model-defaults.md#grok-build)) |
 | `claude_code` | Anthropic Claude Code CLI |
 | `codex` | Codex CLI |
 | `deepseek_harness` | DeepSeek Harness headless CLI ([setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md)) |
@@ -51,8 +52,8 @@ The supported identifiers are defined by `AgentType` in
 `src/module_registration.py`. Retired templates and compatibility notes are
 listed in the [release notes](../reference/release-notes.md).
 
-The Cursor, Claude Code, and Codex integrations reuse their host CLI login
-state. Specialized integrations have additional setup and configuration under
+The Cursor, Grok Build, Claude Code, and Codex integrations reuse their host CLI
+login state. Specialized integrations have additional setup and configuration under
 their respective `agents/<agent_name>/` directories.
 
 `quality_loop` is intentionally not an `agent.template`. It is a repository-level
@@ -70,7 +71,7 @@ timeout, and iteration settings. Its defaults live in its CLI and
 and each specialized integration's guide for supported fields and precedence.
 These settings do not belong in task configurations.
 
-For Cursor, Claude Code, and Codex, authenticate with the host CLI. A normal run
+For Cursor, Grok Build, Claude Code, and Codex, authenticate with the host CLI. A normal run
 preflights only the selected CLI. When the config selects one of these
 first-class integrations (or `qa_auditor`), select the run configuration
 first and check its CLI/backend:
@@ -87,6 +88,11 @@ Claude Code for this check; normal runs also check the pinned GEAK engine and
 SDK. Other specialized integrations have their own checks; their README files
 document dependencies and provider configuration.
 
+Grok Build is checked when the config selects it, or with `AGENTS=grok_build`.
+The check runs `grok whoami`, which shows that the CLI is signed in, not that
+the account may start a session: the provider decides that when a session
+starts.
+
 DeepSeek Harness supports config-selected checks and explicit
 `AGENTS=deepseek_harness`. Install its pinned CLI, export `DEEPSEEK_API_KEY`,
 and select one of the `quickstart_deepseek_harness_*` example configurations.
@@ -99,14 +105,99 @@ DeepSeek's run-level overrides and per-invocation budget follow
 [its integration guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md#install-and-configure).
 It uses `reasoning_effort` rather than the other CLIs' `effort` field. Agent completion and independent candidate acceptance are reported separately.
 
+## Agent logins in a run
+
+Every container of a run (the preflight, each worker, post-processing) gets a
+private `HOME`. The selected CLI's login files are mounted read-only and copied
+into it, and a worker keeps its copy for the whole run. Nothing a CLI writes
+there reaches the host. A login that a CLI renews inside a container therefore
+stays in that container: the host's files and the other workers' copies still
+hold what they held when their containers started.
+
+What limits each login:
+
+| CLI and login | Limit | Long or parallel runs |
+| --- | --- | --- |
+| Claude Code, long-lived token (`CLAUDE_CODE_OAUTH_TOKEN`) | One token, valid for a year. A run renews nothing | Recommended; see below |
+| Claude Code, browser sign-in | The sign-in has an end date, which use does not extend: 26 to 29 days after sign-in for the account used in the checks. Until then the CLI renews the stored login whenever its access token expires | Usable for a campaign that ends before that date; `make docker-check-agents` prints it. A campaign that crosses it fails from then on |
+| Codex, ChatGPT sign-in | The CLI renews a login that it last renewed more than about eight days ago | Sign in shortly before a campaign that runs for days. A login with an API key is never renewed |
+| Cursor, Grok Build | Not examined | Unknown |
+
+For a browser sign-in, two things can end a campaign early:
+
+- **The end date.** One login failure was seen while these integrations were
+  checked: every Claude Code session failed with `OAuth session expired and
+  could not be refreshed`, about four weeks after the sign-in, until someone
+  signed in again on the host.
+- **Renewals in copies.** The CLI coordinates a renewal between the sessions
+  that share one stored login on one machine. Containers hold separate
+  copies, and the provider does not say what a renewal in one copy does to the
+  others. This was not tested here.
+
+The long-lived token has neither limit. Use it where a campaign that stops
+half-way is expensive.
+
+### Claude Code with a long-lived token
+
+1. Where the account is signed in with a browser, run `claude setup-token` and
+   finish the browser step. The CLI prints the token once and stores it nowhere
+   ([its documentation](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token)).
+2. Keep the token in your credential manager and export it as
+   `CLAUDE_CODE_OAUTH_TOKEN` in the shell that starts the run: `make docker-run`,
+   `make docker-parallel-run`, or a `make slurm-*` target (`sbatch` hands the
+   submitting shell's environment to the job unless the site or an `--export`
+   option changes that). Never put the value in a run YAML, a command argument,
+   a tracked file or a report.
+3. Check the run configuration:
+
+   ```bash
+   make docker-check-agents CONFIG="$CONFIG_PATH"
+   ```
+
+   With the variable set the check prints
+   `claude_login=CLAUDE_CODE_OAUTH_TOKEN (long-lived token; a run renews nothing)`.
+   Without it the line starts with `claude_login=copy of the host's login files`.
+
+The runner passes the variable by name, and only to containers that run Claude
+Code (GEAK included). With it set, the browser sign-in's files are not
+required. No code or run configuration changes.
+
+The check reads the CLI's local state and does not contact the provider: it
+reports a token that the provider would refuse (mistyped, expired, revoked) as
+signed in. Such a token shows at the first session. Before a long campaign,
+run a configuration with one task.
+
+### When a session cannot sign in
+
+A Claude Code session that cannot sign in ends at once. The task fails with
+the CLI's own message and the login the session used, for example:
+
+```text
+Claude Code could not sign in with this worker's copy of the host's Claude Code login:
+Failed to authenticate: OAuth session expired and could not be refreshed. Renew the login
+and run the task again; see docs/how-to/agents.md#agent-logins-in-a-run
+```
+
+Such a task is an agent failure, not an optimization attempt, even when the
+unchanged starting implementation passes the final checks. Renew the login,
+check it, and run those tasks again.
+
+| The CLI's message | Meaning | What to do |
+| --- | --- | --- |
+| `OAuth session expired and could not be refreshed` | The provider rejected the stored login when the CLI tried to renew it | Sign in again on the host and start the run again: containers that started earlier keep the rejected copy. Or switch to the token |
+| `this login reached its time limit` (CLI 2.1.318 or later) | The browser sign-in reached its end date | The same |
+| `API Error: 401 Invalid bearer token`, with `CLAUDE_CODE_OAUTH_TOKEN` named as the login | The provider refused the token: mistyped, expired or revoked | Export the right value, or generate a new token with `claude setup-token` |
+
 ## Iteration and time budgets
 
-Cursor, Claude Code, Codex, and DeepSeek Harness accept `agent.budget_mode`:
+Cursor, Claude Code, Codex, and DeepSeek Harness accept `agent.budget_mode`
+(Grok Build runs with `iterations` only):
 
 | `budget_mode` | Behavior |
 | --- | --- |
 | `iterations` (default) | One agent session. The prompt asks for up to `max_iterations` versions, and `timeout_seconds` is the session's hard limit. Unchanged from earlier releases. |
 | `time` | No iteration count. `timeout_seconds` is the agent's wall-clock budget for the task. If the agent ends its session early, Arena resumes the same session with a prompt stating the time remaining, and stops it at the original deadline. |
+| `tokens` | No iteration count. `token_budget.output_tokens` is the agent's budget of model output for the task, with optional limits on input tokens and GPU time; `timeout_seconds` stays as a time limit. See [Token budgets](#token-budgets). |
 
 ```yaml
 agent:
@@ -126,6 +217,13 @@ declared paths either way.
 To resume, `time` mode keeps the provider's session state: Claude Code runs
 with `--session-id` instead of `--no-session-persistence`, and Codex runs
 without `--ephemeral`. Those CLIs write state to their own home directories.
+Codex resumes a thread only with the state databases of the session that
+created it, and a [confined agent](#agent-sandbox) may be unable to create
+them. Their location (`sqlite_home`) comes from the operator's Codex
+configuration, and creating them needs a temporary file, which SQLite puts in
+`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names another directory. The
+launcher therefore gives every session of one launch a private directory under
+the agent's temporary directory for both, and removes it afterwards.
 DeepSeek Harness keeps one isolated `DSH_HOME` per task launch and passes the
 opening JSON event's session ID through `--session-id` on each continuation.
 Its continuations retain the same task directory and home, with separate
@@ -135,8 +233,102 @@ falls back to a new conversation.
 The shared loop is `src/tools/agent_time_budget.py`, the prompt text is
 `src/prompts/agent_budget.py`, and each CLI's resume arguments and output parsing
 stay in its `agents/<agent_name>/launch_agent.py`. Other agents reject
-`budget_mode: time` when the run starts; GEAK and Forge use their own budget
-settings.
+`budget_mode: time` and `tokens` when the run starts; GEAK and Forge use their
+own budget settings.
+
+In a run that [shares each GPU between agents](parallel-run.md#share-a-gpu-between-agents),
+the time an agent's commands spend queued for the GPU is not counted: the
+session's hard limit and the deadline of a `time` or `tokens` budget both move
+out by it.
+
+### Token budgets
+
+A wall-clock budget gives a model that generates quickly more attempts than a
+slow one. `budget_mode: tokens` gives every agent the same amount of model
+output instead, and keeps time as a guardrail:
+
+```yaml
+agent:
+  template: claude_code
+  model: <model id>
+  budget_mode: tokens
+  timeout_seconds: 21600        # time guardrail
+  token_budget:
+    output_tokens: 400000       # the budget: model output, reasoning included
+    context_tokens: 40000000    # optional: input the model processed, cache reads
+                                # and writes included, summed over all requests
+    gpu_seconds: 3600           # optional: needs a gpu_sharing section
+    uncalibrated: true          # see "Tokenizer differences" below
+```
+
+The first limit reached ends the search, and Arena evaluates the files at the
+declared paths, as it does when a `time` budget runs out. A session that ends
+early is resumed with a prompt stating what is left, while at least 2,000
+output tokens remain and under the same session rules as `time`. `gpu_seconds`
+works differently: the [lease broker](parallel-run.md#share-a-gpu-between-agents)
+stops the agent's GPU processes and refuses new ones, and the agent goes on
+without the GPU. A `--resume-run` attempt continues from what the task has
+used; changing a task's budget on resume is refused.
+
+The prompt states the limits, and the agent can read what is left from the JSON
+file named by `ARENA_AGENT_BUDGET` (`.aka_agent_budget.json` in its workspace).
+
+**How usage is counted.** Providers report usage per model response. Arena
+takes it from the most exact source available:
+
+| Source | Covers | A limit acts |
+| --- | --- | --- |
+| Model gateway | Every model request of the task, sub-agents and context compaction included | Before the next request |
+| Event stream or session file | The responses the CLI writes down while it runs | After the response that crossed it: the session is stopped within about a second |
+| Session report | What the CLI reports when a session ends | Between sessions; the record states the overrun |
+
+| Agent | Source |
+| --- | --- |
+| `claude_code` | Model gateway. Event stream when the gateway is off or the CLI uses Bedrock, Vertex or Foundry |
+| `codex` | Session file: Codex appends a `token_count` event with the thread's running total to `$CODEX_HOME/sessions/.../rollout-*-<thread id>.jsonl` after every response. Session report if that file is not found |
+| `deepseek_harness` | Model gateway for `protocol: chat-completions`, and for either protocol with `base_url` or `DEEPSEEK_BASE_URL`. Session report otherwise |
+| `cursor` | Session report: the CLI talks only to its own service |
+
+**The model gateway** (`src/model_gateway.py`) is a thread of the worker that
+listens on `127.0.0.1` for the duration of one agent launch. The launcher gives
+the CLI the gateway's address as its provider base URL (`ANTHROPIC_BASE_URL`,
+the DeepSeek Harness provider's `baseURL`); the tools and prompts stay the ones
+the CLI ships. The gateway forwards each request and response unchanged, apart
+from asking the provider for an uncompressed response, reads the usage of
+Messages, Responses and chat-completions API responses, and answers further
+generation requests with the provider's own error shape (HTTP 400) once a
+limit is reached. It holds no
+credentials (the CLI's own headers are forwarded), reaches only the endpoints
+the launchers registered, is addressed through a random path that only this
+task's CLI is given, and writes neither headers, bodies nor query strings:
+`.task-sessions/<task_workspace>/model_gateway.jsonl` beside the workspace holds
+one line per request with the path, status, model name, usage and timing. A
+WebSocket upgrade is answered with 426, so that a CLI that tries one first goes
+on over HTTPS. `token_budget.gateway: false` leaves every CLI on its provider's
+address and uses the other sources. Codex is not routed through the gateway:
+its usage comes from the session file of the thread the launcher started, so
+model requests outside that thread are not counted. That file is in the
+agent's own home directory; the meter also takes the usage Codex prints when a
+turn ends and counts whichever is larger.
+
+The gateway is a meter, not a barrier: the agent's processes hold the
+provider's credentials, and a request they send to the provider directly is not
+counted. Requests a CLI sends to another endpoint of its own (DeepSeek
+Harness's web search, for example) are not counted either.
+
+**Tokenizer differences.** The same text is a different number of tokens for
+different models. Limits are meant in reference tokens: reported tokens times
+the model's factor in `src/tools/tokenizer_calibration.json`. That table ships
+empty, so a run has to set `token_budget.uncalibrated: true`, which counts each
+provider's own tokens and records that it did; a run without it is refused
+when it starts. Compare token-budget results between model families only with
+that in mind.
+
+`task_result.yaml` keeps the evidence under `agent_execution.token_budget`: the
+limits, tokens used (reference and as reported), which source counted and where
+the limit could act, the limit that ended the search, any overrun, and the
+gateway's request counts per model. Compare scores only between runs with the
+same budget mode and limits.
 
 ## Agent sandbox
 
@@ -162,7 +354,8 @@ agent_sandbox: auto   # the default; or landlock, or none
 The sandbox supports a launch when all of these hold:
 
 - the agent is Claude Code, Codex, Cursor, DeepSeek Harness or the `eval_only`
-  agent (whose file installer runs confined). GEAK and Forge are not supported;
+  agent (whose file installer runs confined). GEAK, Forge and Grok Build are
+  not supported;
   the QA auditor is part of the framework and is never confined;
 - the task is a single-GPU kernel task. Serving tasks under `tasks/e2e/` need
   the full checkout, and multi-GPU tasks (a `task.yaml` whose `distributed`
@@ -189,10 +382,23 @@ A confined agent:
 
 | Can | Cannot |
 | --- | --- |
-| Read and write its task workspace, its HOME, `/tmp` and `/dev/shm` | Open, list or change anything else in the checkout: `src/`, `tasks/`, other workspaces, `logs/` and other runs |
+| Read and write its task workspace, its HOME, `/tmp` and `/dev/shm` | Open for reading or writing, list, create, rename or remove anything else in the checkout: `src/`, `tasks/`, other workspaces, `logs/` and other runs |
 | Read the frozen baseline workspace and the framework's agent context files | Write the baseline workspace or the framework's task-session state |
 | Read and execute everything outside the checkout except `/dev` | Open device nodes other than the terminal, null/random and GPU devices |
 | Use the network | |
+
+`/tmp` is the only temporary directory a confined agent can write. A program
+that prefers another one has to be told: SQLite creates its temporary files in
+`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names a directory, and fails with
+`unable to open database file` when it needs one. The sandbox therefore sets
+`TMPDIR` for a confined agent: the caller's directory, as its resolved path, when
+the agent can write it, otherwise `/tmp`.
+
+Landlock does not mediate a change of a file's metadata: `chmod` and timestamp
+updates are left to the ordinary Linux permissions. On a writable mount a
+confined agent can therefore change the mode or the timestamps of a file its
+user owns, also in the checkout, although it can neither read nor write that
+file.
 
 The framework writes one policy per task launch into the task-session state
 directory. Each launcher starts its CLI through `src/agent_sandbox.py`, which
@@ -242,6 +448,23 @@ stays reachable; as without the sandbox, the GPU is selected through the
 visible-device environment variables. With Landlock ABI 6 the agent also
 cannot signal processes outside its sandbox.
 
+`/dev/shm` holds POSIX shared memory and semaphores, which `rocm-smi`, Python
+`multiprocessing` and PyTorch DataLoader workers use, so the agent shares it
+with every other process that uses it. Under the default privileged runner
+(`--ipc=host`) it is the host's `/dev/shm`: other containers on the node use it
+too, and files left there outlive the run. With `AKA_DOCKER_PRIVILEGED=0` each
+container has its own.
+
+In a run that [shares each GPU between agents](parallel-run.md#share-a-gpu-between-agents),
+the lease directory's lock files, the host sampler's records and the broker's
+event log are outside the sandbox as well. The agent's processes reach only the
+broker's socket and the preloaded library.
+
+A directory that contains the checkout or `/dev`, such as `/`, cannot be
+listed, although its other entries can be used. Landlock grants a directory's
+rights to everything beneath it, so allowing such a listing would also allow
+listing the checkout.
+
 ## Agent cost records
 
 For every task whose agent was launched, `main.py` writes
@@ -256,6 +479,7 @@ value is not reported. Arena never estimates dollars from tokens.
 | `claude_code` | `result.total_cost_usd` | `result.usage` |
 | `codex` | `null` (not reported by the CLI) | `turn.completed.usage` |
 | `cursor` | `null` (not reported by the CLI) | `result.usage`, when the CLI version emits it |
+| `grok_build` | `null` | `result.usage` of the CLI's `stream-json` output |
 | `geak` | Claude Agent SDK `ResultMessage.total_cost_usd` | `ResultMessage.usage` |
 | `forge` | KernelForge `llm_usage.total_cost_usd`, when `cost_available` is not false | KernelForge `llm_usage` counters |
 | `deepseek_harness` | `null` | The `--json` final event's `usage`, when emitted; otherwise `null` |

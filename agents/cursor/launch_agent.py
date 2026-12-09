@@ -15,11 +15,12 @@ from agents.run_budget import append_run_budget
 from src.agent_sandbox import wrap_command
 from src.module_registration import AgentType, load_prompt_builder
 from src.process_control import stop_process_group as _stop_process
-from src.prompts.agent_budget import iteration_budget_guidance, time_budget_guidance
+from src.prompts.agent_budget import iteration_budget_guidance
 from src.runtime_env import PYTHON_ENV_VAR, build_subprocess_env
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, raise_for_sessions, resolve_budget_mode, run_sessions,
+    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, run_sessions,
+    wait_for_process,
 )
 
 
@@ -93,8 +94,9 @@ def integrate_agent_config(prompt, agent_config: dict[str, Any], python_path: st
     """
     Integrate agent config into prompt.
     """
-    if resolve_budget_mode(agent_config) == "time":
-        prompt = prompt.rstrip() + time_budget_guidance()
+    open_ended = open_ended_guidance(resolve_budget_mode(agent_config))
+    if open_ended:
+        prompt = prompt.rstrip() + open_ended
     else:
         guidance = iteration_budget_guidance(agent_config.get("max_iterations"))
         if guidance:
@@ -170,6 +172,8 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
         # Cursor reports token usage for the turn on its result event and no dollars.
         report_agent_usage(
             cost_usd=None, usage=result_info.get("usage"), usage_scope="invocation",
+            # Cursor names cache reads and writes beside its input tokens.
+            usage_convention="cache_separate",
             session_id=session_id, source="cursor-agent stream-json result",
             model=result_info.get("model") or configured_model, timed_out=timed_out, seconds=seconds,
         )
@@ -192,12 +196,17 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     return output
 
 
-def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lines, stderr_lines, logger):
-    """Run one cursor-agent process, streaming output; return its raw outcome."""
+def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lines, stderr_lines, logger,
+                        *, label="Cursor agent", stdin=None):
+    """Run one process that writes cursor-agent's stream-json events; return its raw outcome.
+
+    ``stdin`` is a stream holding the prompt for a CLI that reads it there.
+    """
     # Use Popen for real-time output streaming with interactive input support
     process = subprocess.Popen(
         wrap_command(cmd, process_env),
-        stdin=subprocess.PIPE,  # Keep stdin closed so the agent exits when done
+        # Without a prompt stream, keep stdin closed so the agent exits when done
+        stdin=subprocess.PIPE if stdin is None else stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -263,16 +272,12 @@ def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lin
             return f"tool_call[{subtype}] {call_name} {details}".strip()
 
         if event_type == "user":
-            message = data.get("message", {}).get("content", [])
-            texts = []
-            for part in message:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    texts.append(part.get("text", ""))
-            text = " ".join(t.strip() for t in texts if t and t.strip())
-            if not text:
-                return "user (no text)"
-            text = " ".join(text.split())
-            return f"user: {text[:160]}{'...' if len(text) > 160 else ''}"
+            # The CLI repeats the prompt it was given. Its text stays out of the log and of the
+            # returned output, like the prompt itself.
+            content = (data.get("message") or {}).get("content") or []
+            parts = [content] if isinstance(content, str) else [
+                part.get("text") for part in content if isinstance(part, dict) and part.get("type") == "text"]
+            return f"user message ({sum(len(text) for text in parts if isinstance(text, str))} characters)"
 
         if event_type == "system":
             model = data.get("model")
@@ -342,10 +347,10 @@ def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lin
     # Wait for process to complete
     timed_out = False
     try:
-        process.wait(timeout=timeout_seconds)
+        wait_for_process(process, timeout_seconds)
     except subprocess.TimeoutExpired:
         timed_out = True
-        logger.warning(f"Cursor agent timed out after {timeout_seconds:.0f}s; terminating process")
+        logger.warning(f"{label} timed out after {timeout_seconds:.0f}s; terminating process")
         _stop_process(process)
     except BaseException:
         _stop_process(process)

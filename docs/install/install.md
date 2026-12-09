@@ -36,7 +36,7 @@ The following prerequisites are required before running AgentKernelArena.
   Node.js 24 prefix; see [its setup guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md).
 - The selected agent CLI installed and authenticated on the host. The Docker
   runner provisions only the configured agent for a normal run. Codex, Claude
-  Code, Cursor Agent, and DeepSeek Harness have host-CLI checks. See
+  Code, Cursor Agent, Grok Build, and DeepSeek Harness have host-CLI checks. See
   [Configure agents and models](../how-to/agents.md).
 
 ## Docker runner
@@ -274,7 +274,7 @@ This is a no-op when the image already provides FlyDSL.
 
 ## Configure authentication and providers
 
-Cursor, Claude Code, and Codex reuse their host CLI authentication. A normal run
+Cursor, Grok Build, Claude Code, and Codex reuse their host CLI authentication. A normal run
 preflights only its selected CLI. For another config that selects one of these
 CLIs—or `qa_auditor`, whose review backend resolves to its configured backend—check the
 same CLI without starting a task by passing that run config:
@@ -287,7 +287,8 @@ make docker-check-agents AGENTS=claude_code,codex
 make docker-check-agents AGENTS=all
 ```
 
-`AGENTS=all` is the explicit strict check for Cursor, Claude Code, and Codex.
+`AGENTS=all` is the explicit strict check for Cursor, Claude Code, and Codex;
+Grok Build and DeepSeek Harness are checked when named or selected by the config.
 
 Codex uses the host's `~/.codex` directory by default. To use a separate, small
 authentication/configuration directory, set `AKA_CODEX_AUTH_DIR` before an agent

@@ -122,7 +122,7 @@ directory; a code object found on disk is never reused. The audit allows only
 name from one, so no macro expansion can produce those directives. The runtime
 rules are those of the other Python languages, and every call must launch an
 assembly kernel. The agent-facing guide is
-`src/prompts/cheatsheet/asm_cheatsheet.md`. A language whose toolchain
+`src/prompts/guides/asm_guide.md`. A language whose toolchain
 is missing fails the run before it starts. See the
 [task contract](add-task.md#run-configuration).
 
@@ -169,8 +169,8 @@ agent CLI or forwarding credentials (for example, a baseline-only measurement):
 AKA_VISIBLE_GPU=0 bash src/scripts/docker_benchmark.sh exec python3 <script> [args...]
 ```
 
-The Docker runner currently supports Codex, Claude Code, and Cursor Agent login
-reuse from the host. It preflights the selected config before starting the run.
+The Docker runner currently supports Codex, Claude Code, Cursor Agent, and Grok
+Build login reuse from the host. It preflights the selected config before starting the run.
 
 ## Run across multiple GPUs
 
@@ -202,7 +202,8 @@ The Docker parallel path is verified for `cursor`, `claude_code`, `codex`, and
 `qa_auditor`. Other integrations require their documented runtime
 dependencies and worker-visible GPU configuration. See
 [Run tasks in parallel across multiple GPUs](parallel-run.md) for scheduling,
-GPU isolation, resume behavior, and failure handling.
+GPU isolation, resume behavior, and failure handling. To run more agents than
+GPUs, see [Share a GPU between agents](parallel-run.md#share-a-gpu-between-agents).
 
 ## What happens during a run
 

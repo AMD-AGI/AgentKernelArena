@@ -3,7 +3,7 @@ timeout_seconds: 3600
 python_path: null
 # Verified model and CLI evidence: docs/reference/agent-model-defaults.md.
 # Run config agent.model / agent.effort override these defaults.
-model: gpt-6-astra
+model: gpt-6.2-astra
 # Preserve the previous effort budget; xhigh is NOT this model's maximum.
-# Astra supports low | medium | high | xhigh | max | ultra in Codex 0.154.0.
+# The CLI's model catalog (`codex debug models`) lists low | medium | high | xhigh | max | ultra for it.
 effort: xhigh

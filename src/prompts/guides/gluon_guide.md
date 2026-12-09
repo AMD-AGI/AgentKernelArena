@@ -1,4 +1,4 @@
-# Gluon Kernel Best Practices (AMD CDNA4 / gfx950)
+# Gluon Kernel Guide (AMD CDNA4 / gfx950)
 
 Reference: [Triton repository](https://github.com/triton-lang/triton) (`python/triton/experimental/gluon`) | [Gluon tutorials](https://github.com/triton-lang/triton/tree/main/python/tutorials/gluon)
 
@@ -38,13 +38,22 @@ Candidate rules (enforced by the evaluator, not a sandbox):
   (`.item()`, `.cpu()`), randomness, global PyTorch state, or imports of task, reference, baseline or
   evaluator modules. Keep no state derived from inputs across calls. Modules reached as attributes
   (`torch.ctypes`, `torch.os`, `torch.sys`) are rejected; `getattr` takes a literal attribute name.
-- Attribute names `synchronize`, `item`, `cpu`, `tolist`, `numpy`, `Stream`, `Event`, `graph` and
-  `CUDAGraph` are rejected anywhere in candidate code (`torch.cuda.current_stream()` is allowed), as
-  are the `@` operator, `torch.matmul`/`mm`/`bmm`/`einsum`, `torch.rand*`, `torch.tensor`, `torch.nn`
-  and `torch.ops`.
+- Attribute names `synchronize`, `item`, `cpu`, `tolist`, `numpy`, `elapsed_time` and `record_stream`
+  are rejected anywhere in candidate code, as are the `@` operator, `torch.matmul`/`mm`/`bmm`/`einsum`,
+  `torch.rand*`, `torch.tensor`, `torch.nn` and `torch.ops`. From `torch.cuda` only `current_stream`,
+  `current_device`, `get_device_properties`, `device_count` and `is_available` are allowed.
 - Every call is timed as one CUDA-graph replay after a 1 GiB cache flush, so launches must be
   capturable on the current stream. Keep first-use compilation and any tuning deterministic and
   cached per shape.
+
+Correctness traps that a quick test can miss:
+
+- Outputs arrive filled with NaN and `torch.empty` scratch holds garbage, and a graph replay reruns
+  only the kernels. Write every accumulator, counter and workspace in the same call before reading it,
+  and never atomically add into memory that this call has not zeroed.
+- Mask every access that is not provably in bounds. The final evaluation checks memory accesses and
+  waits and fails the candidate on an out-of-bounds access or a missing wait, even when correctness
+  passed.
 
 ---
 
@@ -80,7 +89,10 @@ layout's `warps_per_cta`, and a warp is a 64-lane wavefront on AMD, so the produ
 `threads_per_warp` must be 64.
 
 Compile-time values such as layouts are declared `name: gl.constexpr = ...` inside the kernel, or
-passed in as `gl.constexpr` arguments.
+passed in as `gl.constexpr` arguments. A module-level layout must be bound as `L: gl.constexpr = MOD_L`
+inside the kernel; a plain `L = MOD_L` fails. Write `gl.num_warps()` into layouts so one source serves
+several launch widths. `TRITON_INTERPRET=1` has no effect on Gluon kernels: they still compile for and
+run on the GPU.
 
 ---
 
@@ -132,26 +144,42 @@ tile = gl.load(ptr + offs, mask=(rows[:, None] < M) & (cols[None, :] < N), other
 
 Other layouts exist for specific hardware paths: `gl.amd.AMDMFMALayout` (the accumulator and
 operand layout of CDNA matrix instructions), `gl.DotOperandLayout` (MFMA operands), and
-`gl.SwizzledSharedLayout` / padded shared layouts for LDS buffers. Pick the MFMA instruction shape
-for the operand dtype and check `gl.amd.cdna4` in the installed package for the exact constructors
-and supported shapes before writing one.
+`gl.SwizzledSharedLayout` / padded shared layouts for LDS buffers. `gl.CoalescedLayout` does not
+lower on AMD. Check `gl.amd.cdna4` in the installed package for the exact constructors before
+writing one.
+
+- `L.format_hardware_view(shape)` prints, register by register, which element each lane holds, in
+  plain Python without a GPU. Use it before relying on a layout.
+- `gl.convert_layout(x, L, assert_trivial=True)` fails to compile if the conversion would move data
+  between lanes or waves, so you can assert that a conversion is free.
 
 ---
 
 ## 4. Loads, Stores and Reductions
 
-- `gl.load` / `gl.store` take a pointer tensor in a blocked layout, plus `mask=` and `other=`.
-  Unmasked access beyond the buffer is undefined; mask the tail unless the workload guarantees
-  divisibility.
+- `gl.load` / `gl.store` take a pointer tensor in any distributed layout, plus `mask=` and `other=`.
+  They stay plain global loads and stores: Gluon never turns them into buffer instructions, and the
+  register layout of the offsets is the access pattern (nothing re-coalesces it). Unmasked access
+  beyond the buffer is undefined; mask the tail unless the workload guarantees divisibility.
+- Buffer instructions are explicit: `gl.amd.cdna4.buffer_load(ptr, offsets, mask)` with a scalar base
+  pointer and int32/uint32 element offsets (masked lanes read 0 without `other`; the cache hint keyword
+  is `cache=`), and `gl.amd.cdna4.buffer_store(value, ptr, offsets, mask)`, which does not convert:
+  store `acc.to(gl.bfloat16)`, not FP32 through a BF16 pointer. The hardware range check covers 2 GiB
+  from the base pointer, not your tensor, so an unmasked over-read returns neighbouring data. Put
+  wave-uniform origins (tile, expert, split) into the scalar base, and cast to `gl.int64` before a
+  product can pass 2^31.
 - Reductions reduce along one axis of a layout: `gl.sum(x, axis=1)`, `gl.max(x, axis=1)`. The result
   has the sliced layout; use it directly for per-row scalars and re-broadcast with `[:, None]`.
   Lane-parallel reductions inside a wavefront are cheap; reductions across warps go through shared
   memory, so prefer one row per warp (or a few) when the row is short enough.
 - Accumulate bf16/fp16 inputs in fp32 (`x.to(gl.float32)`), and cast to the output dtype with
-  `.to(out_ptr.dtype.element_ty)` before the store.
-- To change layouts between a load and a compute stage, use `gl.convert_layout(x, new_layout)`; it
-  may spill through LDS, so keep it off the hot loop when you can.
-- Use `gl.static_range` for compile-time unrolled loops and `range` for runtime loops.
+  `.to(out_ptr.dtype.element_ty)` before the store. A Python float times a BF16 tensor stays BF16.
+- Use `gl.exp2(x * LOG2E)` rather than `gl.exp(x)`: `exp2` is one `v_exp_f32` per element, and `exp`
+  adds about 6 vector instructions per element around it. Fold `LOG2E` into an existing scale.
+- To change layouts between a load and a compute stage, use `gl.convert_layout(x, new_layout)`. It
+  lowers to register renames, cross-lane moves, or an LDS round trip with a barrier, depending on the
+  two layouts; read the ISA to see which, and keep LDS round trips off the hot loop.
+- `gl.static_range` unrolls fully at compile time; use `range` for long loops.
 
 ---
 
@@ -162,6 +190,31 @@ buffer (`gl.allocate_shared_memory` with a shared layout), a load from LDS in th
 layout, and `gl.amd.cdna4.mfma(a, b, acc)` accumulating in the MFMA layout. Overlap the next tile's
 global load with the current tile's MFMA yourself; the compiler does not pipeline for you.
 MI355X has 160 KB of LDS per workgroup: size buffers and stage counts to fit.
+
+MFMA layouts on gfx950:
+- BF16/FP16: `gl.amd.AMDMFMALayout(version=4, instr_shape=[16, 16, 32] or [32, 32, 16],
+  transposed=True, warps_per_cta=[...])` with operands in `gl.DotOperandLayout(i, mma, k_width=8)`.
+  Version 3 and K=16 shapes run at half the rate. The accumulator is FP32.
+- `gl.amd.cdna4.mfma` runs FP8 at the BF16 rate. `gl.amd.cdna4.mfma_scaled` at [16, 16, 128] or
+  [32, 32, 64] runs FP8 at 2x (also with `None` scales) and FP4 at about 4x. Formats are `"e2m1"`,
+  `"e4m3"` and `"e5m2"`; scales are raw E8M0 bytes, one per 32 elements of K. Build the layout of a
+  scale tensor with `gl.amd.cdna4.get_mfma_scale_layout(dot_operand_layout, shape)`: the packing order
+  differs between the two shapes, so do not write it by hand.
+- When `num_warps` changes, change `warps_per_cta` in every layout with it (and every `warp_bases`
+  entry of a hand-written linear layout). A mismatch fails inside the compiler without naming the
+  tensor.
+- A transposed accumulator stores BF16 output in wider instructions than a non-transposed one.
+
+Asynchronous copies to LDS (`gl.amd.cdna4.async_copy`):
+- `buffer_load_to_shared(dest, ptr, offsets, mask)` issues the copy, `commit_group()` closes a group,
+  and `wait_group(n)` waits until at most `n` committed groups are in flight. `n` must be a Python
+  int, not a loop variable.
+- Call `wait_group` before every read of a copied slot: neither `gl.barrier()` nor `.load()` waits for
+  a copy, and `wait_group` counts committed groups only, so commit every copy before waiting on it.
+- When the same slot is refilled in a ring, make sure the refill cannot overtake other waves' reads of
+  that slot (one spare slot, or a `gl.barrier()` before the refill).
+- Within a workgroup, global memory accesses are not ordered by the compiler: when waves overwrite
+  global data that other waves read, add `gl.barrier()` between them.
 
 ---
 
@@ -180,6 +233,10 @@ MI355X has 160 KB of LDS per workgroup: size buffers and stage counts to fit.
   (`dir(gl)`, `dir(gl.amd.cdna4)`) before relying on a signature from memory.
 - **Per-call work in `run`.** Allocation, view creation and the launch are all `run` may do; no
   precomputation on tensor values, no `.item()`, no caching across calls.
+- **Inspecting the result.** The launch returns the compiled kernel (`k = kernel[grid](...)`):
+  `k.asm["amdgcn"]` is the ISA with `.vgpr_count`, `.vgpr_spill_count` and
+  `.private_segment_fixed_size` in its metadata, and `k.metadata.shared` is the LDS size. Use a fresh
+  `TRITON_CACHE_DIR` per experiment so a cache hit does not hide a recompilation.
 
 ---
 

@@ -153,6 +153,18 @@ def selected_recipe_task_ids(config_path: Path, root: Path) -> list[str]:
                   if yaml.safe_load(Path(path).read_text()).get('evaluation', {}).get('measurement', {}).get('recipe'))
 
 
+def selected_serving_task_ids(config: dict, root: Path) -> list[str]:
+    """Selected tasks that measure a served model."""
+    tasks = {}
+    for selector in config.get("tasks") or []:
+        if isinstance(selector, dict):
+            selector = selector.get("path")
+        if isinstance(selector, str) and selector:
+            tasks.update(get_task_config(str(root / "tasks"), None if selector == "all" else selector))
+    return sorted(task_id for task_id, path in tasks.items()
+                  if measurement_kind(yaml.safe_load(Path(path).read_text())) == "serving")
+
+
 def gpu_groups(config: dict, available: list[str]) -> list[list[str]]:
     """Group indices address the scheduler-provided pool, never other GPUs."""
     resources = config.get("resources", {})
@@ -469,8 +481,8 @@ def request_handler(executor):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["config-image", "image", "groups", "world-size", "verifier",
-                                         "recipe-tasks", "serve"])
+    parser.add_argument("mode", choices=["config-image", "image", "groups", "world-size", "agents-per-gpu",
+                                         "verifier", "recipe-tasks", "serve"])
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--container-root", default="/workspace")
@@ -499,6 +511,19 @@ def main():
         return
     if args.mode == "world-size":
         print(kernel_world_size(config, args.root))
+        return
+    if args.mode == "agents-per-gpu":
+        # Workers per GPU of a parallel run that leases its GPUs, 0 for a run that does not; refused
+        # before any container starts where leases cannot apply.
+        from .gpu_lease.config import leases, refusal
+        count = leases(config)
+        if count:
+            reason = refusal(config, agent=str((config.get("agent") or {}).get("template")),
+                             world_size=kernel_world_size(config, args.root),
+                             serving=bool(selected_serving_task_ids(config, args.root)))
+            if reason:
+                raise ValueError(reason)
+        print(count)
         return
     tasks = selected_serving_tasks(args.config, args.root)
     if args.mode == 'recipe-tasks':

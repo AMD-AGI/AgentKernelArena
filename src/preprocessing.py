@@ -16,15 +16,15 @@ import yaml
 def _resolve_gfx_arch(target_gpu_model: str) -> str | None:
     """
     Look up the gfx architecture token (e.g. 'gfx942') for a given GPU model
-    name (e.g. 'MI300') from default_cheatsheet.yaml.
+    name (e.g. 'MI300') from default_guides.yaml.
 
     Returns None if the GPU model is not found.
     """
-    cheatsheet_path = (
-        Path(__file__).resolve().parent / "prompts" / "cheatsheet" / "default_cheatsheet.yaml"
+    guides_path = (
+        Path(__file__).resolve().parent / "prompts" / "guides" / "default_guides.yaml"
     )
     try:
-        config = yaml.safe_load(cheatsheet_path.read_text()) or {}
+        config = yaml.safe_load(guides_path.read_text()) or {}
     except Exception:
         return None
 
@@ -76,7 +76,7 @@ def setup_rocm_env(target_gpu_model: str, logger: logging.Logger) -> None:
     Resolution priority:
         1. Auto-detect from ``rocminfo`` (most reliable — uses actual
            hardware).
-        2. Fall back to cheatsheet lookup from ``target_gpu_model``.
+        2. Fall back to the guide-registry lookup from ``target_gpu_model``.
         3. Leave the environment unchanged if neither works.
     """
     detected_arch = _detect_gfx_arch_from_rocminfo()

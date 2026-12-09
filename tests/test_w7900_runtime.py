@@ -41,7 +41,7 @@ class SmokeIdentityTests(unittest.TestCase):
                 (root / "rocminfo.txt").write_text(rocminfo_text)
                 (bin_dir / "rocminfo").write_text(f"#!/bin/sh\ncat '{root / 'rocminfo.txt'}'\n")
                 (bin_dir / "rocminfo").chmod(0o755)
-            # PyYAML stays real: the identity check reads the cheatsheet registry.
+            # PyYAML stays real: the identity check reads the guide registry.
             # The bare python symlink loses any venv, so expose the package directly.
             (root / "yaml").symlink_to(Path(yaml.__file__).parent)
             for name in ("triton", "pytest", "numpy", "flydsl"):

@@ -11,6 +11,79 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- The hardware and language context of the prompt is now called a guide:
+  `src/prompts/cheatsheet/` became `src/prompts/guides/`,
+  `default_cheatsheet.yaml` became `default_guides.yaml`, and each language
+  file is `<language>_guide.md`. Run configurations do not name these files
+  and are unaffected. The MI355X hardware guide and the Triton, Gluon, FlyDSL,
+  HIP and assembly guides were revised against the toolchains in the default
+  image and the evaluator's audit rules, so the prompt for those targets
+  differs from earlier releases; compare scores only between runs with the
+  same guides.
+- Several agents can share one GPU in a parallel run
+  ([guide](../how-to/parallel-run.md#share-a-gpu-between-agents)):
+  `gpu_sharing.agents_per_gpu` starts that many workers per GPU. A preloaded
+  library makes every process ask its worker's broker for the GPU when it first
+  initializes ROCm, so one worker uses the GPU at a time; the framework's
+  checks hold it exclusively and go first; and a sampler on the host rejects a
+  final evaluation during which anyone else held memory on the GPU, as well as
+  a candidate whose agent used the GPU without a lease. One agent process may
+  hold the GPU for 20 minutes (longer for tasks with long checks), queue time is
+  not counted against the agent's time, and the prompt states the rules.
+  `task_result.yaml` gains a `gpu_lease` record. Runs without the setting are
+  unchanged; compare scores only between runs with the same `agents_per_gpu`.
+- `agent.budget_mode: tokens` budgets an agent by model output instead of by
+  time ([guide](../how-to/agents.md#token-budgets)): `agent.token_budget`
+  sets `output_tokens` and optional `context_tokens` and `gpu_seconds` limits,
+  and `timeout_seconds` stays as a time limit. Claude Code and DeepSeek
+  Harness are pointed at a model gateway in the worker that counts every model
+  request and refuses further ones at a limit; Codex is counted per response
+  from its session file and Cursor from its session reports. The prompt states
+  the limits, the agent can read what is
+  left, and `task_result.yaml` records the use under
+  `agent_execution.token_budget`. The tokenizer calibration table ships empty,
+  so a run sets `token_budget.uncalibrated: true` and counts each provider's
+  own tokens. Other budget modes are unchanged.
+- `agent.template: grok_build` runs the Grok Build CLI (`grok`), the newer
+  client of the product behind the Cursor Agent CLI; `cursor` keeps running
+  `cursor-agent`. The integration follows the CLI's own headless-mode guide and
+  was checked up to the start of a session: the account available for the
+  checks is not allowed to start Grok Build sessions, so no model session has
+  run through it. It runs one session per task; `budget_mode: time` and
+  `tokens`, the agent sandbox and `gpu_sharing` refuse it. See the
+  [verification record](agent-model-defaults.md#grok-build).
+- The Cursor integration defaults to `grok-4.7-xhigh` instead of
+  `composer-2.5`: Grok 4.7 at the highest effort the Cursor CLI lists for it,
+  as the Codex and Claude Code defaults use their highest effort. A run that
+  should keep the earlier model sets `agent.model: composer-2.5`. See the
+  [verification record](agent-model-defaults.md#defaults-and-model-evidence).
+- A Claude Code session that cannot sign in fails its task with the CLI's own
+  message and the login the session used, instead of `exited with code 1`, and
+  `make docker-check-agents` prints which login a run will use
+  (`claude_login=`): the long-lived token of `CLAUDE_CODE_OAUTH_TOKEN`, or a
+  copy of the host's login files with the end of that sign-in. See
+  [Agent logins in a run](../how-to/agents.md#agent-logins-in-a-run).
+- On the MI355X image, `rocprofv3` now works for agents as it does for the
+  framework. The runner's wrapper around the ROCm SDK core profiler is mounted
+  read-only at `/opt/aka-runtime-bin` and stays first on `PATH`; before, an
+  agent's `PATH` put the image's own entry point first, which aborts when it is
+  given a workload, and a confined agent could not open the wrapper at all.
+- A confined agent gets `TMPDIR` set to a directory it can write (`/tmp` unless
+  the caller names another one it may write), so programs that would create
+  temporary files in `/var/tmp`, such as SQLite, no longer fail there.
+- The Docker runner normalizes the agent template it reads from a run config
+  as the agent registry does, to lower case with `-` as `_`, and looks for a
+  run's workspace directory under the registry's name of the agent. A parallel
+  `--resume-latest` of a config that selects GEAK or Forge by an alias
+  (`geak_v4`, `forge_operator2flydsl`) looked in a directory named after the
+  alias and found no run. As before, the runner reads the template from a
+  block-style `template:` line.
+- A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
+  documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
+  shared memory and semaphores were denied: `rocm-smi` failed with
+  `shm_open: Permission denied`, and Python `multiprocessing` queues and
+  PyTorch DataLoader workers raised `PermissionError`. The rest of `/dev` stays
+  closed apart from the terminal, null/random and GPU device nodes.
 - The amortized timing's consistency bound measures the single-call reference
   on the timed draws a second time before it fails a case, and the lower of the
   two references decides (`single_call_timed_draws_first_ms` and

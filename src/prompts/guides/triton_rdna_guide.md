@@ -1,4 +1,4 @@
-# Triton Kernel Best Practices for RDNA4 (gfx1201)
+# Triton Kernel Guide for RDNA4 (gfx1201)
 
 Use the accompanying architecture context for hardware limits. Check the
 installed backend before tuning; compiler support evolves independently of

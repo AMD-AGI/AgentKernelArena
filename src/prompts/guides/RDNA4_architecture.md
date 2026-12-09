@@ -1,4 +1,4 @@
-# AMD RDNA 4 (gfx1201) Kernel Optimization Context
+# AMD RDNA 4 (gfx1201) Hardware Guide
 
 This guide targets AKA's `RDNA4` configuration (`gfx1201`). The architecture
 token identifies an instruction set, not a board's VRAM capacity, clock rate,

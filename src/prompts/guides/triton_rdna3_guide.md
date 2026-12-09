@@ -1,4 +1,4 @@
-# Triton Kernel Best Practices for RDNA3 (gfx1100, Radeon PRO W7900)
+# Triton Kernel Guide for RDNA3 (gfx1100, Radeon PRO W7900)
 
 Use the accompanying architecture context for hardware limits. Check the
 installed backend before tuning; compiler support evolves independently of

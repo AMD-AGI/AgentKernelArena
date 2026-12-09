@@ -2,11 +2,35 @@
 import importlib.metadata
 import json
 import os
+from pathlib import Path
+import subprocess
 import sys
 from src.task_spec import required_gpu_arches
 
+_IDENTITY_TIMEOUT_S = 300
+
 
 def _runtime_identity() -> dict:
+    """The scoring runtime, read on the GPU.
+
+    In a GPU-sharing run the worker itself must never hold a GPU context: it would keep
+    the GPU's lease for as long as the worker lives. There the identity is read by a
+    short-lived process, under the lease the caller holds.
+    """
+    from src.gpu_lease import session as gpu_lease
+    if not gpu_lease.active():
+        return _read_runtime_identity()
+    done = subprocess.run(
+        [sys.executable, "-c", "import json, src.task_runtime as m; print(json.dumps(m._read_runtime_identity()))"],
+        cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True,
+        timeout=_IDENTITY_TIMEOUT_S, check=False)
+    if done.returncode != 0:
+        raise RuntimeError("Could not read the scoring runtime identity: "
+                           + (done.stderr.strip().splitlines() or ["no output"])[-1])
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def _read_runtime_identity() -> dict:
     import torch
 
     if not torch.cuda.is_available() or not torch.version.hip:

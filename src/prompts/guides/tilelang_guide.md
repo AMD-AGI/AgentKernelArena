@@ -1,4 +1,4 @@
-# TileLang Kernel Best Practices
+# TileLang Kernel Guide
 
 Reference: [TileLang GitHub](https://github.com/tile-ai/tilelang) | [Language docs](https://tilelang.com/)
 

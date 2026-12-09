@@ -1,7 +1,7 @@
 """Every public task language must have usable prompt knowledge.
 
 Knowledge availability is independent of any one agent's backend support:
-TileLang requires a real TileLang cheatsheet even when Forge cannot run it.
+TileLang requires a real TileLang guide even when Forge cannot run it.
 """
 
 from pathlib import Path
@@ -11,11 +11,11 @@ import yaml
 from src.task_spec import load_task_spec
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-CHEATSHEET_CONFIG = PROJECT_ROOT / "src/prompts/cheatsheet/default_cheatsheet.yaml"
+GUIDES_CONFIG = PROJECT_ROOT / "src/prompts/guides/default_guides.yaml"
 
 
 def _config() -> dict:
-    return yaml.safe_load(CHEATSHEET_CONFIG.read_text()) or {}
+    return yaml.safe_load(GUIDES_CONFIG.read_text()) or {}
 
 
 def _declared_languages() -> dict[str, list[str]]:
@@ -33,8 +33,8 @@ def _declared_languages() -> dict[str, list[str]]:
     return languages
 
 
-def _referenced_cheatsheets(config: dict) -> dict[str, str]:
-    """Return every configured cheatsheet path without collapsing overrides."""
+def _referenced_guides(config: dict) -> dict[str, str]:
+    """Return every configured guide path without collapsing overrides."""
     referenced = {
         f"knowledge:{language}": rel
         for language, rel in (config.get("knowledge") or {}).items()
@@ -61,22 +61,22 @@ def test_every_task_language_has_a_knowledge_entry():
         if lang not in knowledge
     }
     assert not missing, (
-        "these tasks declare a language with no cheatsheet, so the agent "
+        "these tasks declare a language with no guide, so the agent "
         f"will crash before it starts: {missing}. Known keys: {sorted(knowledge)}"
     )
 
 
-def test_every_knowledge_cheatsheet_file_exists():
+def test_every_guide_file_exists():
     missing = {
         key: rel
-        for key, rel in _referenced_cheatsheets(_config()).items()
+        for key, rel in _referenced_guides(_config()).items()
         if not (PROJECT_ROOT / rel).is_file()
     }
-    assert not missing, f"cheatsheet files referenced but not present: {missing}"
+    assert not missing, f"guide files referenced but not present: {missing}"
 
 
 def test_reference_collection_keeps_defaults_and_architecture_overrides():
-    referenced = _referenced_cheatsheets(
+    referenced = _referenced_guides(
         {
             "knowledge": {"hip": "default-hip.md"},
             "architecture": {
@@ -116,27 +116,27 @@ def test_w7900_entry_uses_distinct_rdna3_guides():
         assert "gfx1201" not in body, f"{rel} gives the RDNA4 ISA to a W7900 agent"
 
 
-def test_tilelang_baselines_have_a_substantial_cheatsheet():
+def test_tilelang_baselines_have_a_substantial_guide():
     """TileLang is a baseline language: an agent reading such a baseline needs its guide."""
     knowledge = _config().get("knowledge", {})
     assert "tilelang" in knowledge, "tilelang still unregistered"
     body = (PROJECT_ROOT / knowledge["tilelang"]).read_text(encoding="utf-8")
-    assert len(body) > 2000, "a stub cheatsheet is not useful guidance for the agent"
+    assert len(body) > 2000, "a stub guide is not useful guidance for the agent"
 
 
-def test_every_v3_target_language_has_a_substantial_cheatsheet_with_the_run_entry_point():
+def test_every_v3_target_language_has_a_substantial_guide_with_the_run_entry_point():
     from src.task_contract import TARGET_LANGUAGES
 
     knowledge = _config().get("knowledge", {})
     for language in TARGET_LANGUAGES:
-        assert language in knowledge, f"{language} has no knowledge cheatsheet"
+        assert language in knowledge, f"{language} has no language guide"
         body = (PROJECT_ROOT / knowledge[language]).read_text(encoding="utf-8")
         assert len(body) > 2000
-        assert "run(*, <inputs>, <outputs>)" in body, f"{language} cheatsheet lacks the v3 entry point"
+        assert "run(*, <inputs>, <outputs>)" in body, f"{language} guide lacks the v3 entry point"
         assert "solution/" in body
 
 
-def test_gluon_cheatsheet_covers_the_core_constructs():
+def test_gluon_guide_covers_the_core_constructs():
     body = (PROJECT_ROOT / _config()["knowledge"]["gluon"]).read_text(encoding="utf-8")
     for needle in ("@gluon.jit", "gl.BlockedLayout", "gl.arange", "layout=", "gl.constexpr", "num_warps"):
         assert needle in body

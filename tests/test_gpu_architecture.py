@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from src.preprocessing import _resolve_gfx_arch
-from src.prompt_builder import _load_cheatsheet
+from src.prompt_builder import _load_guides
 from src.tasks import get_task_config
 
 
@@ -28,20 +28,20 @@ class GPUArchitectureConfigTests(unittest.TestCase):
 
         for model, profile_heading in expected_headings.items():
             with self.subTest(model=model):
-                prompt, gfx_arch = _load_cheatsheet(
+                prompt, gfx_arch = _load_guides(
                     "hip", model, PROJECT_ROOT, logging.getLogger(__name__)
                 )
 
                 self.assertEqual(gfx_arch, "gfx942")
-                self.assertIn("# AMD CDNA 3 (`gfx942`) Kernel Optimization Context", prompt)
+                self.assertIn("# AMD CDNA 3 (`gfx942`) Hardware Guide", prompt)
                 self.assertIn(profile_heading, prompt)
                 self.assertLess(
-                    prompt.index("# AMD CDNA 3 (`gfx942`) Kernel Optimization Context"),
+                    prompt.index("# AMD CDNA 3 (`gfx942`) Hardware Guide"),
                     prompt.index(profile_heading),
                 )
 
     def test_generic_mi300_target_loads_non_sku_specific_profile(self) -> None:
-        prompt, gfx_arch = _load_cheatsheet(
+        prompt, gfx_arch = _load_guides(
             "triton", "MI300", PROJECT_ROOT, logging.getLogger(__name__)
         )
 
@@ -52,19 +52,19 @@ class GPUArchitectureConfigTests(unittest.TestCase):
     def test_mi325_alias_keeps_the_mi325x_profile(self) -> None:
         logger = logging.getLogger(__name__)
         self.assertEqual(
-            _load_cheatsheet("hip", "MI325", PROJECT_ROOT, logger),
-            _load_cheatsheet("hip", "MI325X", PROJECT_ROOT, logger),
+            _load_guides("hip", "MI325", PROJECT_ROOT, logger),
+            _load_guides("hip", "MI325X", PROJECT_ROOT, logger),
         )
 
     def test_candidate_language_selects_the_knowledge_guide(self) -> None:
         for model in ("MI300X", "MI325X", "MI300A"):
             with self.subTest(model=model):
-                prompt, arch = _load_cheatsheet(
+                prompt, arch = _load_guides(
                     "flydsl", model, PROJECT_ROOT, logging.getLogger(__name__),
                 )
                 self.assertEqual(arch, "gfx942")
                 self.assertIn(f"# AMD Instinct {model} Model Profile", prompt)
-                self.assertIn("# FlyDSL Kernel Best Practices", prompt)
+                self.assertIn("# FlyDSL Kernel Guide", prompt)
 
     def test_model_quickstarts_select_retained_tasks(self) -> None:
         for model in ("MI300X", "MI325X", "MI300A"):
@@ -79,7 +79,7 @@ class GPUArchitectureConfigTests(unittest.TestCase):
     def test_legacy_file_and_composed_files_are_both_supported(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             project_root = Path(temporary_directory)
-            config_dir = project_root / "src" / "prompts" / "cheatsheet"
+            config_dir = project_root / "src" / "prompts" / "guides"
             config_dir.mkdir(parents=True)
             (project_root / "legacy.md").write_text("legacy architecture")
             (project_root / "shared.md").write_text("shared architecture")
@@ -95,14 +95,14 @@ class GPUArchitectureConfigTests(unittest.TestCase):
                 },
                 "knowledge": {"hip": "hip.md"},
             }
-            (config_dir / "default_cheatsheet.yaml").write_text(
+            (config_dir / "default_guides.yaml").write_text(
                 yaml.safe_dump(config), encoding="utf-8"
             )
 
-            legacy_prompt, legacy_arch = _load_cheatsheet(
+            legacy_prompt, legacy_arch = _load_guides(
                 "hip", "LEGACY", project_root, logging.getLogger(__name__)
             )
-            composed_prompt, composed_arch = _load_cheatsheet(
+            composed_prompt, composed_arch = _load_guides(
                 "hip", "COMPOSED", project_root, logging.getLogger(__name__)
             )
 

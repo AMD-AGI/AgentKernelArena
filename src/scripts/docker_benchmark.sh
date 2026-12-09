@@ -25,6 +25,10 @@ SELECTED_GPU_ARCH=""
 SELECTED_IMAGE=""
 CONFIG_DOCKER_IMAGE=""
 AGENT_STATE_MOUNT_ROOT="${AKA_AGENT_STATE_MOUNT_ROOT:-/opt/aka-agent-state}"
+# Framework commands that must come before the image's own on PATH (src/runtime_env.py keeps it first).
+RUNTIME_BIN_MOUNT="/opt/aka-runtime-bin"
+# What the Grok Build CLI needs from the host's ~/.grok to be signed in.
+GROK_LOGIN_FILES="auth.json config.toml"
 DEFAULT_RUN_CONFIG="example_configs/quickstart_claude_mi300.yaml"
 # Set by host-side commands after reading the selected run config. Keep this
 # separate from REQUIRED_AGENTS because GEAK templates normalize to claude_code
@@ -96,6 +100,9 @@ Environment overrides:
                          0 uses Docker's default capabilities, seccomp, IPC and network.
   AKA_DOCKER_NETWORK      Optional worker network: host, bridge or none, independently
                          of privileged mode. Unset preserves the existing network.
+  AKA_GPU_LEASE_DIR       Parent directory of the lease directory of a GPU-sharing
+                         parallel-run (a gpu_sharing section). Default /tmp;
+                         must be on a local filesystem.
   AKA_GPU_ARCH            GPU arch override for shell/smoke, or run configs without target_gpu_model.
   AKA_DOCKER_IMAGE_<ARCH> Per-arch image override, e.g. AKA_DOCKER_IMAGE_GFX950=...
   AKA_DOCKER_IMAGE_GFX942 Default image for gfx942.
@@ -215,8 +222,8 @@ read_target_gpu_model() {
 
 resolve_gfx_arch_from_model() {
     local model="$1"
-    local cheatsheet="$HOST_ROOT/src/prompts/cheatsheet/default_cheatsheet.yaml"
-    [[ -f "$cheatsheet" ]] || die "default cheatsheet not found: $cheatsheet"
+    local guides="$HOST_ROOT/src/prompts/guides/default_guides.yaml"
+    [[ -f "$guides" ]] || die "guide registry not found: $guides"
     awk -v key="$model" '
         function trim(s) {
             sub(/^[[:space:]]+/, "", s)
@@ -237,7 +244,7 @@ resolve_gfx_arch_from_model() {
             print val
             exit
         }
-    ' "$cheatsheet"
+    ' "$guides"
 }
 
 resolve_config_gpu_arch() {
@@ -254,7 +261,7 @@ resolve_config_gpu_arch() {
 
     local arch
     arch="$(resolve_gfx_arch_from_model "$model")"
-    [[ -n "$arch" ]] || die "No gfx_arch mapping for target_gpu_model '$model' in default_cheatsheet.yaml"
+    [[ -n "$arch" ]] || die "No gfx_arch mapping for target_gpu_model '$model' in default_guides.yaml"
     normalize_gpu_arch "$arch"
 }
 
@@ -544,11 +551,13 @@ need_path() {
     return 1
 }
 
-# Parse the configured agent template from a run config (best-effort).
+# Parse the configured agent template from a run config (best-effort). The name is returned as
+# the agent registry reads it: in lower case, with `-` as `_`.
 read_agent_template() {
     local config="$1"
     [[ -f "$config" ]] || return 0
-    sed -nE 's/^[[:space:]]+template:[[:space:]]*["'"'"']?([A-Za-z0-9_]+).*/\1/p' "$config" | head -n 1
+    sed -nE 's/^[[:space:]]+template:[[:space:]]*["'"'"']?([A-Za-z0-9_-]+).*/\1/p' "$config" | head -n 1 \
+        | tr '[:upper:]' '[:lower:]' | tr '-' '_'
 }
 
 configure_geak_runtime() {
@@ -658,6 +667,7 @@ resolve_optimizer_agents() {
     case "$tmpl" in
         claude|claude_code) printf 'claude_code\n' ;;
         cursor|cursor-agent) printf 'cursor\n' ;;
+        grok_build) printf 'grok_build\n' ;;
         codex) printf 'codex\n' ;;
         # All retained v2 tasks use GEAK's unified Claude Workflow engine.
         geak|geak_v4|geak-v4) printf 'claude_code\n' ;;
@@ -703,6 +713,9 @@ normalize_check_agents() {
             cursor|cursor-agent)
                 normalized+=(cursor)
                 ;;
+            grok_build|grok-build)
+                normalized+=(grok_build)
+                ;;
             codex)
                 normalized+=(codex)
                 ;;
@@ -710,7 +723,7 @@ normalize_check_agents() {
                 normalized+=(deepseek_harness)
                 ;;
             *)
-                die "docker-check-agents only supports codex, claude_code, cursor, deepseek_harness, or all; got '$agent'"
+                die "docker-check-agents only supports codex, claude_code, cursor, grok_build, deepseek_harness, or all; got '$agent'"
                 ;;
         esac
     done
@@ -821,6 +834,28 @@ mount_agent() {
             else
                 add_mount "$HOST_HOME/.cursor" "$HOST_HOME/.cursor"
                 add_mount "$HOST_HOME/.config/cursor" "$HOST_HOME/.config/cursor"
+            fi
+            ;;
+        grok_build)
+            # The installer links ~/.local/bin/grok into ~/.grok/bin, whose links
+            # point at the binary in ~/.grok/downloads.
+            need_path "$HOST_HOME/.local/bin/grok" "Grok Build launcher" "$strict" || return 0
+            need_path "$HOST_HOME/.grok/bin" "Grok Build install directory" "$strict" || return 0
+            need_path "$HOST_HOME/.grok/downloads" "Grok Build binaries" "$strict" || return 0
+            add_mount "$HOST_HOME/.local/bin" "$HOST_HOME/.local/bin" ro
+            if [[ "$isolate" == "1" ]]; then
+                # The installation stays read-only at its own path. A worker's
+                # private home receives the login and configuration files only:
+                # the host's sessions, memory and logs are not mounted.
+                add_mount "$HOST_HOME/.grok/bin" "$HOST_HOME/.grok/bin" ro
+                add_mount "$HOST_HOME/.grok/downloads" "$HOST_HOME/.grok/downloads" ro
+                local grok_file
+                for grok_file in $GROK_LOGIN_FILES; do
+                    [[ ! -f "$HOST_HOME/.grok/$grok_file" ]] \
+                        || add_mount "$HOST_HOME/.grok/$grok_file" "$AGENT_STATE_MOUNT_ROOT/.grok/$grok_file" ro
+                done
+            else
+                add_mount "$HOST_HOME/.grok" "$HOST_HOME/.grok"
             fi
             ;;
         *)
@@ -1045,6 +1080,11 @@ build_eval_tool_docker_args() {
     done
     [[ ! -e /dev/kfd ]] || eval_tool_docker_args+=(--device=/dev/kfd)
     [[ ! -e /dev/dri ]] || eval_tool_docker_args+=(--device=/dev/dri)
+    # In a GPU-sharing run the host sampler counts a sidecar's device memory as
+    # its worker's: it runs only while that worker holds the GPU for an evaluation.
+    if [[ -n "${AKA_GPU_LEASE_WORKER_DIR:-}" ]]; then
+        eval_tool_docker_args+=(--label "aka.run=${AKA_GPU_LEASE_RUN}" --label "aka.worker=${AKA_WORKER_ID}")
+    fi
 
     if [[ -n "${AKA_VISIBLE_GPU:-}" ]]; then
         eval_tool_docker_args+=(
@@ -1354,7 +1394,13 @@ build_docker_args() {
             ;;
     esac
     if [[ "$sdk_core_runtime" == "1" ]]; then
-        docker_args+=(-e "AKA_ROCM_SDK_CORE_RUNTIME=1")
+        # The image's own rocprofv3 entry point aborts when it is given a workload. The wrapper runs
+        # the SDK core package's profiler instead. It is mounted read-only outside the checkout: a
+        # confined agent can read it there and cannot rewrite it. The file is part of the checkout,
+        # like the rest of the framework: a process that may write the checkout (an unconfined
+        # agent) can edit it there, and the sandbox does not mediate a change of its mode.
+        docker_args+=(-e "AKA_ROCM_SDK_CORE_RUNTIME=1" -e "AKA_RUNTIME_BIN=${RUNTIME_BIN_MOUNT}"
+            -v "${HOST_ROOT}/src/scripts/rocm_sdk_runtime.py:${RUNTIME_BIN_MOUNT}/rocprofv3:ro")
     fi
 
     if [[ -n "$SERVING_RUNTIME_DIR" ]]; then
@@ -1621,6 +1667,27 @@ build_docker_args() {
         add_mount "$HOST_HOME/.gitconfig" "$HOST_HOME/.gitconfig" ro
     fi
 
+    # GPU leases (a gpu_sharing section in the run config). Every container of the run is
+    # told the count, which the framework checks against the run config. Only
+    # worker containers get the lease shim (preloaded into every process through
+    # /etc/ld.so.preload, which the non-root container user cannot change), this
+    # worker's lease directory, the node-wide locks, the host sampler's records,
+    # and the labels the sampler names their processes by.
+    if [[ -n "${AKA_GPU_SHARING:-}" ]]; then
+        docker_args+=(-e "AGENT_KERNEL_ARENA_GPU_SHARING=${AKA_GPU_SHARING}")
+        if [[ -n "${AKA_GPU_LEASE_WORKER_DIR:-}" ]]; then
+            add_mount "$AKA_GPU_LEASE_WORKER_DIR" /run/aka-gpu
+            add_mount "$AKA_GPU_LEASE_ROOT/locks" /run/aka-gpu/locks
+            add_mount "$AKA_GPU_LEASE_ROOT/lib" /run/aka-gpu/lib ro
+            add_mount "$AKA_GPU_LEASE_ROOT/audit" /run/aka-gpu/audit ro
+            add_mount "$AKA_GPU_LEASE_ROOT/ld.so.preload" /etc/ld.so.preload ro
+            docker_args+=(
+                -e "AGENT_KERNEL_ARENA_GPU_LEASE_OWNER=${AKA_GPU_LEASE_RUN}/${AKA_WORKER_ID}"
+                --label "aka.run=${AKA_GPU_LEASE_RUN}" --label "aka.worker=${AKA_WORKER_ID}"
+            )
+        fi
+    fi
+
     docker_args+=("$SELECTED_IMAGE")
 }
 
@@ -1628,7 +1695,7 @@ docker_exec() {
     local interactive="${1:-0}"
     shift
     build_docker_args "$interactive"
-    docker "${docker_args[@]}" -lc 'cd "$AGENT_KERNEL_ARENA_WORKDIR" && if [[ -n "${AKA_GEAK_SDK_PATH:-}" ]]; then export AKA_GEAK_SDK_PATH="${AKA_GEAK_SDK_PATH}/$(python -c "import sys; print(sys.implementation.cache_tag)")"; export PYTHONPATH="${AKA_GEAK_SDK_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ -n "${AKA_FORGE_ENGINE_CACHE:-}" ]]; then AKA_FORGE_ENGINE_PATH="$(python src/scripts/forge_runtime.py path --cache "$AKA_FORGE_ENGINE_CACHE" --revision "$AKA_FORGE_ENGINE_REVISION" --image-id "$AKA_FORGE_ENGINE_IMAGE_ID")" || exit; export AKA_FORGE_ENGINE_PATH; export PYTHONPATH="${AKA_FORGE_ENGINE_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ "${AKA_ROCM_SDK_CORE_RUNTIME:-0}" == "1" ]]; then sdk_library_path="$(python src/scripts/rocm_sdk_runtime.py --print-library-path)" && export LD_LIBRARY_PATH="$sdk_library_path" && mkdir -p /tmp/aka-runtime-bin && ln -sf "$AGENT_KERNEL_ARENA_WORKDIR/src/scripts/rocm_sdk_runtime.py" /tmp/aka-runtime-bin/rocprofv3 && export PATH="/tmp/aka-runtime-bin:$PATH"; fi && if [[ "${AGENT_KERNEL_ARENA_ISOLATED_HOME:-0}" == "1" ]]; then bash src/scripts/docker_benchmark.sh _container_prepare_worker_home; fi && exec "$@"' _ "$@"
+    docker "${docker_args[@]}" -lc 'cd "$AGENT_KERNEL_ARENA_WORKDIR" && if [[ -n "${AKA_GEAK_SDK_PATH:-}" ]]; then export AKA_GEAK_SDK_PATH="${AKA_GEAK_SDK_PATH}/$(python -c "import sys; print(sys.implementation.cache_tag)")"; export PYTHONPATH="${AKA_GEAK_SDK_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ -n "${AKA_FORGE_ENGINE_CACHE:-}" ]]; then AKA_FORGE_ENGINE_PATH="$(python src/scripts/forge_runtime.py path --cache "$AKA_FORGE_ENGINE_CACHE" --revision "$AKA_FORGE_ENGINE_REVISION" --image-id "$AKA_FORGE_ENGINE_IMAGE_ID")" || exit; export AKA_FORGE_ENGINE_PATH; export PYTHONPATH="${AKA_FORGE_ENGINE_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ "${AKA_ROCM_SDK_CORE_RUNTIME:-0}" == "1" ]]; then sdk_library_path="$(python src/scripts/rocm_sdk_runtime.py --print-library-path)" && export LD_LIBRARY_PATH="$sdk_library_path" && export PATH="${AKA_RUNTIME_BIN}:$PATH"; fi && if [[ "${AGENT_KERNEL_ARENA_ISOLATED_HOME:-0}" == "1" ]]; then bash src/scripts/docker_benchmark.sh _container_prepare_worker_home; fi && exec "$@"' _ "$@"
 }
 
 extract_config_name() {
@@ -1818,6 +1885,19 @@ if "claude_code" in agents:
         f"subscriptionType={claude_status.get('subscriptionType')} "
         f"version={claude_version}"
     )
+    # Which login the run's sessions use, and what goes with it. Both lines come from the CLI's
+    # local state: they do not show that the provider accepts the login.
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        print("claude_login=CLAUDE_CODE_OAUTH_TOKEN (long-lived token; a run renews nothing)")
+    else:
+        # The CLI names the end of a browser sign-in on a line of its own (dates only).
+        text_status = subprocess.run(["claude", "auth", "status", "--text"], capture_output=True, text=True,
+                                     check=False, timeout=30).stdout
+        sign_in = next((line.strip() for line in text_status.splitlines() if line.strip().startswith("Sign-in")), None)
+        print("claude_login=copy of the host's login files"
+              + (f" ({sign_in})" if sign_in else " (the CLI reports no end of the sign-in)")
+              + ". Sessions fail once the sign-in ends, and a login renewed inside a worker is not"
+              " written back to the host; see docs/how-to/agents.md#agent-logins-in-a-run")
 
 if "cursor" in agents:
     require_cmd("cursor-agent")
@@ -1831,6 +1911,16 @@ if "cursor" in agents:
         f"hasRefreshToken={cursor_status.get('hasRefreshToken')} "
         f"version={cursor_version}"
     )
+
+if "grok_build" in agents:
+    require_cmd("grok")
+    grok_version = run_checked(["grok", "--version"]).splitlines()[-1]
+    # `grok whoami` names the account and its team. Nothing it prints is repeated here, also
+    # when it fails: only whether it reports a login.
+    whoami = subprocess.run(["grok", "whoami"], capture_output=True, text=True, check=False, timeout=30)
+    if whoami.returncode != 0 or "Logged in" not in (whoami.stdout or "") + (whoami.stderr or ""):
+        raise SystemExit(f"grok is not logged in (grok whoami exited {whoami.returncode})")
+    print(f"grok_status=logged_in version={grok_version}")
 PY
 }
 
@@ -2045,6 +2135,9 @@ container_prepare_worker_home() {
         mkdir -p "$HOME/.config"
         copy_worker_state "$state_root/.config/cursor" "$HOME/.config/cursor" directory
     fi
+    if [[ -d "$state_root/.grok" ]]; then
+        copy_worker_state "$state_root/.grok" "$HOME/.grok" directory
+    fi
 }
 
 read_workspace_prefix() {
@@ -2102,12 +2195,23 @@ has_arg() {
     return 1
 }
 
+# The agent registry's aliases (AGENT_ALIASES in src/module_registration.py).
+canonical_agent_name() {
+    case "$1" in
+        geak_v4) printf 'geak\n' ;;
+        forge_operator2flydsl) printf 'forge\n' ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# main.py names a run's workspace directory after the agent's registry name, whatever spelling
+# or alias the run config uses.
 resolve_workspace_dir_for_config() {
     local config="$1"
     local prefix model agent
     prefix="$(read_workspace_prefix "$config")"
     model="$(read_target_gpu_model "$config")"
-    agent="$(read_agent_template "$config")"
+    agent="$(canonical_agent_name "$(read_agent_template "$config")")"
     [[ -n "$prefix" ]] || die "workspace_directory_prefix not found in $config"
     [[ -n "$model" ]] || die "target_gpu_model not found in $config"
     [[ -n "$agent" ]] || die "agent.template not found in $config"
@@ -2177,6 +2281,111 @@ safe_label() {
     printf '%s\n' "$value"
 }
 
+# GPU sharing: several workers per GPU, each agent process leasing the GPU when
+# it first initializes ROCm (src/gpu_lease). The lease directory is created on a
+# local filesystem: it holds flock files and Unix sockets, which NFS does not
+# serve reliably. It is removed when the run ends; each worker copies its lease
+# events into the run directory.
+GPU_LEASE_ROOT=""
+GPU_LEASE_AUDIT_PID=""
+
+stop_gpu_sharing() {
+    # Workers end before the run does. A runner that is stopped while they run
+    # (a signal, a scheduler's time limit) would leave their containers on the
+    # GPU with no sampler watching: remove what still carries this run's label.
+    if [[ -n "${AKA_GPU_LEASE_RUN:-}" ]]; then
+        local leftover
+        leftover="$(docker ps -q --filter "label=aka.run=${AKA_GPU_LEASE_RUN}" 2>/dev/null || true)"
+        if [[ -n "$leftover" ]]; then
+            echo "GPU sharing: removing $(wc -w <<< "$leftover" | tr -d ' ') container(s) this run left running" >&2
+            # shellcheck disable=SC2086
+            docker rm -f $leftover >/dev/null 2>&1 || true
+        fi
+    fi
+    if [[ -n "$GPU_LEASE_AUDIT_PID" ]]; then
+        kill "$GPU_LEASE_AUDIT_PID" 2>/dev/null || true
+        wait "$GPU_LEASE_AUDIT_PID" 2>/dev/null || true
+        GPU_LEASE_AUDIT_PID=""
+    fi
+    if [[ -n "$GPU_LEASE_ROOT" && -d "$GPU_LEASE_ROOT" ]]; then
+        rm -rf "$GPU_LEASE_ROOT"
+        GPU_LEASE_ROOT=""
+    fi
+}
+
+start_gpu_sharing() {
+    local run_label="$1" workers="$2"
+    command -v python3 >/dev/null 2>&1 \
+        || die "GPU sharing needs python3 on the host for the device-memory sampler"
+    # Fail closed: without the kernel's per-process device memory the framework
+    # could not tell whether an evaluation had its GPU to itself.
+    python3 "$HOST_ROOT/src/gpu_lease/host_audit.py" --check >/dev/null \
+        || die "GPU sharing needs a readable /sys/class/kfd/kfd/proc on the host"
+
+    GPU_LEASE_ROOT="$(mktemp -d "${AKA_GPU_LEASE_DIR:-/tmp}/aka-gpu-lease.XXXXXXXX")" \
+        || die "Could not create the GPU lease directory"
+    chmod 0700 "$GPU_LEASE_ROOT"
+    mkdir -p "$GPU_LEASE_ROOT/locks" "$GPU_LEASE_ROOT/lib" "$GPU_LEASE_ROOT/audit" "$GPU_LEASE_ROOT/ready"
+    local worker
+    for (( worker = 0; worker < workers; worker++ )); do
+        mkdir -p "$GPU_LEASE_ROOT/worker-${worker}/locks" "$GPU_LEASE_ROOT/worker-${worker}/lib" \
+            "$GPU_LEASE_ROOT/worker-${worker}/audit" "$GPU_LEASE_ROOT/worker-${worker}/private"
+    done
+
+    # Built with the runtime image's own compiler, so the shim matches the libc
+    # of every process it is loaded into. No network, no devices, no credentials.
+    ensure_runtime_image
+    docker run --rm --network=none --user "${HOST_UID}:${HOST_GID}" \
+        -v "$HOST_ROOT/src/gpu_lease/shim.c:/aka-gpu-lease/shim.c:ro" -v "$GPU_LEASE_ROOT/lib:/aka-gpu-lease/out" \
+        --entrypoint /bin/sh "$SELECTED_IMAGE" -c '
+            for compiler in cc gcc clang; do
+                command -v "$compiler" >/dev/null 2>&1 || continue
+                "$compiler" -O2 -fPIC -shared -o /aka-gpu-lease/out/libaka_gpu_lease.so \
+                    /aka-gpu-lease/shim.c -ldl -lpthread && exit 0
+            done
+            echo "no C compiler in the runtime image could build the GPU lease shim" >&2
+            exit 1' \
+        || die "Could not build the GPU lease shim; GPU sharing cannot be enforced"
+    [[ -s "$GPU_LEASE_ROOT/lib/libaka_gpu_lease.so" ]] \
+        || die "The GPU lease shim was not built; GPU sharing cannot be enforced"
+    # Keep whatever the image itself preloads.
+    {
+        printf '%s\n' /run/aka-gpu/lib/libaka_gpu_lease.so
+        docker run --rm --network=none --entrypoint /bin/sh "$SELECTED_IMAGE" \
+            -c 'cat /etc/ld.so.preload 2>/dev/null || true'
+    } > "$GPU_LEASE_ROOT/ld.so.preload"
+
+    python3 "$HOST_ROOT/src/gpu_lease/host_audit.py" --output "$GPU_LEASE_ROOT/audit" --watch-pid "$$" &
+    GPU_LEASE_AUDIT_PID="$!"
+    local attempt
+    for attempt in $(seq 1 50); do
+        [[ -s "$GPU_LEASE_ROOT/audit/samples.jsonl" ]] && break
+        kill -0 "$GPU_LEASE_AUDIT_PID" 2>/dev/null || die "The GPU device-memory sampler stopped"
+        sleep 0.2
+    done
+    [[ -s "$GPU_LEASE_ROOT/audit/samples.jsonl" ]] || die "The GPU device-memory sampler wrote no sample"
+    # The run's name counts seconds. The lease directory's random suffix keeps the owner names of two runs
+    # that start on one node in the same second apart, so neither sampler takes the other's workers for its own.
+    export AKA_GPU_LEASE_ROOT="$GPU_LEASE_ROOT" AKA_GPU_LEASE_RUN="${run_label}.${GPU_LEASE_ROOT##*.}"
+    echo "GPU sharing: ${AKA_GPU_SHARING} agents per GPU, ${workers} workers, lease directory ${GPU_LEASE_ROOT}" >&2
+}
+
+# Evaluation-tool sidecars run positive controls on the GPU when they start. In a
+# GPU-sharing run no worker may begin its first task while another worker's
+# sidecars still do, so every worker waits here until all of them are up (or failed).
+wait_for_gpu_sharing_workers() {
+    local worker_id="$1" workers="$2" other missing
+    : > "$GPU_LEASE_ROOT/ready/${worker_id}"
+    while :; do
+        missing=0
+        for (( other = 0; other < workers; other++ )); do
+            [[ -e "$GPU_LEASE_ROOT/ready/${other}" ]] || missing=1
+        done
+        [[ "$missing" == 1 ]] || return 0
+        sleep 0.5
+    done
+}
+
 run_parallel() {
     local config_name
     config_name="$(extract_config_name "$@")"
@@ -2206,6 +2415,23 @@ run_parallel() {
         [[ -n "$gpu_id" ]] && gpu_ids+=("$gpu_id")
     done <<< "$groups_text"
 
+    # A gpu_sharing section leases the GPUs (0: no section). Its agents_per_gpu workers
+    # use each GPU: worker w uses GPU w mod N.
+    local agents_per_gpu round
+    agents_per_gpu="$(serving_runtime_metadata agents-per-gpu "$config_name")" || return 1
+    [[ "$agents_per_gpu" =~ ^[0-9]+$ ]] || die "Could not read gpu_sharing from $config_name"
+    if (( agents_per_gpu > 0 )); then
+        local -a shared_gpus=("${gpu_ids[@]}")
+        for gpu_id in "${shared_gpus[@]}"; do
+            [[ "$gpu_id" != *,* ]] || die "GPU sharing needs one GPU per worker, not the group $gpu_id"
+        done
+        for (( round = 1; round < agents_per_gpu; round++ )); do
+            gpu_ids+=("${shared_gpus[@]}")
+        done
+        export AKA_GPU_SHARING="$agents_per_gpu"
+        trap stop_gpu_sharing EXIT
+    fi
+
     echo "Parallel run: run_name=${run_name} workers=${#gpu_ids[@]} gpu_ids=${gpu_ids[*]}" >&2
 
     (
@@ -2216,6 +2442,10 @@ run_parallel() {
         export AGENT_HOME_ISOLATION=1
         docker_exec 0 bash src/scripts/docker_benchmark.sh _container_preflight "$config_name"
     )
+
+    if (( agents_per_gpu > 0 )); then
+        start_gpu_sharing "$safe_run_name" "${#gpu_ids[@]}"
+    fi
 
     (
         export AKA_VISIBLE_GPU="${gpu_ids[0]}"
@@ -2236,9 +2466,18 @@ run_parallel() {
             export AKA_CONTAINER_HOME="/tmp/aka-home-${safe_run_name}-worker-${worker_id}"
             export AKA_CACHE_SUFFIX="${safe_run_name}-worker-${worker_id}"
             export AGENT_HOME_ISOLATION=1
-            trap 'stop_serving_runtime; stop_eval_tool_sidecars' EXIT
+            if (( agents_per_gpu > 0 )); then
+                export AKA_GPU_LEASE_WORKER_DIR="${GPU_LEASE_ROOT}/worker-${worker_id}"
+                # Also on a failed start: the other workers must not wait for this one.
+                trap '{ : > "$GPU_LEASE_ROOT/ready/'"$worker_id"'"; } 2>/dev/null || true; stop_serving_runtime; stop_eval_tool_sidecars' EXIT
+            else
+                trap 'stop_serving_runtime; stop_eval_tool_sidecars' EXIT
+            fi
             start_serving_runtime "$config_name"
             start_eval_tool_sidecars "$config_name" "${safe_run_name}-worker-${worker_id}"
+            if (( agents_per_gpu > 0 )); then
+                wait_for_gpu_sharing_workers "$worker_id" "${#gpu_ids[@]}"
+            fi
             AKA_DEDICATED_CONTAINER=1 docker_exec 0 python main.py "$@" --parallel-worker --worker-id "$worker_id" --run-name "$run_name"
         ) &
         pids+=("$!")
@@ -2262,6 +2501,11 @@ run_parallel() {
         docker_exec 0 python main.py "$@" --postprocess-only --run-name "$run_name"
     ); then
         postprocess_failed=1
+    fi
+
+    if (( agents_per_gpu > 0 )); then
+        stop_gpu_sharing
+        trap - EXIT
     fi
 
     if [[ "$worker_failed" != "0" || "$postprocess_failed" != "0" ]]; then
@@ -2515,6 +2759,11 @@ case "${1:-}" in
             || die "_print_eval_tool_docker_args expects TOOL IMAGE NAME SOCKET SCRATCH ARTIFACT [RUNTIME_REF [PASSWD_FILE]]"
         build_eval_tool_docker_args "$@"
         printf '%s\n' "${eval_tool_docker_args[@]}"
+        ;;
+    _resolve_workspace_dir)
+        shift
+        [[ "$#" -eq 1 ]] || die "_resolve_workspace_dir expects CONFIG"
+        resolve_workspace_dir_for_config "$1"
         ;;
     _resolve_eval_tools)
         shift

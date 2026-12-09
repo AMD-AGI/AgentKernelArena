@@ -45,7 +45,7 @@ from .reporting import (
     serialize_report,
     write_report,
 )
-from .task_profile import resolve_builtin_capability, resolve_task_profile
+from .task_profile import resolve_task_profile
 
 __all__ = [
     "ArtifactKind",
@@ -89,7 +89,6 @@ __all__ = [
     "merge_task_tool_config",
     "plan_fingerprint",
     "register_tool",
-    "resolve_builtin_capability",
     "resolve_task_profile",
     "serialize_report",
     "write_report",

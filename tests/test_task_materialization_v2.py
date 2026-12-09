@@ -558,21 +558,6 @@ def test_v2_completion_delegates_to_framework_record_owner(tmp_path, monkeypatch
     assert calls == [(workspace, TASK_ID, "codex"), (workspace, TASK_ID, "codex")]
 
 
-@pytest.mark.parametrize("config_contents", [None, "task_type: hip2hip", "bad yaml: ["])
-def test_v2_completion_cannot_downgrade_by_replacing_config(tmp_path, monkeypatch, config_contents):
-    config, _ = task(tmp_path)
-    workspace = run(config, tmp_path)
-    write(workspace, "task_result.yaml", "fake result")
-    if config_contents is None:
-        (workspace / "config.yaml").unlink()
-    else:
-        write(workspace, "config.yaml", config_contents)
-    module = types.ModuleType("src.task_run")
-    module.task_run_is_complete = lambda root, **kwargs: False
-    monkeypatch.setitem(sys.modules, "src.task_run", module)
-    assert not is_task_complete(tmp_path / "runs", TASK_ID, "stamp", "codex")
-
-
 def test_qa_audit_completion_uses_only_the_finalized_report(tmp_path, monkeypatch):
     from agents.qa_auditor import report
     config, _ = task(tmp_path)

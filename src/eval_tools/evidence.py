@@ -270,47 +270,7 @@ class SubmissionEvidence:
         workspace = self.workspace
         if not workspace.is_absolute():
             raise ValueError("submission evidence workspace must be absolute")
-        if self.manifest["schema_version"] == 3:
-            return _stable_hash(_collect_entries(workspace, self.manifest["roots"]))
-        # Keep schema-2 snapshots loadable without changing their resume identity.
-        entries: list[dict[str, Any]] = []
-        for original in self.manifest["entries"]:
-            relative_value = str(original["workspace_relative_path"])
-            relative = Path(relative_value)
-            if relative.is_absolute() or ".." in relative.parts or not relative.parts:
-                raise ValueError(
-                    "submission evidence path must be workspace-relative: "
-                    f"{relative_value!r}"
-                )
-            # Resolve the current candidate again instead of trusting the path
-            # captured in the manifest. The candidate may have replaced a file
-            # or one of its parent directories with a symlink after capture.
-            # Continue with the resolved target so retargeting the originally
-            # declared symlink cannot redirect the subsequent file read.
-            lexical = workspace / relative
-            path = lexical.resolve(strict=False)
-            if not path.is_relative_to(workspace):
-                raise ValueError(
-                    "candidate submission path escapes workspace: "
-                    f"{relative_value!r}"
-                )
-            exists = path.is_file()
-            entries.append(
-                {
-                    "declared_path": original["declared_path"],
-                    "workspace_relative_path": original["workspace_relative_path"],
-                    "resolved_workspace_relative_path": path.relative_to(
-                        workspace
-                    ).as_posix(),
-                    "symlink_target": (
-                        os.readlink(lexical) if lexical.is_symlink() else None
-                    ),
-                    "exists": exists,
-                    "sha256": _sha256_file(path) if exists else None,
-                    "size": path.stat().st_size if exists else None,
-                }
-            )
-        return _stable_hash(entries)
+        return _stable_hash(_collect_entries(workspace, self.manifest["roots"]))
 
 
 def capture_submission_evidence(
@@ -381,14 +341,10 @@ def load_submission_evidence(
     task_config: dict[str, Any] | None = None,
     protected_paths: Iterable[str] = (),
 ) -> SubmissionEvidence:
-    """Load a snapshot; pass the current task declaration when resuming v2.
-
-    Old file-only snapshots remain readable for legacy runs, but cannot provide
-    the candidate/directory/protected-input coverage required by a v2 task.
-    """
+    """Load a snapshot; pass the current task declaration when resuming v2."""
     storage_dir = storage_dir.resolve()
     manifest = json.loads((storage_dir / _MANIFEST_NAME).read_text(encoding="utf-8"))
-    if manifest.get("schema_version") not in {2, 3}:
+    if manifest.get("schema_version") != 3:
         raise ValueError("unsupported submission evidence schema version")
     # Capture stores an already-canonical absolute workspace path. Retain that
     # lexical boundary instead of following a symlink that may have replaced the
@@ -399,8 +355,6 @@ def load_submission_evidence(
     evidence = SubmissionEvidence(storage_dir, workspace, manifest)
     evidence.verify()
     if task_config is not None and is_v2_task(task_config):
-        if manifest["schema_version"] != 3:
-            raise RuntimeError("v2 tasks require directory-aware schema-3 submission evidence")
         roots = [Path(_relative_path(item["workspace_relative_path"])) for item in manifest["roots"]]
         required = {*declared_submission_paths(task_config), *protected_paths}
         missing = [

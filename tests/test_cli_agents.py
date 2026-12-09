@@ -15,11 +15,16 @@ except ModuleNotFoundError:  # pytest depends on tomli for Python < 3.11.
 import pytest
 
 
-AGENTS = ("codex", "claude_code", "cursor")
+AGENTS = ("codex", "claude_code", "cursor", "grok_build")
+# Agents whose session can be continued, which a time or token budget needs.
+RESUMING_AGENTS = ("codex", "claude_code", "cursor")
+# The CLI that takes the prompt as an argument; the others read it from stdin.
+ARGV_PROMPT_AGENTS = ("cursor",)
 DEFAULTS = {
-    "codex": "gpt-6-astra",
-    "claude_code": "claude-fable-5-1",
-    "cursor": "composer-2.5",
+    "codex": "gpt-6.2-astra",
+    "claude_code": "claude-opus-5-5",
+    "cursor": "grok-4.7-xhigh",
+    "grok_build": "grok-4.7",
 }
 
 
@@ -50,6 +55,8 @@ def test_null_model_explicitly_uses_cli_default(launcher):
     config = launcher._load_agent_config({"agent": {"model": None}})
     if agent_name(launcher) == "claude_code":
         cmd = launcher._build_command("cli", "prompt", config)
+    elif agent_name(launcher) == "grok_build":
+        cmd = launcher._build_command("cli", "/workspace", config)
     else:
         cmd = launcher._build_command("cli", "/workspace", "prompt", config)
     assert "--model" not in cmd
@@ -114,12 +121,16 @@ from pathlib import Path
 if '--version' in sys.argv:
     print(os.environ.get('FAKE_CLI_VERSION', 'fake-cli 1.0'))
     raise SystemExit(0)
+state_homes = [json.loads(arg.split('=', 1)[1]) for arg in sys.argv if arg.startswith('sqlite_home=')]
 record = json.dumps({
     'argv': sys.argv[1:], 'cwd': os.getcwd(),
+    'state_home_modes': [oct(os.stat(path).st_mode & 0o777) if os.path.isdir(path) else None
+                         for path in state_homes],
+    'sqlite_tmpdir': os.environ.get('SQLITE_TMPDIR'),
     'python': os.environ.get('AGENT_KERNEL_ARENA_PYTHON'),
     'memory': os.environ.get('CLAUDE_CODE_DISABLE_AUTO_MEMORY'),
     'sandbox': os.environ.get('IS_SANDBOX'),
-    'stdin': sys.stdin.read(),
+    'stdin': (stdin_text := sys.stdin.read()),
 })
 Path('invocation.json').write_text(record)
 with open('invocations.jsonl', 'a') as log:
@@ -143,6 +154,24 @@ if mode == 'timeout':
 if mode == 'nonzero':
     print('Unsupported model', file=sys.stderr)
     raise SystemExit(7)
+if mode == 'refused':
+    # What the Grok Build CLI writes when the provider refuses the session: the
+    # session exists, no result event follows, the error is on stderr.
+    print(json.dumps({'type':'system','subtype':'init','session_id':'fake-grok-session',
+                      'model':'grok-4.7','cwd':os.getcwd()}), flush=True)
+    print(json.dumps({'type':'user','session_id':'fake-grok-session','message':{
+        'role':'user','content':[{'type':'text','text':stdin_text}]}}), flush=True)
+    print("Error: Permission Denied: not available for this account", file=sys.stderr)
+    raise SystemExit(1)
+if mode == 'login_expired':
+    # Claude Code when the stored login is refused: a synthetic reply and an error result that
+    # both carry the CLI's message, then exit code 1.
+    text = 'Failed to authenticate: OAuth session expired and could not be refreshed'
+    print(json.dumps({'type':'assistant','message':{
+        'model':'<synthetic>','content':[{'type':'text','text':text}]}}), flush=True)
+    print(json.dumps({'type':'result','subtype':'success','is_error':True,'result':text,
+                      'session_id':'fake-session','usage':{'input_tokens':0,'output_tokens':0}}), flush=True)
+    raise SystemExit(1)
 codex = sys.argv[1] == 'exec'
 if mode == 'failed_event':
     event = ({'type':'turn.failed','error':{'message':'request failed'}} if codex
@@ -156,8 +185,22 @@ if codex:
         'type':'agent_message','text':'ARENA_FAKE_OK'}}))
     print(json.dumps({'type':'turn.completed','usage':{
         'input_tokens':100 * n,'cached_input_tokens':0,'output_tokens':10 * n}}))
+elif sys.argv[-1] == '--single':
+    # Grok Build writes Cursor's stream; the session is named on its first event.
+    print(json.dumps({'type':'system','subtype':'init','session_id':'fake-grok-session',
+                      'model':'grok-reported-model','cwd':os.getcwd()}))
+    print(json.dumps({'type':'user','session_id':'fake-grok-session','message':{
+        'role':'user','content':[{'type':'text','text':stdin_text}]}}))
+    print(json.dumps({'type':'assistant','message':{
+        'content':[{'type':'text','text':'ARENA_FAKE_OK'}]}}))
+    print(json.dumps({'type':'result','subtype':'success','is_error':False,
+                      'session_id':'fake-grok-session',
+                      'usage':{'inputTokens':100,'outputTokens':10,'cacheReadTokens':5,
+                               'cacheWriteTokens':2,'reasoningTokens':3}}))
 elif '--trust' in sys.argv:
     # Cursor reports this turn's tokens in camelCase and no dollars.
+    print(json.dumps({'type':'user','session_id':'fake-session','message':{
+        'role':'user','content':[{'type':'text','text':sys.argv[-1]}]}}))
     print(json.dumps({'type':'assistant','message':{
         'content':[{'type':'text','text':'ARENA_FAKE_OK'}]}}))
     print(json.dumps({'type':'result','subtype':'success','is_error':False,
@@ -230,9 +273,17 @@ def test_launch_forwards_literal_argv_and_run_settings(launcher, fake_cli, caplo
     if name == "cursor":
         assert "--trust" in args
         assert args[args.index("--workspace") + 1] == str(workspace)
+    if name == "grok_build":
+        # Headless mode with no prompt argument: the CLI reads the prompt from stdin.
+        assert args[-1] == "--single"
+        assert args[args.index("--output-format") + 1] == "stream-json"
+        assert args[args.index("--cwd") + 1] == str(workspace)
+        assert args[args.index("--reasoning-effort") + 1] == "medium"
+        # No prompt for approval, no update, nothing from another session, no slash commands.
+        assert {"--always-approve", "--no-auto-update", "--no-memory", "--verbatim"} <= set(args)
 
 
-@pytest.mark.parametrize("launcher", ["codex", "claude_code"], indirect=True)
+@pytest.mark.parametrize("launcher", ["codex", "claude_code", "grok_build"], indirect=True)
 def test_large_prompts_use_stdin_without_exec_argument_limits(launcher, fake_cli, monkeypatch):
     workspace, _ = fake_cli
     prompt = "literal 汉字 `x` $(x)\n" * 20000
@@ -249,6 +300,34 @@ def test_cli_failure_is_not_returned_as_success(launcher, fake_cli, monkeypatch,
     workspace, _ = fake_cli
     monkeypatch.setenv("ARENA_TEST_CLI_MODE", mode)
     with pytest.raises(RuntimeError, match="exited with code 7|failed"):
+        launcher.launch_agent({}, "unused", str(workspace))
+
+
+@pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)
+@pytest.mark.parametrize("token", [None, "fixture-token-not-a-secret"])
+def test_claude_refused_login_is_named_in_the_failure(launcher, fake_cli, monkeypatch, caplog, token):
+    workspace, _ = fake_cli
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "login_expired")
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    if token:
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError) as failure:
+        launcher.launch_agent({}, "unused", str(workspace))
+    message = str(failure.value)
+    assert "OAuth session expired and could not be refreshed" in message
+    assert "Renew the login and run the task again; see docs/how-to/agents.md#agent-logins-in-a-run" in message
+    # Which login the session used, and never the value of a token.
+    assert ("the token in CLAUDE_CODE_OAUTH_TOKEN" in message) is bool(token)
+    assert ("this worker's copy of the host's Claude Code login" in message) is not bool(token)
+    assert "fixture-token-not-a-secret" not in message + caplog.text
+    assert message in caplog.text
+
+
+@pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)
+def test_claude_failure_without_a_login_message_keeps_the_general_error(launcher, fake_cli, monkeypatch):
+    workspace, _ = fake_cli
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "failed_event")
+    with pytest.raises(RuntimeError, match="reported a failed result"):
         launcher.launch_agent({}, "unused", str(workspace))
 
 
@@ -303,7 +382,7 @@ def _invocations(workspace):
 
 
 def _delivered_prompt(name, invocation):
-    return invocation["argv"][-1] if name == "cursor" else invocation["stdin"]
+    return invocation["argv"][-1] if name in ARGV_PROMPT_AGENTS else invocation["stdin"]
 
 
 def _launch_collecting(launcher, config, workspace):
@@ -332,11 +411,14 @@ def test_iterations_mode_is_unchanged(launcher, fake_cli):
         assert "--no-session-persistence" in args and "--session-id" not in args
     if name == "codex":
         assert "--ephemeral" in args
+        assert not any(arg.startswith("sqlite_home=") for arg in args)
+        assert runs[0]["sqlite_tmpdir"] == os.environ.get("SQLITE_TMPDIR")
     # One invocation is still recorded through the cost tool.
     assert len(attempt["invocations"]) == 1
     assert attempt["usage"]["input_tokens"] == 100
 
 
+@pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
 def test_time_mode_resumes_the_session_and_counts_cost_once(launcher, fake_cli, monkeypatch):
     from src.tools import agent_time_budget
 
@@ -380,6 +462,51 @@ def test_time_mode_resumes_the_session_and_counts_cost_once(launcher, fake_cli, 
         assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "not_reported"
 
 
+@pytest.mark.parametrize("launcher", ["codex"], indirect=True)
+@pytest.mark.parametrize("mode", [None, "nonzero"])
+def test_codex_resumable_sessions_share_one_private_state_home(launcher, fake_cli, monkeypatch, tmp_path, mode):
+    """Codex resumes a thread only with the state databases of the session that created it.
+
+    A confined agent cannot write the operator's configured ``sqlite_home`` or SQLite's default
+    temporary directory, so the launcher names one directory in the agent's temporary directory for
+    both, for all sessions of a launch.
+    """
+    from src.tools import agent_time_budget
+
+    workspace, _ = fake_cli
+    monkeypatch.setattr(agent_time_budget, "MIN_RESUME_SECONDS", 0)
+    monkeypatch.setattr(agent_time_budget, "MAX_SESSIONS", 3)
+    temporary = tmp_path / "agent tmp"
+    temporary.mkdir()
+    monkeypatch.setenv("TMPDIR", str(temporary))
+    config = {"agent": {"budget_mode": "time", "timeout_seconds": 60}}
+    if mode is None:
+        launcher.launch_agent(config, "unused", str(workspace))
+    else:
+        monkeypatch.setenv("ARENA_TEST_CLI_MODE", mode)
+        with pytest.raises(RuntimeError, match="exited with code 7"):
+            launcher.launch_agent(config, "unused", str(workspace))
+    runs = _invocations(workspace)
+    assert len(runs) == (3 if mode is None else 1)
+    homes = set()
+    for run in runs:
+        args = run["argv"]
+        values = [arg for arg in args if arg.startswith("sqlite_home=")]
+        assert len(values) == 1 and args[args.index(values[0]) - 1] == "-c"
+        # A global option: before the resume subcommand and the prompt separator.
+        assert args.index(values[0]) < args.index("--")
+        assert "resume" not in args or args.index(values[0]) < args.index("resume")
+        homes.add(json.loads(values[0].split("=", 1)[1]))
+        assert run["state_home_modes"] == ["0o700"]
+        # Creating the databases needs a temporary file; SQLite's default directory is not writable either.
+        assert run["sqlite_tmpdir"] == json.loads(values[0].split("=", 1)[1])
+    assert len(homes) == 1
+    home = Path(homes.pop())
+    assert home.parent == temporary and home.name.startswith("aka-codex-state-")
+    # The databases are this launch's only; nothing is left for a later task's agent.
+    assert not home.exists() and not list(temporary.iterdir())
+
+
 @pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)
 def test_claude_cost_with_unknown_cli_version_is_not_guessed_after_resume(launcher, fake_cli, monkeypatch):
     from src.tools import agent_time_budget
@@ -393,6 +520,7 @@ def test_claude_cost_with_unknown_cli_version_is_not_guessed_after_resume(launch
     assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "ambiguous"
 
 
+@pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
 def test_time_mode_does_not_resume_without_budget_left(launcher, fake_cli):
     workspace, _ = fake_cli
     launcher.launch_agent({"agent": {"budget_mode": "time", "timeout_seconds": 60}},
@@ -400,7 +528,52 @@ def test_time_mode_does_not_resume_without_budget_left(launcher, fake_cli):
     assert len(_invocations(workspace)) == 1
 
 
-@pytest.mark.parametrize("value", ["tokens", "", False])
+@pytest.mark.parametrize("value", ["token", "", False])
 def test_invalid_budget_mode_rejected(launcher, value):
     with pytest.raises(ValueError, match="budget_mode"):
         launcher._load_agent_config({"agent": {"budget_mode": value}})
+
+
+@pytest.mark.parametrize("launcher", ["grok_build"], indirect=True)
+def test_grok_build_reports_the_session_and_its_tokens(launcher, fake_cli):
+    workspace, _ = fake_cli
+    config = {"agent": {"timeout_seconds": 10, "python_path": sys.executable}}
+    attempt = _launch_collecting(launcher, config, workspace)
+    report, = attempt["invocations"]
+    assert report["session_id"] == "fake-grok-session"
+    assert report["model"] == "grok-reported-model"
+    assert report["usage"] == {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 5,
+                               "cache_creation_input_tokens": 2, "reasoning_tokens": 3}
+    assert "--reasoning-effort" not in _invocations(workspace)[0]["argv"]
+
+
+@pytest.mark.parametrize("launcher", ["grok_build"], indirect=True)
+def test_grok_build_session_refused_by_the_provider_is_a_failure(launcher, fake_cli, monkeypatch, caplog):
+    workspace, _ = fake_cli
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "refused")
+    with caplog.at_level("INFO"), pytest.raises(RuntimeError, match="Grok Build exited with code 1"):
+        launcher.launch_agent({}, "unused", str(workspace))
+    assert "Permission Denied" in caplog.text
+    # The CLI repeats the prompt in its stream before the refusal; the log does not.
+    assert "user message (" in caplog.text
+    assert "second line" not in caplog.text
+
+
+@pytest.mark.parametrize("mode", ["time", "tokens"])
+def test_grok_build_runs_with_the_iteration_budget_only(mode):
+    from src.tools.agent_time_budget import validate_run_budget_mode
+
+    module = importlib.import_module("agents.grok_build.launch_agent")
+    with pytest.raises(ValueError, match="not supported by grok_build"):
+        module._load_agent_config({"agent": {"budget_mode": mode}})
+    with pytest.raises(ValueError, match="not supported by agent 'grok_build'"):
+        validate_run_budget_mode("grok_build", {"budget_mode": mode})
+
+
+def test_grok_build_effort_is_checked_before_launch():
+    module = importlib.import_module("agents.grok_build.launch_agent")
+    with pytest.raises(ValueError, match="effort"):
+        module._load_agent_config({"agent": {"effort": "extreme"}})
+    config = module._load_agent_config({"agent": {"effort": "high"}})
+    cmd = module._build_command("grok", "/workspace", config)
+    assert cmd[cmd.index("--reasoning-effort") + 1] == "high"

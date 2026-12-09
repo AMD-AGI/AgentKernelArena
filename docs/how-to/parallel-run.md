@@ -126,6 +126,80 @@ resources:
   gpu_groups: [[0, 1, 2, 3]]     # world_size: 4
 ```
 
+## Share a GPU between agents
+
+An agent spends most of a task reading and editing, and its GPU is idle for most
+of that time. A run can therefore give each GPU to several agents:
+
+```yaml
+gpu_sharing:
+  agents_per_gpu: 2
+```
+
+`make docker-parallel-run` then starts `agents_per_gpu` workers for every GPU in
+`GPU_IDS` (worker `w` uses GPU `w mod N`), each in its own container as before.
+The GPU is still used by one worker at a time:
+
+- **Leases.** A small library (`src/gpu_lease/shim.c`) is preloaded into every
+  process of a worker container through `/etc/ld.so.preload`. When a process
+  first initializes the ROCm runtime, it asks its worker's broker
+  (`src/gpu_lease/broker.py`) for the GPU and keeps it until the process exits.
+  The broker holds a node-wide lock for that GPU; a process of another worker
+  waits at that point and prints `aka-gpu: waiting for the GPU`. Processes of
+  one worker share their worker's lease.
+- **Framework checks are exclusive and go first.** Worker start-up, the
+  initial validation and the final evaluation each hold the GPU for their whole
+  length, and a waiting check is served before new agent commands. An agent
+  process that is still on the GPU when the final evaluation starts is stopped.
+- **Limits for the agent.** One agent process may hold the GPU for 20 minutes,
+  or three times the task's longest initial check if that is longer; a process
+  over the limit is stopped. A task with an initial check longer than 10 minutes
+  keeps its GPU for the whole task instead. The agent's prompt gains a
+  "Shared GPU" section with these rules (`src/prompts/gpu_sharing.py`), and
+  the time its commands spend queued is not counted against
+  `agent.timeout_seconds` or a `time` budget.
+- **Audit from outside the containers.** A program can avoid the preloaded
+  library, so the runner also starts a sampler on the host
+  (`src/gpu_lease/host_audit.py`). Twice a second it reads which process holds
+  memory on which GPU from `/sys/class/kfd/kfd/proc` and names the owning
+  container: from the process's `/proc` entry, or through `docker top` where a
+  job scheduler started the runner in a PID namespace of its own, in which
+  `/proc` does not show the processes of containers. A process it cannot place
+  is recorded as `unidentified/<pid>` and counts as somebody else.
+  A final evaluation counts only when the sampler watched all of it
+  and saw nobody else on that GPU, and a candidate is not accepted when its
+  agent's container held GPU memory without a lease. Both fail closed:
+  `candidate_accepted` is `false` and `task_result.yaml` carries the evidence.
+
+Each task's `task_result.yaml` gains a `gpu_lease` record: the task's limits,
+what the agent used (leases, GPU seconds, queue time, stopped processes), how
+long each framework check waited and held the GPU, and the audit of each
+window. The brokers' event logs are copied to `<run_dir>/gpu_lease/`.
+
+Requirements and limits:
+
+- Only `make docker-parallel-run` leases GPUs. `make docker-run` and a bare
+  `python main.py` refuse a configuration with a `gpu_sharing` section.
+- The section itself turns the leases on. `agents_per_gpu: 1` keeps one agent
+  per GPU and still registers, limits and audits its GPU use in the same way,
+  which makes it the like-for-like reference for a shared run.
+- The host needs `python3` and a readable `/sys/class/kfd/kfd/proc`; the image
+  needs a C compiler (`cc`, `gcc` or `clang`) to build the preloaded library.
+  The run stops before any worker starts when one of them is missing.
+- The lease directory is created under `/tmp`. Set `AKA_GPU_LEASE_DIR` to
+  another directory on a local filesystem if `/tmp` is not one; file locks and
+  sockets on a network filesystem are not reliable.
+- When the run ends, containers that still carry its label are removed. That
+  matters for a run that is stopped while its workers are running (a signal, a
+  scheduler's time limit): their containers would otherwise stay on the GPU
+  with no sampler watching them.
+- Multi-GPU tasks, serving tasks, and the GEAK, Forge, Grok Build and
+  `qa_auditor` agents cannot be leased; a run that selects them with a `gpu_sharing` section fails
+  when it starts.
+- An agent now waits for the GPU at times, is told so in its prompt, and its
+  processes are capped. Compare scores only between runs with the same
+  `agents_per_gpu`.
+
 ## Resume a parallel run
 
 Resume works the same way as serial runs. Completed tasks are skipped, and

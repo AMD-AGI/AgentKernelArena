@@ -41,7 +41,7 @@ def _resolve_gpu_arch(eval_config: dict[str, Any]) -> str:
 
       1. the real hardware arch reported by ``rocminfo`` (most reliable); then
       2. the configured ``target_gpu_model`` looked up in the shared architecture
-         map in ``default_cheatsheet.yaml`` (the single source of truth — covers
+         map in ``default_guides.yaml`` (the single source of truth — covers
          MI300/MI325/MI355X, RDNA4->gfx1201, ...).
 
     An unknown model FAILS EXPLICITLY instead of silently assuming an arch: a
@@ -62,7 +62,7 @@ def _resolve_gpu_arch(eval_config: dict[str, Any]) -> str:
     raise ValueError(
         f"Cannot resolve a gfx arch for target_gpu_model={model!r}: it was not "
         "detected via rocminfo and is not defined under 'architecture' in "
-        "src/prompts/cheatsheet/default_cheatsheet.yaml. Add the model there (with "
+        "src/prompts/guides/default_guides.yaml. Add the model there (with "
         "its gfx_arch) or run on the target GPU so rocminfo can report it."
     )
 

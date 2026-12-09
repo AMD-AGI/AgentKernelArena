@@ -103,6 +103,28 @@ def _start_run(agent, **settings):
     return context, output.getvalue()
 
 
+def test_run_start_refuses_gpu_sharing_outside_the_parallel_runner(monkeypatch):
+    from src.gpu_lease import session as gpu_lease
+
+    monkeypatch.delenv(gpu_lease.SHARING_ENV, raising=False)
+    assert _start_run("claude_code", agent_sandbox="none")[0] == "started"
+    context, output = _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 2})
+    assert context is None and "docker-parallel-run" in output
+    monkeypatch.setenv(gpu_lease.SHARING_ENV, "2")
+    assert _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 2})[0] == "started"
+    context, output = _start_run("claude_code", agent_sandbox="none")
+    assert context is None and "started for 2" in output
+    context, output = _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 1})
+    assert context is None and "started for 2" in output
+    monkeypatch.setenv(gpu_lease.SHARING_ENV, "1")  # one agent per GPU, with leases
+    assert _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 1})[0] == "started"
+    monkeypatch.setenv(gpu_lease.SHARING_ENV, "2")
+    context, output = _start_run("geak", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 2})
+    assert context is None and "geak" in output
+    context, output = _start_run("claude_code", agent_sandbox="none", gpu_sharing={"agents_per_gpu": 0})
+    assert context is None and "agents_per_gpu" in output
+
+
 def test_run_start_notes_unconfined_auto_runs_and_refuses_strict_ones(landlock_host):
     assert _start_run("codex") == ("started", "")
     context, output = _start_run("geak")
@@ -150,8 +172,12 @@ def test_rules_grant_only_the_workspace_and_declared_files_inside_the_repository
     assert inside == {os.path.realpath(workspace): "rw", os.path.realpath(baseline): "ro",
                       os.path.realpath(state / "agent_context.json"): "ro",
                       os.path.realpath(repo / ".aka-pyuserbase"): "ro"}
-    assert not any(sandbox._within("/dev", rule["path"]) and rule["access"] != "dev" for rule in rules)
-    assert {rule["path"] for rule in rules if rule["access"] == "dev"} <= set(sandbox.DEVICE_PATHS)
+    # /dev stays closed except the listed device nodes and the shared-memory directory.
+    shared_memory = os.path.realpath(sandbox.SHARED_MEMORY)
+    allowed_under_dev = {(path, "dev") for path in sandbox.DEVICE_PATHS} | {(shared_memory, "rw")}
+    assert all((rule["path"], rule["access"]) in allowed_under_dev
+               for rule in rules if sandbox._within(rule["path"], "/dev"))
+    assert ({"path": shared_memory, "access": "rw"} in rules) == os.path.isdir(shared_memory)
     assert any(rule["path"] == os.path.realpath("/tmp") and rule["access"] == "rw" for rule in rules) \
         or sandbox._within(real_repo, os.path.realpath("/tmp"))
     with pytest.raises(sandbox.SandboxError, match="HOME"):
@@ -160,6 +186,35 @@ def test_rules_grant_only_the_workspace_and_declared_files_inside_the_repository
     outside.mkdir(parents=True)
     with pytest.raises(sandbox.SandboxError, match="outside the repository"):
         sandbox.build_rules(workspace=outside, repo_root=repo, home=str(tmp_path / "home"))
+
+
+def test_shared_memory_is_writable_without_opening_the_rest_of_dev(tmp_path, monkeypatch):
+    # /dev/shm used to fall under the exclusion of /dev, so shm_open and sem_open
+    # (rocm-smi, multiprocessing queues, DataLoader workers) were denied.
+    repo = tmp_path / "repo"
+    workspace = repo / "workspace_GPU_agent" / "run" / "task_ws"
+    workspace.mkdir(parents=True)
+    home = str(tmp_path / "home")
+
+    def rw_paths(shared_memory):
+        monkeypatch.setattr(sandbox, "SHARED_MEMORY", str(shared_memory))
+        return {rule["path"] for rule in sandbox.build_rules(workspace=workspace, repo_root=repo, home=home)
+                if rule["access"] == "rw"}
+
+    # Kept out of the repository's parent: where that lies in /tmp (Linux), its
+    # other entries are granted read-write one by one.
+    elsewhere = tmp_path / "elsewhere"
+    shm = elsewhere / "shm"
+    (shm / "planted").mkdir(parents=True)
+    (shm / "planted" / "dev").symlink_to("/dev")  # entries are never followed
+    targets = ("/dev", "/", str(tmp_path), str(workspace))
+    for index, target in enumerate(targets):
+        (elsewhere / f"link-{index}").symlink_to(target)
+    without = rw_paths(elsewhere / "missing")
+    assert rw_paths(shm) == without | {os.path.realpath(shm)}
+    # Nothing is granted where it would also cover /dev or overlap the checkout.
+    for index, target in enumerate(targets):
+        assert rw_paths(elsewhere / f"link-{index}") == without, target
 
 
 class _ModuleOs:
@@ -232,7 +287,8 @@ def test_record_is_enforced_only_when_every_launch_attested_the_policy(tmp_path,
     prepared = _prepared(tmp_path, monkeypatch)
     policy = json.loads(prepared.policy_path.read_text())
     assert policy["policy_sha256"] == prepared.policy["policy_sha256"]
-    assert prepared.environment == {sandbox.POLICY_ENV: str(prepared.policy_path)}
+    assert prepared.environment[sandbox.POLICY_ENV] == str(prepared.policy_path)
+    assert set(prepared.environment) <= {sandbox.POLICY_ENV, "TMPDIR"}
     assert prepared.record()["status"] == "unattested"
     assert prepared.record()["home_isolated"] is False and policy["home_isolated"] is False
     directory = Path(policy["attestation_directory"])
@@ -484,6 +540,89 @@ def test_combined_evidence_over_invocations(statuses, combined):
         assert result["reason"] == "why"
 
 
+def test_confined_agents_are_given_a_temporary_directory_they_can_write(tmp_path, monkeypatch):
+    granted, read_only = tmp_path / "granted", tmp_path / "read_only"
+    (granted / "tmp").mkdir(parents=True)
+    read_only.mkdir()
+    rules = [{"path": os.path.realpath(granted), "access": "rw"},
+             {"path": os.path.realpath(read_only), "access": "ro"}]
+    # The caller's choice is kept when the agent can write it.
+    assert sandbox._temporary_directory({"TMPDIR": str(granted / "tmp")}, rules) == str(granted / "tmp")
+    # Nothing is named when neither the caller's directory nor /tmp is granted.
+    assert sandbox._temporary_directory({"TMPDIR": str(read_only)}, rules) is None
+    assert sandbox._temporary_directory({}, rules) is None
+    # Otherwise /tmp replaces a missing, absent or unwritable choice.
+    tmp = os.path.realpath("/tmp")
+    with_tmp = [*rules, {"path": tmp, "access": "rw"}]
+    assert sandbox._temporary_directory({}, with_tmp) == tmp
+    assert sandbox._temporary_directory({"TMPDIR": "/var/tmp"}, with_tmp) == tmp
+    assert sandbox._temporary_directory({"TMPDIR": str(tmp_path / "missing")}, with_tmp) == tmp
+    # A path through a missing component names nothing, although dropping the pair would name a directory.
+    through_missing = str(granted / "missing" / ".." / "tmp")
+    assert sandbox._temporary_directory({"TMPDIR": through_missing}, rules) is None
+    assert sandbox._temporary_directory({"TMPDIR": through_missing}, with_tmp) == tmp
+    # A relative choice is resolved here: the agent's CLI starts in another directory.
+    monkeypatch.chdir(granted)
+    assert sandbox._temporary_directory({"TMPDIR": "tmp"}, rules) == str(granted / "tmp")
+    assert sandbox._temporary_directory({"TMPDIR": "../read_only"}, rules) is None
+    # `..` after a symbolic link: the kernel follows the link first, Python's tempfile removes the
+    # pair first. The resolved path is the kernel's directory, and both read it the same way.
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "inner").mkdir(parents=True)
+    (elsewhere / "tmp").mkdir()
+    (granted / "link").symlink_to(elsewhere / "inner")
+    assert sandbox._temporary_directory({"TMPDIR": "link/../tmp"}, rules) is None
+    through_link = sandbox._temporary_directory({"TMPDIR": "link/../tmp"},
+                                                [{"path": os.path.realpath(elsewhere), "access": "rw"}])
+    assert through_link == os.path.realpath(elsewhere / "tmp") == os.path.abspath(through_link)
+    # A relative choice cannot be resolved in a working directory that no longer exists.
+
+    def gone():
+        raise FileNotFoundError(2, "No such file or directory")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getcwd", gone)
+        without_directory = sandbox._temporary_directory({"TMPDIR": "tmp"}, with_tmp)
+    assert without_directory == tmp
+    # A granted directory the process cannot write (its mode, or a read-only mount) is not named.
+    # The answer of access(2) is replaced, so that the case also holds for root.
+    real_access = os.access
+    monkeypatch.setattr(sandbox.os, "access", lambda path, mode: (
+        os.fspath(path) != str(granted / "tmp") and real_access(path, mode)))
+    assert sandbox._temporary_directory({"TMPDIR": str(granted / "tmp")}, rules) is None
+    assert sandbox._temporary_directory({"TMPDIR": str(granted / "tmp")}, with_tmp) == tmp
+
+
+def test_the_policy_and_the_launch_environment_name_the_temporary_directory(tmp_path, monkeypatch):
+    chosen = tmp_path / "home" / "scratch"
+    chosen.mkdir(parents=True)
+    monkeypatch.setattr(sandbox, "require_landlock", lambda minimum=sandbox.MIN_ABI: 6)
+    repo = tmp_path / "repo"
+    workspace, state = repo / "ws", repo / ".task-sessions" / "ws"
+    for path in (workspace, state / "baseline", repo / "src"):
+        path.mkdir(parents=True)
+    (repo / "src" / "framework.py").write_text("protected")
+
+    def prepare(environ):
+        return sandbox.prepare("landlock", workspace=workspace, state_directory=state,
+                               baseline_workspace=state / "baseline", environ=environ,
+                               repo_root=repo, self_test_path=repo / "src" / "framework.py")
+
+    # HOME is granted, so a directory below it is kept.
+    kept = prepare({"HOME": str(tmp_path / "home"), "TMPDIR": str(chosen)})
+    assert kept.policy["temporary_directory"] == str(chosen)
+    assert kept.environment == {sandbox.POLICY_ENV: str(kept.policy_path), "TMPDIR": str(chosen)}
+    # The checkout is not granted, so a directory in it is not kept. /tmp replaces it where /tmp is
+    # granted whole, which it is unless the checkout lives below it (as this test's own may).
+    replaced = prepare({"HOME": str(tmp_path / "home"), "TMPDIR": str(repo / "src")})
+    below_tmp = sandbox._within(os.path.realpath(repo), os.path.realpath("/tmp"))
+    assert replaced.policy["temporary_directory"] == (None if below_tmp else os.path.realpath("/tmp"))
+    # The directory is recorded beside the rules, not hashed with them.
+    assert kept.policy["policy_sha256"] == replaced.policy["policy_sha256"]
+    replaced.policy["temporary_directory"] = None
+    assert replaced.environment == {sandbox.POLICY_ENV: str(replaced.policy_path)}
+
+
 def test_home_isolation_is_recorded(tmp_path, monkeypatch):
     assert sandbox.home_isolated({}) is False
     assert sandbox.home_isolated({sandbox.ISOLATED_HOME_ENV: "1"}) is True
@@ -559,6 +698,19 @@ PROBE = textwrap.dedent("""
     results["child_read_framework"] = ("ok" if child.returncode == 0 else
                                        "denied" if "PermissionError" in child.stderr else child.stderr[-200:])
     attempt("dev_null", lambda: open("/dev/null", "w").write("x"))
+    attempt("list_dev", lambda: os.listdir("/dev"))
+    def shared_memory():
+        name = "/dev/shm/aka-sandbox-probe-%d" % os.getpid()
+        with open(name, "w") as handle:
+            handle.write("x")
+        os.unlink(name)
+    attempt("write_shm", shared_memory)
+    def queue():  # its lock is a POSIX named semaphore in /dev/shm
+        import multiprocessing
+        channel = multiprocessing.Queue()
+        channel.put(7)
+        assert channel.get(timeout=10) == 7
+    attempt("multiprocessing_queue", queue)
     print(json.dumps(results))
 """)
 
@@ -594,7 +746,8 @@ def test_landlock_confines_the_agent_process_tree(tmp_path):
         "read_workspace": "ok", "write_workspace": "ok", "read_baseline": "ok", "write_baseline": "denied",
         "read_framework": "denied", "truncate_framework": "denied", "list_repository": "denied",
         "read_other_workspace": "denied", "write_tmp": "ok", "read_system": "ok",
-        "child_read_framework": "denied", "dev_null": "ok"}
+        "child_read_framework": "denied", "dev_null": "ok", "list_dev": "denied", "write_shm": "ok",
+        "multiprocessing_queue": "ok"}
     assert secret.read_text() == "protected"
     assert prepared.record()["status"] == "enforced"
     attestations = list(state.glob(f"agent-sandbox-{prepared.policy['nonce']}-*.json"))

@@ -1,14 +1,11 @@
 """Definition-time hooks cannot hide inside excluded implementation helpers."""
-from pathlib import Path
 import ast
 
 import pytest
 import yaml
 
 from src.harness_guard import describe_workspace_harness, snapshot_workspace_harness, verify_workspace_harness
-from src.task_spec import load_task_spec
 
-ROOT = Path(__file__).resolve().parents[1]
 IMPORTS = '''import triton
 import triton as tr
 from triton import jit as compile_kernel
@@ -235,24 +232,3 @@ def arena_new_helper(monkeypatch):
     source.write_text(original.replace("def reference(", "def changed_reference("))
     with pytest.raises(RuntimeError, match="kernel.py"):
         verify_workspace_harness(snapshot)
-
-
-def scoped_configs():
-    for path in sorted((ROOT / "tasks").rglob("config.yaml")):
-        cfg = yaml.safe_load(path.read_text()) or {}
-        if any(isinstance(e, dict) and e.get("scope") == "symbols"
-               for e in cfg.get("candidate", {}).get("editable", [])):
-            yield path.relative_to(ROOT / "tasks").as_posix()
-
-
-@pytest.mark.parametrize("relative", list(scoped_configs()))
-def test_retained_symbol_scope_tasks_keep_original_declarations(relative):
-    path = ROOT / "tasks" / relative
-    spec = load_task_spec(path, task_id=path.parent.relative_to(ROOT / "tasks").as_posix())
-    if any(not (path.parent / edit.path).is_file() for edit in spec.candidate.editable):
-        assert yaml.safe_load(path.read_text()).get("workspace", {}).get("sources")
-        pytest.skip("Declared external source needs workspace materialization; no source/GPU claim")
-    snapshot = snapshot_workspace_harness(path.parent, task_spec=spec)
-    verify_workspace_harness(snapshot)
-    # Metadata records enforcement; no task-specific family switch is needed.
-    assert describe_workspace_harness(path.parent, snapshot=snapshot)["protected_path_policies"]

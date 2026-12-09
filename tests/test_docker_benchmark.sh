@@ -225,9 +225,13 @@ fi
 # valid; a retagged image is rejected.
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950)
 assert_has "AKA_ROCM_SDK_CORE_RUNTIME=1" "${args[@]}"
+# The profiler wrapper is a read-only mount outside the checkout, named to the framework.
+assert_has "AKA_RUNTIME_BIN=/opt/aka-runtime-bin" "${args[@]}"
+assert_has "$ROOT/src/scripts/rocm_sdk_runtime.py:/opt/aka-runtime-bin/rocprofv3:ro" "${args[@]}"
 for profiler_arch in gfx942 gfx1201; do
     mapfile -t args < <(run_shell_args AKA_GPU_ARCH="$profiler_arch")
     assert_not_has "AKA_ROCM_SDK_CORE_RUNTIME=1" "${args[@]}"
+    assert_not_has "AKA_RUNTIME_BIN=/opt/aka-runtime-bin" "${args[@]}"
 done
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950 AKA_DOCKER_IMAGE=custom/image:tag)
 assert_not_has "AKA_ROCM_SDK_CORE_RUNTIME=1" "${args[@]}"
@@ -320,6 +324,77 @@ printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$AKA_CHECK_AGENTS"\n' > "$FAKE_BIN
 chmod +x "$FAKE_BIN/python"
 forwarded_agents="$(PATH="$FAKE_BIN:$PATH" bash "$RUNNER" _container_check_agents cursor)"
 [[ "$forwarded_agents" == "cursor" ]] || fail "container check received '$forwarded_agents', expected cursor"
+
+# The Claude Code login check names the login a run's sessions will use: the long-lived token when
+# the variable is set, otherwise the copied login files with the end of the sign-in. It prints
+# neither the account nor the token.
+CLAUDE_CHECK_BIN="$TEST_HOME/claude-check-bin"
+mkdir -p "$CLAUDE_CHECK_BIN"
+ln -s "$REAL_PYTHON3" "$CLAUDE_CHECK_BIN/python"
+cat > "$CLAUDE_CHECK_BIN/claude" <<'CLAUDE_EOF'
+#!/usr/bin/env bash
+case "$*" in
+    --version) echo "9.9.9 (Claude Code)" ;;
+    "auth status")
+        printf '{"loggedIn": true, "authMethod": "claude.ai", "subscriptionType": "team", "email": "acct-secret@example.com"}\n' ;;
+    "auth status --text")
+        printf 'Login method: Claude Team account\nOrganization: acct-secret-org\nEmail: acct-secret@example.com\n'
+        [[ -n "${FAKE_CLAUDE_NO_END:-}" ]] \
+            || printf 'Sign-in ends: between 2026-12-20 and 2026-12-23 (2026-12-23T17:04:11.000Z)\n' ;;
+esac
+CLAUDE_EOF
+chmod +x "$CLAUDE_CHECK_BIN/claude"
+claude_check="$(env -u CLAUDE_CODE_OAUTH_TOKEN PATH="$CLAUDE_CHECK_BIN:$PATH" \
+    bash "$RUNNER" _container_check_agents claude_code 2>&1)" || fail "Claude Code login check failed: $claude_check"
+[[ "$claude_check" == *"claude_status=loggedIn authMethod=claude.ai subscriptionType=team version=9.9.9 (Claude Code)"* ]] \
+    || fail "Claude Code login check output changed: $claude_check"
+[[ "$claude_check" == *"claude_login=copy of the host's login files (Sign-in ends: between 2026-12-20 and 2026-12-23"* ]] \
+    || fail "Claude Code login check did not name the copied login and its end: $claude_check"
+[[ "$claude_check" == *"Sessions fail once the sign-in ends"*"docs/how-to/agents.md#agent-logins-in-a-run"* ]] \
+    || fail "Claude Code login check did not point to the login guide: $claude_check"
+# A CLI that reports no end (an older release, or a login without one) is said to report none.
+claude_check="$(env -u CLAUDE_CODE_OAUTH_TOKEN FAKE_CLAUDE_NO_END=1 PATH="$CLAUDE_CHECK_BIN:$PATH" \
+    bash "$RUNNER" _container_check_agents claude_code 2>&1)" || fail "Claude Code login check failed: $claude_check"
+[[ "$claude_check" == *"claude_login=copy of the host's login files (the CLI reports no end of the sign-in)."* ]] \
+    || fail "Claude Code login check did not say that no end is reported: $claude_check"
+[[ "$claude_check" != *"acct-secret"* ]] || fail "Claude Code login check repeated account details: $claude_check"
+claude_check="$(CLAUDE_CODE_OAUTH_TOKEN=fixture-token-not-a-secret PATH="$CLAUDE_CHECK_BIN:$PATH" \
+    bash "$RUNNER" _container_check_agents claude_code 2>&1)" || fail "Claude Code token check failed: $claude_check"
+[[ "$claude_check" == *"claude_login=CLAUDE_CODE_OAUTH_TOKEN (long-lived token; a run renews nothing)"* ]] \
+    || fail "Claude Code login check did not name the token: $claude_check"
+[[ "$claude_check" != *"copy of the host's login files"* && "$claude_check" != *"fixture-token-not-a-secret"* ]] \
+    || fail "Claude Code token check named the login files or printed the token: $claude_check"
+
+# The Grok Build login check says whether the CLI is signed in. It repeats nothing that
+# `grok whoami` prints, which names the account and its team, also when the command fails.
+GROK_CHECK_BIN="$TEST_HOME/grok-check-bin"
+mkdir -p "$GROK_CHECK_BIN"
+ln -s "$REAL_PYTHON3" "$GROK_CHECK_BIN/python"
+cat > "$GROK_CHECK_BIN/grok" <<'GROK_EOF'
+#!/usr/bin/env bash
+case "$1" in
+    --version) echo "grok 9.9.9 (test)" ;;
+    whoami)
+        if [[ "${FAKE_GROK_LOGIN:-1}" == "1" ]]; then
+            printf 'Logged in as acct-secret@example.com\nTeam: acct-secret-team\n'
+        else
+            echo "The session of acct-secret@example.com has expired" >&2
+            exit 1
+        fi
+        ;;
+esac
+GROK_EOF
+chmod +x "$GROK_CHECK_BIN/grok"
+grok_check="$(PATH="$GROK_CHECK_BIN:$PATH" bash "$RUNNER" _container_check_agents grok_build 2>&1)" \
+    || fail "Grok Build login check failed for a signed-in CLI: $grok_check"
+[[ "$grok_check" == *"grok_status=logged_in version=grok 9.9.9 (test)"* ]] \
+    || fail "Grok Build login check printed: $grok_check"
+[[ "$grok_check" != *acct-secret* ]] || fail "Grok Build login check printed the account"
+if grok_check="$(FAKE_GROK_LOGIN=0 PATH="$GROK_CHECK_BIN:$PATH" bash "$RUNNER" _container_check_agents grok_build 2>&1)"; then
+    fail "Grok Build login check passed for a CLI that is not signed in"
+fi
+[[ "$grok_check" == *"grok is not logged in"* ]] || fail "Grok Build login check failed with: $grok_check"
+[[ "$grok_check" != *acct-secret* ]] || fail "Grok Build login check printed the account of a failed login"
 
 # The gfx950 default uses the immutable manifest, not the movable dated tag,
 # and retains the verified image's writable caches.
@@ -554,6 +629,75 @@ assert_not_has "ANTHROPIC_BASE_URL" "${args[@]}"
 assert_not_has "$GEAK_SDK_PYTHONPATH" "${args[@]}"
 assert_not_has "$UNRELATED_GEAK_WORKFLOW_DIR:$UNRELATED_GEAK_WORKFLOW_DIR:ro" "${args[@]}"
 assert_not_has "GEAK_V4_WORKFLOW_DIR=$UNRELATED_GEAK_WORKFLOW_DIR" "${args[@]}"
+
+# Grok Build's launcher in ~/.local/bin links into ~/.grok/bin, whose links point
+# at the binary in ~/.grok/downloads. An isolated worker gets that installation
+# read-only in place and the login and configuration files alone as state: the
+# host's sessions, memory and logs are not mounted.
+GROK_HOST_HOME="$TEST_HOME/grok-home"
+GROK_CONFIG="$TEST_HOME/grok-config.yaml"
+mkdir -p "$GROK_HOST_HOME/.local/bin" "$GROK_HOST_HOME/.grok/bin" "$GROK_HOST_HOME/.grok/downloads" \
+    "$GROK_HOST_HOME/.grok/sessions"
+touch "$GROK_HOST_HOME/.grok/downloads/agent-host" "$GROK_HOST_HOME/.grok/auth.json" \
+    "$GROK_HOST_HOME/.grok/config.toml" "$GROK_HOST_HOME/.grok/sessions/private"
+ln -s "$GROK_HOST_HOME/.grok/downloads/agent-host" "$GROK_HOST_HOME/.grok/bin/grok"
+ln -s "$GROK_HOST_HOME/.grok/bin/grok" "$GROK_HOST_HOME/.local/bin/grok"
+printf 'agent:\n  template: grok_build\n' > "$GROK_CONFIG"
+
+mapfile -t args < <(run_check_args \
+    "$GROK_HOST_HOME" \
+    "$GROK_CONFIG" \
+    AGENT_HOME_ISOLATION=1 \
+    AKA_CONTAINER_HOME=/tmp/grok-worker-home)
+assert_has "$GROK_HOST_HOME/.local/bin:$GROK_HOST_HOME/.local/bin:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/bin:$GROK_HOST_HOME/.grok/bin:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/downloads:$GROK_HOST_HOME/.grok/downloads:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/auth.json:/opt/aka-agent-state/.grok/auth.json:ro" "${args[@]}"
+assert_has "$GROK_HOST_HOME/.grok/config.toml:/opt/aka-agent-state/.grok/config.toml:ro" "${args[@]}"
+assert_has "_container_check_agents" "${args[@]}"
+assert_has "grok_build" "${args[@]}"
+assert_not_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
+assert_not_has "$GROK_HOST_HOME/.grok:/opt/aka-agent-state/.grok:ro" "${args[@]}"
+assert_not_has "$GROK_HOST_HOME/.cursor:/opt/aka-agent-state/.cursor:ro" "${args[@]}"
+
+# Without worker isolation the CLI's home is used in place.
+mapfile -t args < <(run_check_args "$GROK_HOST_HOME" "$GROK_CONFIG")
+assert_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
+assert_has "grok_build" "${args[@]}"
+
+# The runner reads the template as the agent registry does: `Grok-Build` selects the same agent
+# there, so it gets the same mounts here. `grok` alone names no agent in either place.
+printf 'agent:\n  template: "Grok-Build"\n' > "$GROK_CONFIG"
+mapfile -t args < <(run_check_args "$GROK_HOST_HOME" "$GROK_CONFIG")
+assert_has "$GROK_HOST_HOME/.grok:$GROK_HOST_HOME/.grok" "${args[@]}"
+assert_has "grok_build" "${args[@]}"
+printf 'agent:\n  template: grok\n' > "$GROK_CONFIG"
+if grok_alias="$(HOME="$GROK_HOST_HOME" AKA_GPU_ARCH=gfx950 bash "$RUNNER" check-agents --config_name "$GROK_CONFIG" 2>&1)"; then
+    fail "check-agents accepted the template grok, which the agent registry refuses"
+fi
+[[ "$grok_alias" == *"only supports"*"got 'grok'"* ]] || fail "check-agents refused the template grok with: $grok_alias"
+
+# --resume-latest looks for a run where main.py wrote it: in the directory named after the agent's
+# registry name, whatever spelling or alias the run config uses.
+WORKSPACE_NAME_CONFIG="$TEST_HOME/workspace-name-config.yaml"
+while read -r spelling registry_name; do
+    printf 'workspace_directory_prefix: ws\ntarget_gpu_model: MI355X\nagent:\n  template: %s\n' "$spelling" \
+        > "$WORKSPACE_NAME_CONFIG"
+    workspace_name="$(bash "$RUNNER" _resolve_workspace_dir "$WORKSPACE_NAME_CONFIG")" \
+        || fail "the workspace directory of template $spelling was not resolved"
+    [[ "$workspace_name" == "$ROOT/ws_MI355X_$registry_name" ]] \
+        || fail "template $spelling: runs are looked up in $workspace_name, main.py writes ws_MI355X_$registry_name"
+done <<'WORKSPACE_NAMES'
+claude_code claude_code
+Claude-Code claude_code
+grok-build grok_build
+geak geak
+geak_v4 geak
+geak-v4 geak
+forge forge
+forge_operator2flydsl forge
+forge-operator2flydsl forge
+WORKSPACE_NAMES
 
 # The native Codex installer uses a ~/.local/bin symlink into the standalone
 # package tree and does not provide a Node.js prefix. Isolated Slurm workers
@@ -1638,5 +1782,126 @@ assert_has "run" "${args[@]}"
 assert_has "/sikl-config.yaml" "${args[@]}"
 assert_has "AGENT_KERNEL_ARENA_IMAGE=$DEFAULT_GFX950_IMAGE" "${args[@]}"
 assert_not_has "$QUALITY_HOME/.config/gh:$QUALITY_HOME/.config/gh:ro" "${args[@]}"
+
+# GPU sharing: gpu_sharing.agents_per_gpu workers per GPU. The host sampler and
+# the shim build are stood in for; everything else is the runner's own logic.
+SHARING_CONFIG="$TEST_HOME/gpu-sharing.yaml"
+cp "$DEEPSEEK_CONFIG" "$SHARING_CONFIG"
+printf 'gpu_sharing:\n  agents_per_gpu: 2\n' >> "$SHARING_CONFIG"
+SHARING_LEASE_PARENT="$TEST_HOME/lease-parent"
+mkdir -p "$SHARING_LEASE_PARENT"
+sharing_run() {  # config output-prefix
+(
+    eval "$(declare -f docker | sed '1s/^docker /base_docker /')"
+    docker() {
+        if [[ " $* " == *":/aka-gpu-lease/out "* ]]; then
+            local value
+            for value in "$@"; do
+                [[ "$value" != *:/aka-gpu-lease/out ]] || printf 'shim\n' > "${value%:/aka-gpu-lease/out}/libaka_gpu_lease.so"
+            done
+            return 0
+        fi
+        [[ " $* " != *" cat /etc/ld.so.preload "* ]] || return 0
+        if [[ "${1:-}" == ps && " $* " == *" label=aka.run="* ]]; then
+            printf '%s\n' "${*: -1}" > "$TEST_HOME/sharing-leftover-filter"
+            [[ -z "${SHARING_LEFTOVER:-}" ]] || printf '%s\n' $SHARING_LEFTOVER
+            return 0
+        fi
+        if [[ "${1:-} ${2:-}" == "rm -f" ]]; then
+            printf 'removed %s\n' "${*:3}" >> "$SHARING_LEASE_PARENT/events"
+            return 0
+        fi
+        base_docker "$@"
+    }
+    python3() {
+        if [[ "${1:-}" == */src/gpu_lease/host_audit.py ]]; then
+            [[ "${2:-}" != --check ]] || return 0
+            printf '{"t": 1, "gpus": {}}\n' > "$3/samples.jsonl"
+            printf 'sampler-started\n' >> "$SHARING_LEASE_PARENT/events"
+            exec sleep 300
+        fi
+        "$REAL_PYTHON3" "$@"
+    }
+    export -f docker base_docker python3
+    export SHARING_LEASE_PARENT TEST_HOME
+    env HOME="$IMAGE_TEST_HOME" AKA_GPU_ARCH=gfx950 AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX" \
+        GPU_IDS=0,1 AKA_GPU_LEASE_DIR="$SHARING_LEASE_PARENT" \
+        bash "$RUNNER" parallel-run --config_name "$1" \
+        > "$TEST_HOME/$2.args" 2> "$TEST_HOME/$2.err" || {
+        cat "$TEST_HOME/$2.err" >&2
+        fail "GPU-sharing parallel run failed ($2)"
+    }
+)
+}
+sharing_run "$SHARING_CONFIG" sharing
+sharing_count() {
+    awk -v line="$1" '$0 == line {n++} END {print n+0}' "$TEST_HOME/sharing.args"
+}
+# Two GPUs, two agents each: four workers, plus preflight, init and postprocess.
+[[ "$(sharing_count "--parallel-worker")" == 4 ]] || fail "GPU sharing did not start two workers per GPU"
+[[ "$(sharing_count "AGENT_KERNEL_ARENA_GPU_SHARING=2")" == 7 ]] \
+    || fail "not every container of a GPU-sharing run was told the agents per GPU"
+[[ "$(sharing_count "AGENT_KERNEL_ARENA_HOST_GPU_ID=0")" == 5 && "$(sharing_count "AGENT_KERNEL_ARENA_HOST_GPU_ID=1")" == 2 ]] \
+    || fail "GPU-sharing workers were not spread over the GPUs as worker mod GPU count"
+# Only the workers get the shim, the lease directory and the sampler's labels.
+[[ "$(grep -c ':/etc/ld.so.preload:ro$' "$TEST_HOME/sharing.args")" == 4 ]] || fail "lease shim preload mount count"
+[[ "$(grep -c ':/run/aka-gpu$' "$TEST_HOME/sharing.args")" == 4 ]] || fail "lease directory mount count"
+[[ "$(grep -c ':/run/aka-gpu/locks$' "$TEST_HOME/sharing.args")" == 4 ]] || fail "lease lock mount count"
+[[ "$(grep -c ':/run/aka-gpu/lib:ro$' "$TEST_HOME/sharing.args")" == 4 ]] || fail "lease shim mount count"
+[[ "$(grep -c ':/run/aka-gpu/audit:ro$' "$TEST_HOME/sharing.args")" == 4 ]] || fail "lease audit mount count"
+for sharing_worker in 0 1 2 3; do
+    [[ "$(sharing_count "aka.worker=${sharing_worker}")" == 1 ]] || fail "worker $sharing_worker is not labelled once"
+    [[ "$(grep -c "^AGENT_KERNEL_ARENA_GPU_LEASE_OWNER=.*/${sharing_worker}\$" "$TEST_HOME/sharing.args")" == 1 ]] \
+        || fail "worker $sharing_worker has no lease owner name"
+done
+# The run part of an owner name ends in the lease directory's random suffix, and the label the sampler
+# reads carries the same name.
+sharing_label="$(sed -n 's|^AGENT_KERNEL_ARENA_GPU_LEASE_OWNER=\(.*\)/0$|\1|p' "$TEST_HOME/sharing.args")"
+[[ "$sharing_label" == *.???????? ]] || fail "the lease owner name has no per-run suffix: $sharing_label"
+[[ "$(sharing_count "aka.run=${sharing_label}")" == 4 ]] || fail "worker labels do not carry the owner's run name"
+# When the run ends it looks for containers that still carry its label; none is left here.
+[[ "$(cat "$TEST_HOME/sharing-leftover-filter")" == "label=aka.run=${sharing_label}" ]] \
+    || fail "the run did not look for containers it left running"
+[[ "$(cat "$SHARING_LEASE_PARENT/events")" == sampler-started ]] || fail "the host sampler was not started once"
+[[ -z "$(ls -A "$SHARING_LEASE_PARENT" | grep -v '^events$')" ]] || fail "the GPU lease directory was not removed"
+grep -q "GPU sharing: 2 agents per GPU, 4 workers" "$TEST_HOME/sharing.err" || fail "GPU sharing was not announced"
+# The section alone turns the leases on: one agent per GPU, with the shim, the broker and the sampler.
+SHARING_ONE_CONFIG="$TEST_HOME/gpu-sharing-one.yaml"
+cp "$DEEPSEEK_CONFIG" "$SHARING_ONE_CONFIG"
+printf 'gpu_sharing:\n  agents_per_gpu: 1\n' >> "$SHARING_ONE_CONFIG"
+rm -f "$SHARING_LEASE_PARENT/events"
+sharing_run "$SHARING_ONE_CONFIG" sharing-one
+[[ "$(awk '$0 == "--parallel-worker" {n++} END {print n+0}' "$TEST_HOME/sharing-one.args")" == 2 ]] \
+    || fail "one leased agent per GPU did not start one worker per GPU"
+[[ "$(grep -c '^AGENT_KERNEL_ARENA_GPU_SHARING=1$' "$TEST_HOME/sharing-one.args")" == 5 ]] \
+    || fail "not every container of a leased run was told one agent per GPU"
+[[ "$(grep -c ':/etc/ld.so.preload:ro$' "$TEST_HOME/sharing-one.args")" == 2 ]] || fail "leased workers lack the shim"
+[[ "$(cat "$SHARING_LEASE_PARENT/events")" == sampler-started ]] || fail "the host sampler was not started for a leased run"
+[[ -z "$(ls -A "$SHARING_LEASE_PARENT" | grep -v '^events$')" ]] || fail "the leased run left its lease directory"
+# Containers that still carry the run's label when it ends are removed.
+rm -f "$SHARING_LEASE_PARENT/events"
+SHARING_LEFTOVER="c0ffee0001 c0ffee0002" sharing_run "$SHARING_ONE_CONFIG" sharing-leftover
+[[ "$(cat "$SHARING_LEASE_PARENT/events")" == $'sampler-started\nremoved c0ffee0001 c0ffee0002' ]] \
+    || fail "containers a GPU-sharing run left running were not removed: $(cat "$SHARING_LEASE_PARENT/events")"
+grep -q "GPU sharing: removing 2 container(s) this run left running" "$TEST_HOME/sharing-leftover.err" \
+    || fail "removing leftover containers was not announced"
+# No gpu_sharing section: nothing of the above.
+! grep -q "GPU_SHARING\|aka-gpu\|ld.so.preload\|aka.worker" "$TEST_HOME/deepseek-parallel-run.args" \
+    || fail "a run without gpu_sharing received GPU-sharing arguments"
+# Refused before any container starts where sharing cannot apply or cannot be enforced.
+SHARING_BAD_CONFIG="$TEST_HOME/gpu-sharing-bad.yaml"
+cp "$DEEPSEEK_CONFIG" "$SHARING_BAD_CONFIG"
+printf 'gpu_sharing:\n  agents_per_gpu: 2\n  pool: node\n' >> "$SHARING_BAD_CONFIG"
+if env HOME="$IMAGE_TEST_HOME" AKA_GPU_ARCH=gfx950 AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX" GPU_IDS=0,1 \
+    bash "$RUNNER" parallel-run --config_name "$SHARING_BAD_CONFIG" > "$TEST_HOME/sharing-bad.args" 2>&1; then
+    fail "an unknown gpu_sharing key was accepted"
+fi
+! grep -q -- "--parallel-worker" "$TEST_HOME/sharing-bad.args" || fail "workers started despite a bad gpu_sharing section"
+if env HOME="$IMAGE_TEST_HOME" AKA_GPU_ARCH=gfx950 AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX" GPU_IDS=0,1 \
+    AKA_GPU_LEASE_DIR="$SHARING_LEASE_PARENT" \
+    bash "$RUNNER" parallel-run --config_name "$SHARING_CONFIG" > "$TEST_HOME/sharing-nosampler.args" 2>&1; then
+    fail "GPU sharing started on a host without the kernel's per-process device memory"
+fi
+! grep -q -- "--parallel-worker" "$TEST_HOME/sharing-nosampler.args" || fail "workers started without a host sampler"
 
 echo "PASS: docker_benchmark runtime, agent-selection, and eval-tool isolation tests"

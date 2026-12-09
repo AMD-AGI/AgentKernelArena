@@ -1,0 +1,6 @@
+{
+  "version": "none",
+  "reference": "Factors turn a model's reported tokens into reference tokens (reported x factor), keyed by model-id prefix; the longest matching prefix is used. No factor has been measured yet, so the table is empty and a run has to set agent.token_budget.uncalibrated: true.",
+  "corpus_sha256": null,
+  "models": {}
+}
