@@ -25,6 +25,8 @@ SELECTED_GPU_ARCH=""
 SELECTED_IMAGE=""
 CONFIG_DOCKER_IMAGE=""
 AGENT_STATE_MOUNT_ROOT="${AKA_AGENT_STATE_MOUNT_ROOT:-/opt/aka-agent-state}"
+# Framework commands that must come before the image's own on PATH (src/runtime_env.py keeps it first).
+RUNTIME_BIN_MOUNT="/opt/aka-runtime-bin"
 DEFAULT_RUN_CONFIG="example_configs/quickstart_claude_mi300.yaml"
 # Set by host-side commands after reading the selected run config. Keep this
 # separate from REQUIRED_AGENTS because GEAK templates normalize to claude_code
@@ -1362,7 +1364,11 @@ build_docker_args() {
             ;;
     esac
     if [[ "$sdk_core_runtime" == "1" ]]; then
-        docker_args+=(-e "AKA_ROCM_SDK_CORE_RUNTIME=1")
+        # The image's own rocprofv3 entry point aborts when it is given a workload. The wrapper runs
+        # the SDK core package's profiler instead. It is mounted read-only outside the checkout: a
+        # confined agent can read it there, and nothing in the container can replace it.
+        docker_args+=(-e "AKA_ROCM_SDK_CORE_RUNTIME=1" -e "AKA_RUNTIME_BIN=${RUNTIME_BIN_MOUNT}"
+            -v "${HOST_ROOT}/src/scripts/rocm_sdk_runtime.py:${RUNTIME_BIN_MOUNT}/rocprofv3:ro")
     fi
 
     if [[ -n "$SERVING_RUNTIME_DIR" ]]; then
@@ -1657,7 +1663,7 @@ docker_exec() {
     local interactive="${1:-0}"
     shift
     build_docker_args "$interactive"
-    docker "${docker_args[@]}" -lc 'cd "$AGENT_KERNEL_ARENA_WORKDIR" && if [[ -n "${AKA_GEAK_SDK_PATH:-}" ]]; then export AKA_GEAK_SDK_PATH="${AKA_GEAK_SDK_PATH}/$(python -c "import sys; print(sys.implementation.cache_tag)")"; export PYTHONPATH="${AKA_GEAK_SDK_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ -n "${AKA_FORGE_ENGINE_CACHE:-}" ]]; then AKA_FORGE_ENGINE_PATH="$(python src/scripts/forge_runtime.py path --cache "$AKA_FORGE_ENGINE_CACHE" --revision "$AKA_FORGE_ENGINE_REVISION" --image-id "$AKA_FORGE_ENGINE_IMAGE_ID")" || exit; export AKA_FORGE_ENGINE_PATH; export PYTHONPATH="${AKA_FORGE_ENGINE_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ "${AKA_ROCM_SDK_CORE_RUNTIME:-0}" == "1" ]]; then sdk_library_path="$(python src/scripts/rocm_sdk_runtime.py --print-library-path)" && export LD_LIBRARY_PATH="$sdk_library_path" && mkdir -p /tmp/aka-runtime-bin && ln -sf "$AGENT_KERNEL_ARENA_WORKDIR/src/scripts/rocm_sdk_runtime.py" /tmp/aka-runtime-bin/rocprofv3 && export PATH="/tmp/aka-runtime-bin:$PATH"; fi && if [[ "${AGENT_KERNEL_ARENA_ISOLATED_HOME:-0}" == "1" ]]; then bash src/scripts/docker_benchmark.sh _container_prepare_worker_home; fi && exec "$@"' _ "$@"
+    docker "${docker_args[@]}" -lc 'cd "$AGENT_KERNEL_ARENA_WORKDIR" && if [[ -n "${AKA_GEAK_SDK_PATH:-}" ]]; then export AKA_GEAK_SDK_PATH="${AKA_GEAK_SDK_PATH}/$(python -c "import sys; print(sys.implementation.cache_tag)")"; export PYTHONPATH="${AKA_GEAK_SDK_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ -n "${AKA_FORGE_ENGINE_CACHE:-}" ]]; then AKA_FORGE_ENGINE_PATH="$(python src/scripts/forge_runtime.py path --cache "$AKA_FORGE_ENGINE_CACHE" --revision "$AKA_FORGE_ENGINE_REVISION" --image-id "$AKA_FORGE_ENGINE_IMAGE_ID")" || exit; export AKA_FORGE_ENGINE_PATH; export PYTHONPATH="${AKA_FORGE_ENGINE_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ "${AKA_ROCM_SDK_CORE_RUNTIME:-0}" == "1" ]]; then sdk_library_path="$(python src/scripts/rocm_sdk_runtime.py --print-library-path)" && export LD_LIBRARY_PATH="$sdk_library_path" && export PATH="${AKA_RUNTIME_BIN}:$PATH"; fi && if [[ "${AGENT_KERNEL_ARENA_ISOLATED_HOME:-0}" == "1" ]]; then bash src/scripts/docker_benchmark.sh _container_prepare_worker_home; fi && exec "$@"' _ "$@"
 }
 
 extract_config_name() {

@@ -72,7 +72,9 @@ As of 2026-11-27, no ROCm (TheRock) release up to and including 10.2 contains th
 ## SDK and profiling
 
 The runner selects SDK core libraries before starting workloads and routes
-`rocprofv3` through that same tree. Loading both the SDK developer and core copies
+`rocprofv3` through that same tree: the wrapper is mounted read-only at
+`/opt/aka-runtime-bin`, which stays ahead of the image's own entry point on
+`PATH` for the framework and for agents, confined ones included. Loading both the SDK developer and core copies
 of COMGR can abort a Python workload with duplicate LLVM registration, including
 when vLLM loads a PyTorch library before importing PyTorch. `rocprof-compute` is
 optional and absent from the base image; profiler availability is separate from

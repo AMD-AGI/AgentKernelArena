@@ -44,3 +44,37 @@ def test_missing_core_fails_closed(monkeypatch):
     monkeypatch.setattr(wrapper.importlib.util, "find_spec", lambda name: None)
     with pytest.raises(RuntimeError, match="no ROCm SDK core"):
         wrapper.runtime_environment({})
+
+
+def test_the_runtime_command_directory_stays_ahead_of_the_interpreter(tmp_path, monkeypatch):
+    from src import runtime_env
+
+    runtime_bin, python_bin = tmp_path / "runtime-bin", tmp_path / "venv" / "bin"
+    runtime_bin.mkdir()
+    python_bin.mkdir(parents=True)
+    python = python_bin / "python"
+    python.touch()
+    monkeypatch.setenv("PATH", f"/usr/bin:{runtime_bin}:{python_bin}")
+    monkeypatch.setenv(runtime_env.RUNTIME_BIN_ENV, str(runtime_bin))
+    # The image's own rocprofv3 lives beside the interpreter; the wrapper's directory must win.
+    assert runtime_env.build_subprocess_env(str(python))["PATH"].split(":") == [
+        str(runtime_bin), str(python_bin), "/usr/bin"]
+
+    monkeypatch.setenv(runtime_env.RUNTIME_BIN_ENV, str(tmp_path / "missing"))
+    assert runtime_env.build_subprocess_env(str(python))["PATH"].split(":")[0] == str(python_bin)
+    monkeypatch.delenv(runtime_env.RUNTIME_BIN_ENV)
+    assert runtime_env.build_subprocess_env(str(python))["PATH"].split(":")[0] == str(python_bin)
+
+
+def test_the_wrapper_runs_as_a_single_file_outside_the_checkout(tmp_path):
+    # The Docker runner mounts this one file as ``rocprofv3``; it may import nothing from the repository.
+    import shutil
+    import subprocess
+    import sys
+
+    mounted = tmp_path / "rocprofv3"
+    shutil.copy(wrapper.__file__, mounted)
+    result = subprocess.run([sys.executable, "-I", str(mounted), "--print-library-path"],
+                            cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0 or "no ROCm SDK core package" in result.stderr, result.stderr
+    assert "ModuleNotFoundError" not in result.stderr

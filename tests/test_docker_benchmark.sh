@@ -225,9 +225,13 @@ fi
 # valid; a retagged image is rejected.
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950)
 assert_has "AKA_ROCM_SDK_CORE_RUNTIME=1" "${args[@]}"
+# The profiler wrapper is a read-only mount outside the checkout, named to the framework.
+assert_has "AKA_RUNTIME_BIN=/opt/aka-runtime-bin" "${args[@]}"
+assert_has "$ROOT/src/scripts/rocm_sdk_runtime.py:/opt/aka-runtime-bin/rocprofv3:ro" "${args[@]}"
 for profiler_arch in gfx942 gfx1201; do
     mapfile -t args < <(run_shell_args AKA_GPU_ARCH="$profiler_arch")
     assert_not_has "AKA_ROCM_SDK_CORE_RUNTIME=1" "${args[@]}"
+    assert_not_has "AKA_RUNTIME_BIN=/opt/aka-runtime-bin" "${args[@]}"
 done
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950 AKA_DOCKER_IMAGE=custom/image:tag)
 assert_not_has "AKA_ROCM_SDK_CORE_RUNTIME=1" "${args[@]}"

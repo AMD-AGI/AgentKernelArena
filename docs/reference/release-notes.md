@@ -44,6 +44,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `agent_execution.token_budget`. The tokenizer calibration table ships empty,
   so a run sets `token_budget.uncalibrated: true` and counts each provider's
   own tokens. Other budget modes are unchanged.
+- On the MI355X image, `rocprofv3` now works for agents as it does for the
+  framework. The runner's wrapper around the ROCm SDK core profiler is mounted
+  read-only at `/opt/aka-runtime-bin` and stays first on `PATH`; before, an
+  agent's `PATH` put the image's own entry point first, which aborts when it is
+  given a workload, and a confined agent could not open the wrapper at all.
 - A confined agent gets `TMPDIR` set to a directory it can write (`/tmp` unless
   the caller names another one it may write), so programs that would create
   temporary files in `/var/tmp`, such as SQLite, no longer fail there.

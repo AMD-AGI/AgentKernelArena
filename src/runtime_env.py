@@ -6,6 +6,9 @@ from pathlib import Path
 
 
 PYTHON_ENV_VAR = "AGENT_KERNEL_ARENA_PYTHON"
+# A read-only directory of framework commands that replace broken ones of the image (the Docker
+# runner mounts it). It stays ahead of the interpreter's directory, which holds the image's own.
+RUNTIME_BIN_ENV = "AKA_RUNTIME_BIN"
 
 
 def _absolute_path(path: Path) -> Path:
@@ -36,7 +39,13 @@ def build_subprocess_env(python_path: str | None = None) -> dict[str, str]:
 
     if python_bin.exists():
         path_entries = _path_without(env.get("PATH", ""), python_bin)
-        env["PATH"] = os.pathsep.join([str(python_bin), *path_entries])
+        leading = [str(python_bin)]
+        runtime_bin = env.get(RUNTIME_BIN_ENV)
+        if runtime_bin and Path(runtime_bin).is_dir():
+            runtime_dir = _absolute_path(Path(runtime_bin))
+            path_entries = _path_without(os.pathsep.join(path_entries), runtime_dir)
+            leading.insert(0, str(runtime_dir))
+        env["PATH"] = os.pathsep.join([*leading, *path_entries])
         env[PYTHON_ENV_VAR] = str(selected_python)
 
     return env

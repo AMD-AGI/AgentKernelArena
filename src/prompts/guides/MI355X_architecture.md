@@ -108,11 +108,13 @@ datasheet and a measurement differ, both are given.
 
 Write long outputs to a file and search them.
 
-- Profiler: on this image the `rocprofv3` found on `PATH` aborts with an LLVM `CommandLine` error as soon
-  as it is given a workload. Run the ROCm SDK core package's binary instead:
-  `ROCPROF="$(python3 -c 'import _rocm_sdk_core, os; print(os.path.dirname(_rocm_sdk_core.__file__))')/bin/rocprofv3"`.
-  A profiler that aborts does not exit and keeps the GPU: start it under `timeout`.
-- Kernel times: `timeout 120 "$ROCPROF" --kernel-trace --stats --output-format csv -d prof -o run -- python3 script.py`
+- Profiler: `rocprofv3`. In a run on this image the command is a wrapper around the ROCm SDK core
+  package's profiler. The image's own entry point aborts with an LLVM `CommandLine` error as soon as it
+  is given a workload; if you see that error, call the core binary by its path:
+  `"$(python3 -c 'import _rocm_sdk_core, os; print(os.path.dirname(_rocm_sdk_core.__file__))')/bin/rocprofv3"`.
+  A profiler that aborts does not exit, not even on `SIGTERM`, and keeps the GPU: start it under
+  `timeout -k 5 <seconds>`, which kills it.
+- Kernel times: `timeout -k 5 120 rocprofv3 --kernel-trace --stats --output-format csv -d prof -o run -- python3 script.py`
   writes `prof/run_kernel_stats.csv` (one row per kernel: calls and total, average, minimum and maximum
   ns) and `prof/run_kernel_trace.csv` (one row per dispatch, with its VGPR, AGPR, SGPR, LDS and scratch
   sizes and its workgroup and grid sizes). Keep `--output-format csv`: the default database output fails
@@ -120,11 +122,12 @@ Write long outputs to a file and search them.
   and `--kernel-include-regex` does not narrow it. Options such as `--kernel`, `-k` and `--kernel-time`
   do not exist; `rocprofv3 --help` is authoritative.
 - Hardware counters: the command is
-  `"$ROCPROF" --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE --output-format csv -d pmc -o run -- python3 script.py`,
+  `timeout -k 5 120 rocprofv3 --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE --output-format csv -d pmc -o run -- python3 script.py`,
   and `rocprofv3-avail pmc-check <names>` says whether a set can share one pass (`FETCH_SIZE` and
   `WRITE_SIZE`, the KB read from and written to HBM, each need their own; names from MI300 documents may
-  not exist on gfx950). If the collection stops with `aqlprofile API table load failed`, counters are not
-  available in this container: work from the ISA and the kernel trace.
+  not exist on gfx950). If the collection aborts with `aqlprofile API table load failed`, counters are not
+  available in this container, and the profiler hangs until `timeout` kills it: work from the ISA and the
+  kernel trace.
 - Registers and LDS of any code object: `llvm-readelf --notes <file>.co` and look for `.vgpr_count`,
   `.agpr_count`, `.vgpr_spill_count`, `.group_segment_fixed_size` and `.private_segment_fixed_size`.
   `llvm-readelf` and `llvm-objdump` are not on `PATH`; they are in `$ROCM_PATH/lib/llvm/bin`. The
