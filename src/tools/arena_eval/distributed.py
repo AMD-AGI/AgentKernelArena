@@ -786,9 +786,11 @@ def _worker(job: str, role: str, action: str, rank: int, world_size: int, scratc
     # Rendezvous through the FileStore; rank-to-rank traffic stays on the loopback interface.
     os.environ.setdefault("GLOO_SOCKET_IFNAME", "lo0" if sys.platform == "darwin" else "lo")
     # ROCr's socket IPC names an abstract Unix socket after this process's PID in its PID namespace.
-    # Worker containers share the host network namespace, so two workers' ranks with the same PID
-    # collide there and hipIpcGetMemHandle fails. The legacy KFD path binds no socket. The Docker
-    # runner sets the same default; HIP has not started in this process yet, so this still applies.
+    # Host-network worker containers share one network namespace, so two workers' ranks with the
+    # same PID collide there and hipIpcGetMemHandle fails. The legacy KFD path binds no socket (it
+    # needs the DKMS amdgpu driver). The Docker runner sets the same default on gfx950, where
+    # multi-GPU tasks run, and passes AKA_HIP_IPC_LEGACY as an explicit value, which is kept here.
+    # HIP has not started in this process yet, so this still applies.
     os.environ.setdefault("HSA_ENABLE_IPC_MODE_LEGACY", "1")
     code = 0
     try:

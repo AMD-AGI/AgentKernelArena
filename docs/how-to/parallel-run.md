@@ -127,10 +127,14 @@ resources:
 ```
 
 Several groups on one node can set up their ranks' HIP IPC memory at the same
-time. The workers share the host network namespace, so the runner selects ROCr's
-legacy IPC path (`HSA_ENABLE_IPC_MODE_LEGACY=1`) in every container; the default
-socket path names its sockets by PID, and those names collide across workers.
-See [the MI355X runtime guide](../reference/mi355x-runtime.md#known-issue-hip-ipc-sockets-across-host-network-workers).
+time. Privileged workers, and workers started with `AKA_DOCKER_NETWORK=host`,
+share the host network namespace. ROCr's default socket IPC path names its
+sockets by the PID inside each container, and those names collide across such
+workers. On gfx950 the runner therefore selects ROCr's legacy IPC path
+(`HSA_ENABLE_IPC_MODE_LEGACY=1`) in every container. That path needs the DKMS
+`amdgpu` driver; on a host with the in-tree driver, set `AKA_HIP_IPC_LEGACY=0`
+and run one multi-GPU group per node. See
+[the MI355X runtime guide](../reference/mi355x-runtime.md#known-issue-hip-ipc-sockets-across-host-network-workers).
 
 ## Share a GPU between agents
 

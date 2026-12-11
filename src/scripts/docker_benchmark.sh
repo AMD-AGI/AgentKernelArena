@@ -100,6 +100,9 @@ Environment overrides:
                          0 uses Docker's default capabilities, seccomp, IPC and network.
   AKA_DOCKER_NETWORK      Optional worker network: host, bridge or none, independently
                          of privileged mode. Unset preserves the existing network.
+  AKA_HIP_IPC_LEGACY      HSA_ENABLE_IPC_MODE_LEGACY for every container: 1 selects ROCr's
+                         legacy KFD IPC (needs the DKMS amdgpu driver), 0 its socket IPC.
+                         Unset: 1 on gfx950, the image's default elsewhere.
   AKA_GPU_LEASE_DIR       Parent directory of the lease directory of a GPU-sharing
                          parallel-run (a gpu_sharing section). Default /tmp;
                          must be on a local filesystem.
@@ -1377,12 +1380,6 @@ build_docker_args() {
         -e "AGENT_KERNEL_ARENA_DOCKER=1"
         -e "AGENT_KERNEL_ARENA_WORKDIR=${CONTAINER_WORKDIR}"
         -e "AGENT_KERNEL_ARENA_GPU_ARCH=${SELECTED_GPU_ARCH}"
-        # ROCr's socket IPC binds an abstract Unix socket named after the
-        # process's PID in its PID namespace. Workers share the host network
-        # namespace, where two workers' ranks with equal PIDs collide and
-        # hipIpcGetMemHandle fails. The legacy KFD IPC path binds no socket.
-        # Every container uses it, so all runs share one IPC path.
-        -e "HSA_ENABLE_IPC_MODE_LEGACY=1"
         # Bind ordinary runs as well as tool-enabled runs to their selected
         # runtime. Materialization and session resume compare this identity.
         -e "AKA_SCORING_IMAGE_REFERENCE=$scoring_image_reference"
@@ -1392,6 +1389,22 @@ build_docker_args() {
         -e "PATH=${runtime_path}"
         -w "$CONTAINER_WORKDIR"
     )
+
+    # ROCr's socket IPC binds an abstract Unix socket named after the process's
+    # PID in its PID namespace. Workers on the host network share one network
+    # namespace, where two workers' ranks with equal PIDs collide and
+    # hipIpcGetMemHandle fails (issue #166). The legacy KFD IPC path binds no
+    # socket, but it needs the DKMS amdgpu driver. Multi-GPU tasks run only on
+    # gfx950, so only gfx950 defaults to it; AKA_HIP_IPC_LEGACY overrides that.
+    local hip_ipc_legacy="${AKA_HIP_IPC_LEGACY:-}"
+    if [[ -z "$hip_ipc_legacy" && "$SELECTED_GPU_ARCH" == "gfx950" ]]; then
+        hip_ipc_legacy=1
+    fi
+    case "$hip_ipc_legacy" in
+        "") ;;
+        0|1) docker_args+=(-e "HSA_ENABLE_IPC_MODE_LEGACY=$hip_ipc_legacy") ;;
+        *) die "AKA_HIP_IPC_LEGACY must be 0 or 1" ;;
+    esac
 
     local sdk_core_runtime="$EVAL_TOOL_SCORING_SDK_RUNTIME"
     case "$scoring_image_reference" in
