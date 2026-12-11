@@ -69,6 +69,41 @@ As of 2026-11-27, no ROCm (TheRock) release up to and including 10.2 contains th
   [earlier runtime qualification record](runtime-upgrade-qualification.md) shows the procedure used for a previous
   image change.
 
+## Known issue: HIP IPC sockets across host-network workers
+
+The ROCr runtime in this image exports HIP IPC memory through a socket server by default. The server binds an
+abstract Unix socket named `hsa<pid>`, where `<pid>` is the PID inside the process's PID namespace. Abstract sockets
+are scoped to the network namespace. Privileged worker containers, and workers started with
+`AKA_DOCKER_NETWORK=host`, share the host's network namespace while each has its own PID namespace; unprivileged
+workers on Docker's default network each have their own network namespace. Two host-network workers on one node,
+for example two TP4 groups of a parallel run, often spawn ranks with equal PIDs, and the second bind fails.
+`hipIpcGetMemHandle` then reports `invalid argument`
+([#166](https://github.com/AMD-AGI/AgentKernelArena/issues/166),
+[ROCm/rocm-systems#16886](https://github.com/ROCm/rocm-systems/issues/16886)).
+
+- **Runner setting:** on gfx950, where multi-GPU tasks run, every worker container sets
+  `HSA_ENABLE_IPC_MODE_LEGACY=1`, which selects ROCr's legacy KFD IPC path; it binds no socket. Other architectures
+  keep the image's default. `AKA_HIP_IPC_LEGACY=1` or `AKA_HIP_IPC_LEGACY=0` on the host sets the variable for every
+  container of a run on any architecture. The multi-GPU rank launcher applies the legacy default to its ranks
+  unless the variable is already set, so the evaluator does not depend on the runner for it and keeps a value the
+  runner passes.
+- **Driver requirement:** the legacy path exports memory through the KFD IPC ioctls of the DKMS `amdgpu` driver
+  (`amdgpu-dkms`). The in-tree kernel driver does not have them, so with legacy IPC every `hipIpcGetMemHandle`
+  fails there ([vllm-project/vllm#61055](https://github.com/vllm-project/vllm/issues/61055),
+  [ROCm/rocm-systems#282](https://github.com/ROCm/rocm-systems/issues/282)). On a gfx950 host with the in-tree
+  driver, set `AKA_HIP_IPC_LEGACY=0`, and do not run two host-network groups of multi-GPU tasks on one node.
+- **Failure kind:** if the symmetric peer memory still cannot be set up, the action fails with failure kind
+  `environment`. The ranks set up that memory before they load the action's baseline or candidate code.
+- **Outside scoring:** an agent's own multi-process HIP IPC code (for example RCCL) in a worker inherits the
+  container's setting. Socket-mode processes in host-network containers on one node can collide with each other;
+  legacy-mode processes bind no socket.
+- **Serving containers:** serving evaluation containers also use the host network and do not set the variable. Two
+  TP4 serving groups on one node may collide in the same way; this has not been reproduced
+  ([#171](https://github.com/AMD-AGI/AgentKernelArena/issues/171)).
+- **Image update:** ROCr's default IPC mode has changed more than once upstream. Check this setting at every image
+  change, and remove it once the image's ROCr no longer derives the socket name from the namespace PID alone
+  (ROCm/rocm-systems#16886).
+
 ## SDK and profiling
 
 The runner selects SDK core libraries before starting workloads and routes
