@@ -118,8 +118,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - Several runs can share one Slurm allocation, each on its own GPUs
   (`AKA_SLURM_GPUS`, `AKA_CONTAINER_HOME`, `AKA_CACHE_SUFFIX`). See
   [Run on Slurm/Spur GPU nodes](../how-to/slurm-run.md).
-- The QA rubric is `2026-12-10.1` (adds `QA-PYTORCH-BASELINE` and the review's
-  counterexample language).
+- The QA rubric stays `2026-12-01.2`. `QA-PYTORCH-BASELINE` and the review's
+  counterexample language change only audits of tasks with a PyTorch or
+  TileLang baseline: no existing task has a PyTorch baseline, and one has a
+  TileLang baseline.
 
 - The amortized timing's consistency bound measures the single-call reference
   on the timed draws a second time before it fails a case, and the lower of the

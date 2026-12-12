@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-RUBRIC_VERSION = "2026-12-10.1"
+RUBRIC_VERSION = "2026-12-01.2"
 BLOCKING = "blocking"
 WARNING = "warning"
 # QA-TIMING-FLOOR of a single-GPU task, in amortized cold-cache time.
