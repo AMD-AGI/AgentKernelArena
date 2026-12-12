@@ -118,12 +118,14 @@ def check(task_dir: Path, *, smoke_limit: int) -> dict:
                 result["errors"].append(f"baseline holds a file that is not UTF-8 source text: {exc}")
         else:
             result["warnings"].append(f"{baseline_language} baseline: no candidate-path positive control")
-        from agents.qa_auditor.deterministic import check_package, check_provenance, check_reference
+        from agents.qa_auditor.deterministic import (check_package, check_provenance, check_pytorch_baselines,
+                                                     check_reference)
 
         findings: list = []
         check_package(workspace, findings)
         check_reference(workspace, contract.raw, findings)
         check_provenance(workspace, contract.raw, findings)
+        check_pytorch_baselines(workspace, contract.raw, findings)
         for finding in findings:
             result["errors"].append(f"{finding.check_id}: {finding.detail}")
         if not (task_dir / "README.md").is_file():

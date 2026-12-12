@@ -368,6 +368,15 @@ def evaluate_kernel(
                     if avg_speedup > 0:
                         results['average_speedup'] = avg_speedup
                         log.info(f"Average speedup: {avg_speedup:.2f}x")
+                        pytorch_cases = _pytorch_baseline_cases(valid_baseline_cases)
+                        if pytorch_cases:
+                            results['pytorch_baseline_speedup'] = calculate_average_speedup(
+                                pytorch_cases, valid_optimized_cases, logger, require_complete_match=True,
+                                weights=case_weights)
+                            log.info(f"Speedup over the PyTorch baseline: "
+                                     f"{results['pytorch_baseline_speedup']:.2f}x")
+                        elif (task_config.get("contract") or {}).get("baseline_language") == "pytorch":
+                            results['pytorch_baseline_speedup'] = avg_speedup
                     else:
                         error_msg = (
                             "Cannot calculate speedup because baseline and optimized "
@@ -476,8 +485,24 @@ def _mean_cases(runs: List[List[TestCaseResult]]) -> List[TestCaseResult]:
             raise ValueError(f"Case {case.test_case_id} changed timing method between runs")
         metadata = dict(case.metadata)
         metadata["round_times_ms"] = times
+        secondary = [rows[case.test_case_id].metadata.get("pytorch_baseline") for rows in by_id]
+        metadata.pop("pytorch_baseline", None)
+        if all(secondary):
+            pytorch_times = [row["execution_time_ms"] for row in secondary]
+            metadata["pytorch_baseline"] = {**secondary[0], "round_times_ms": pytorch_times,
+                                            "execution_time_ms": sum(pytorch_times) / len(pytorch_times)}
         merged.append(TestCaseResult(case.test_case_id, case.shape, sum(times) / len(times), metadata))
     return merged
+
+
+def _pytorch_baseline_cases(baseline_cases: List[TestCaseResult]) -> Optional[List[TestCaseResult]]:
+    """The PyTorch baseline's times, measured beside every baseline case, or None."""
+    rows = [case.metadata.get("pytorch_baseline") for case in baseline_cases]
+    if not rows or not all(rows):
+        return None
+    # The PyTorch timing's own method and cache identity replace the baseline's.
+    return [TestCaseResult(case.test_case_id, case.shape, row["execution_time_ms"], {**case.metadata, **row})
+            for case, row in zip(baseline_cases, rows)]
 
 
 def _session_check(session: "TaskSession", action: str) -> Tuple[bool, Optional[str]]:
@@ -696,7 +721,7 @@ def write_task_result(
         'interleaved_statistics',
         'process_sweep', 'candidate_verification', 'pass_verification', 'case_weights',
         # Schema-v3 per-round case times: the task value is computed from their per-case means.
-        'interleaved_rounds',
+        'interleaved_rounds', 'pytorch_baseline_speedup',
     ):
         if field in evaluation_results:
             task_result[field] = evaluation_results[field]

@@ -232,7 +232,8 @@ def _contract(mutable=()):
     checked = ("y", "idx") + tuple(mutable)
     return types.SimpleNamespace(mutable=tuple(mutable), checked_tensors=checked, element_order="fixed",
                                  compare={name: {"bound": "exact"} for name in checked},
-                                 timing={"warmup": 2, "repetition": 4}, distributed=None)
+                                 timing={"warmup": 2, "repetition": 4}, distributed=None,
+                                 pytorch_baseline=None)
 
 
 def _inputs(seed, mutable):
@@ -867,3 +868,103 @@ def test_a_multi_gpu_rank_takes_the_synchronized_single_call_path(monkeypatch):
                         lambda contract, role, rank: seen.append((role, rank)) or {"status": "PASS"})
     assert evaluate.performance_action(contract, "candidate", rank="rank-0") == {"status": "PASS"}
     assert seen == [("candidate", "rank-0")]
+
+
+def _secondary(monkeypatch, call):
+    """A PyTorch baseline beside the baseline: the baseline role loads it, the candidate role never."""
+    loaded = []
+
+    def load(contract, role):
+        loaded.append(role)
+        return call if role == "baseline" else None
+
+    monkeypatch.setattr(evaluate, "_pytorch_baseline_call", load)
+    return loaded
+
+
+def test_the_pytorch_baseline_is_timed_with_the_baseline_method_on_the_same_draws(helper, draws, monkeypatch):
+    from src.measurement import cold_cache_identity
+
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+    pytorch_calls = []
+
+    def eager(x, y, idx):
+        pytorch_calls.append(1)
+        _honest(x, y, idx)
+
+    assert _secondary(monkeypatch, eager) == []
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS", report
+    row = report["cases"][0]
+    secondary = row["metadata"]["pytorch_baseline"]
+    assert pytorch_calls
+    assert secondary["benchmark_method"] == row["benchmark_method"] == "cuda_graph_cold_cache_amortized"
+    assert secondary["execution_time_ms"] == pytest.approx(PER_CALL)
+    assert secondary["single_call_cold_ms"] == pytest.approx(SPANS["single"])
+    assert secondary["single_call_timed_draws_samples"] == row["metadata"]["single_call_timed_draws_samples"]
+    assert secondary["reference_control_undetected_calls"] == 0
+    # The same timing identity (method, policy, flush and calls per replay) as the baseline's.
+    assert cold_cache_identity(secondary) == cold_cache_identity(row["metadata"], row["benchmark_method"])
+    # Both implementations ran the case's same 32 timed draws.
+    assert len(draws) == 64 and draws[:32] == draws[32:]
+
+
+def test_a_failing_pytorch_baseline_fails_the_baseline_case(helper, draws, monkeypatch):
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+
+    def wrong(x, y, idx):
+        _honest(x, y, idx)
+        y.add_(1)
+
+    _secondary(monkeypatch, wrong)
+    report = evaluate.performance_action(contract, "baseline")
+    row = report["cases"][0]
+    assert report["status"] == "FAIL" and row["status"] == "FAIL"
+    assert row["failure_kind"] == "numerical_mismatch"
+    assert row["metadata"]["pytorch_baseline"]["measured_output_failures"]
+
+    def raises(x, y, idx):
+        raise RuntimeError("not capturable")
+
+    _secondary(monkeypatch, raises)
+    row = evaluate.performance_action(contract, "baseline")["cases"][0]
+    assert row["failure_kind"] == "execution_error" and row["metadata"]["implementation"] == "pytorch_baseline"
+
+
+def test_the_candidate_role_does_not_time_the_pytorch_baseline(helper, draws, monkeypatch):
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+    loaded = _secondary(monkeypatch, lambda **kwargs: pytest.fail("the candidate timed the PyTorch baseline"))
+    report = evaluate.performance_action(contract, "candidate")
+    assert report["status"] == "PASS", report
+    assert loaded == ["candidate"] and "pytorch_baseline" not in report["cases"][0]["metadata"]
+
+
+def test_performance_actions_of_single_gpu_tasks_get_a_longer_deadline():
+    """Amortized timing makes a performance action several times as long as the single-call method's: a slow,
+    nondeterministic eager baseline (1.2 s per call, K = 4, a full check of every call) used 3596 s of the
+    3600 s default. A single-GPU task's performance actions get PERFORMANCE_TIMEOUT_FACTOR x timeout_s; the
+    other actions, and every action of a multi-GPU task, keep timeout_s."""
+    from src.task_contract import PERFORMANCE_TIMEOUT_FACTOR, load_task_contract, package_files
+    from src.task_spec import TaskSpec
+
+    def timeouts(task_id: str, language: str) -> dict:
+        root = Path(__file__).resolve().parents[1] / "tasks" / task_id
+        config = load_task_contract(root / "task.yaml", task_id=task_id).execution_config(language,
+                                                                                            package_files(root))
+        return {(a.role, a.action): a.timeout_s for a in TaskSpec.from_mapping(config, task_id=task_id).actions}
+
+    single = timeouts("triton/normalization/rms_norm/bf16_h8192", "triton")
+    assert single[("baseline", "performance")] == single[("candidate", "performance")] \
+        == PERFORMANCE_TIMEOUT_FACTOR * 3600
+    assert {t for (_, action), t in single.items() if action != "performance"} == {3600}
+    multi = timeouts("flydsl/other/deepseek_v41_flash_attention_front/tp4", "flydsl")
+    assert set(multi.values()) == {3600}

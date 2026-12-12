@@ -40,15 +40,17 @@ tasks/<baseline_language>/<category>/<operator>/<scenario>/
   reference.py
   inputs.py            # optional
   baseline/
-    kernel.py          # Triton, Gluon, FlyDSL, TileLang or asm baseline
+    kernel.py          # Triton, Gluon, FlyDSL, TileLang, asm or PyTorch baseline
     kernel.hip         # or a HIP baseline (plus headers)
     *.s, *.co          # asm only: assembly sources and hash-pinned vendored code objects
     LICENSE            # when the upstream license is not Apache-2.0
+  pytorch_baseline/    # optional: a PyTorch implementation timed beside a kernel baseline
+    kernel.py
   README.md
 ```
 
 `<baseline_language>` is the task's `baseline.language` (`triton`, `gluon`,
-`hip`, `flydsl`, `asm` or `tilelang`). It records what the vendored baseline is written
+`hip`, `flydsl`, `asm`, `tilelang` or `pytorch`). It records what the vendored baseline is written
 in, not what a candidate must use: every target language can optimize every
 task. `<category>` is the task's `operator.category`, one of: activation,
 attention, convolution, elementwise, embedding, gemm, kv_cache, moe,
@@ -91,7 +93,7 @@ interface:
 distributed: {...}                       # optional: a multi-GPU task (see "Multi-GPU tasks")
 reference: {file: reference.py, symbol: reference}
 baseline:
-  language: triton                       # triton | gluon | hip | flydsl | asm | tilelang
+  language: triton                       # triton | gluon | hip | flydsl | asm | tilelang | pytorch
   entry: baseline/kernel.py              # baseline/kernel.hip for HIP
   provenance:
     source: vllm-project/vllm
@@ -99,6 +101,14 @@ baseline:
     path: vllm/model_executor/layers/batch_invariant.py
     license: Apache-2.0
     modifications: Wrapped in the run() interface.
+pytorch_baseline:                        # optional; not with baseline.language: pytorch
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: v5.0.0
+    path: src/transformers/models/llama/modeling_llama.py
+    license: Apache-2.0
+    modifications: LlamaRMSNorm.forward as a run() writing into out.
 compare:
   out: {bound: baseline_relative}        # one entry per output and mutable input
 workloads: workloads.json
@@ -230,6 +240,25 @@ non-finite or unwritten element, and SQNR against the reference of at least
 `baseline_min_sqnr_db` (default 25 dB). Without it a wrong baseline would loosen
 every candidate's bound.
 
+### Census metadata
+
+Tasks imported by AKA-Census, which records the kernels that open models run in
+serving and training, add a `census` block saying where the task came from. The
+framework validates the block and does not act on it.
+
+```yaml
+census:
+  subset: model                 # serve | model | fi
+  models: [glm_4_7]             # Census model names
+  phase: train                  # prefill | decode | train
+  direction: backward           # forward (default) | backward, train only
+  block: model.layers.3.mlp     # optional: the module the kernel was recorded from
+```
+
+`serve` and `model` tasks need `models` and `phase`. An `fi` task names the
+FlashInfer Trace definition it was imported from (`definition:
+fused_add_rmsnorm_h7168`); `models` and `phase` are optional there.
+
 ## `reference.py`
 
 ```python
@@ -284,6 +313,48 @@ The baseline is the code a candidate must beat. **All of it lives in the task.**
 When the run's target language equals the baseline's, the candidate starts as a
 copy of the baseline, so the baseline must also satisfy the candidate rules
 below. The QA auditor checks this.
+
+### PyTorch baselines
+
+A PyTorch implementation of the operator is the model code a kernel replaces,
+so its speedup is the one a model sees. A task carries one in either of two ways:
+
+- **Beside a kernel baseline** (`pytorch_baseline:`). The production kernel
+  stays the baseline: it sets the speedup, the score and the
+  `baseline_relative` bound. The baseline's correctness and performance actions
+  also check `pytorch_baseline/kernel.py` with the baseline sanity rule and time
+  it, case by case, exactly as they time the baseline: amortized cold-cache
+  CUDA-graph timing on the same draws, with the same flush, warm-up and
+  repetitions, single-call samples and consistency bound, and every measured
+  output checked. Its time is recorded under the baseline case's
+  `metadata.pytorch_baseline`; if it fails, the baseline case fails. The final
+  evaluation remeasures it in each baseline round, and `task_result.yaml`
+  reports `pytorch_baseline_speedup`: the candidate's speedup over the PyTorch
+  times, computed like the score (geometric mean, or the serving-weighted
+  speedup of a weighted task). Use this whenever a production kernel exists.
+  A multi-GPU task (`distributed`) cannot declare one: its ranks' synchronized
+  timing has no secondary implementation.
+- **As the baseline** (`baseline.language: pytorch`, filed under
+  `tasks/pytorch/`). Use this only when no production kernel exists or its
+  license forbids vendoring it. The speedup is then over PyTorch, and
+  `pytorch_baseline_speedup` equals it. A PyTorch baseline is never a starting
+  candidate, so the audit has no candidate-path positive control
+  (`QA-POSITIVE-UNAVAILABLE`).
+
+Either way the implementation is eager PyTorch and the standard library:
+
+- no `torch.compile`, `torch.ops`, `torch._C`, `torch.library`, Triton or
+  production packages, and only Python source (plus `LICENSE` or `README`) in
+  its directory;
+- graph-capturable: no host synchronization (`.item()`, `nonzero`, boolean
+  masks), or the cold-cache timing fails (a failed capture also leaves the
+  later cases of that action unmeasured). Route MoE tokens with fixed-shape
+  operations (for example `torch._grouped_mm` over sorted tokens), not
+  per-expert Python loops.
+
+The QA auditor checks the imports and the timing method (`QA-PYTORCH-BASELINE`,
+`QA-TIMING-METHOD`). Record its provenance like the baseline's; model code from
+Hugging Face Transformers or Diffusers is Apache-2.0.
 
 ## `workloads.json`
 
@@ -553,6 +624,9 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   sample. A 10-sample single-call cold-cache median is recorded as
   `single_call_cold_ms`. See the
   [benchmark methodology](../reference/benchmark-methodology.md#schema-v3-kernel-tasks).
+- **Deadlines.** Each action must finish within `timeout_s` (a top-level `task.yaml` key, default
+  3600 s). A single-GPU task's performance actions get four times that: they time up to 32 calls per
+  sample and check every call, fully whenever an implementation's outputs are not bitwise reproducible.
 - **Scoring.** The per-case speedup is baseline time over candidate time; the
   task's speedup is their geometric mean. For a weighted task it is the
   serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`; `baseline_perf.yaml` and
@@ -560,7 +634,9 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   records `case_weights`. Any failed correctness case scores 0. The final
   evaluation remeasures the baseline next to the candidate in alternating
   runs and scores each case's mean; `task_result.yaml` records those runs'
-  case times as `interleaved_rounds`.
+  case times as `interleaved_rounds`. A task with a `pytorch_baseline` also
+  reports the candidate's speedup over it (`pytorch_baseline_speedup`, from the
+  same runs and with the same case weights); that number never sets the score.
 - **Sanitizers.** On MI355X the final evaluation also runs the default
   sanitizers between correctness and performance (see
   [Default sanitizers for schema-v3 tasks](use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).
@@ -575,7 +651,8 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
 Some production kernels do their tensor-parallel collective inside the kernel:
 every rank stores partial results into its peers' buffers over XGMI and polls
 its own buffer. An optional `distributed` block makes a task run on several GPUs
-of one node. Without it a task is single-GPU, exactly as above.
+of one node. Without it a task is single-GPU, exactly as above. A multi-GPU
+task cannot also declare a `pytorch_baseline`.
 
 ```yaml
 distributed:

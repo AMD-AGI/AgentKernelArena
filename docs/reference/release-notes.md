@@ -95,6 +95,32 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `shm_open: Permission denied`, and Python `multiprocessing` queues and
   PyTorch DataLoader workers raised `PermissionError`. The rest of `/dev` stays
   closed apart from the terminal, null/random and GPU device nodes.
+- Kernel tasks can take an eager PyTorch implementation as their baseline
+  (`baseline.language: pytorch`, under `tasks/pytorch/`) when no production
+  kernel exists, and a kernel-language task can time a PyTorch implementation
+  beside its baseline (`pytorch_baseline/`), reported as
+  `pytorch_baseline_speedup` without changing the score. The new blocking QA
+  check `QA-PYTORCH-BASELINE` keeps such code to eager PyTorch and the standard
+  library. See [Task definition, schema, and authoring](../how-to/add-task.md).
+- A task may carry a `census` block recording the model and module an
+  AKA-Census task was taken from; the framework validates it and does not act
+  on it.
+- A single-GPU task's performance actions get four times its `timeout_s`
+  (default 3600 s). Amortized timing checks every timed call, fully whenever an
+  implementation's outputs are not bitwise reproducible; a slow eager backward
+  baseline used 3596 s of the 3600 s deadline.
+- The QA review asks for counterexamples in the candidate's language. For a
+  PyTorch or TileLang baseline it asked for that language, which the candidate
+  rules reject, so `QA-COUNTEREXAMPLE` could never fire on such tasks.
+- A sanitizer lane's failure keeps its kind (`environment`, `unsupported`,
+  ...) instead of `execution_error`: the lane runner imported the evaluator a
+  second time, whose `ActionFailure` the runner did not catch.
+- Several runs can share one Slurm allocation, each on its own GPUs
+  (`AKA_SLURM_GPUS`, `AKA_CONTAINER_HOME`, `AKA_CACHE_SUFFIX`). See
+  [Run on Slurm/Spur GPU nodes](../how-to/slurm-run.md).
+- The QA rubric is `2026-12-10.1` (adds `QA-PYTORCH-BASELINE` and the review's
+  counterexample language).
+
 - The amortized timing's consistency bound measures the single-call reference
   on the timed draws a second time before it fails a case, and the lower of the
   two references decides (`single_call_timed_draws_first_ms` and

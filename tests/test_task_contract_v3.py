@@ -207,6 +207,26 @@ def test_provenance_and_baseline_entry_are_required():
         _validate(bad, workloads)
 
 
+def test_census_block_names_its_subset_models_and_phase():
+    raw, workloads = _raw()
+    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "train", "direction": "backward",
+                     "block": "model.layers.3.mlp"}
+    _validate(raw, workloads)
+    raw["census"] = {"subset": "fi", "definition": "fused_add_rmsnorm_h7168"}
+    _validate(raw, workloads)
+    for census, message in [
+        ({"subset": "bench"}, "census.subset"),
+        ({"subset": "serve", "models": ["kimi_k2_5"]}, "census.phase is required"),
+        ({"subset": "model", "models": [], "phase": "decode"}, "nonempty list"),
+        ({"subset": "model", "models": ["glm_4_7"], "phase": "decode", "direction": "backward"}, "train phase"),
+        ({"subset": "serve", "models": ["glm_5_2"], "phase": "decode", "definition": "x"}, "only the fi subset"),
+        ({"subset": "fi"}, "census.definition"),
+    ]:
+        raw["census"] = census
+        with pytest.raises(TaskConfigError, match=message):
+            _validate(raw, workloads)
+
+
 def test_seeds_are_framework_derived_and_distinct():
     seeds = case_seeds(PILOT_ID, "t1")
     assert seeds == case_seeds(PILOT_ID, "t1")

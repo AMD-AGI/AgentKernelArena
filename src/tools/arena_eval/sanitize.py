@@ -75,6 +75,11 @@ CAPTURE_MAX_BYTES = 256 << 20
 
 
 def _evaluate():
+    # ``python -m _aka_eval.evaluate`` runs the evaluator as ``__main__``; importing it again would give a
+    # second module whose ActionFailure run() does not catch, so a lane's failure kind became execution_error.
+    main = sys.modules.get("__main__")
+    if getattr(getattr(main, "__spec__", None), "name", None) == f"{__package__}.evaluate":
+        return main
     from . import evaluate
 
     return evaluate

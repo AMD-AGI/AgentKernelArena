@@ -619,6 +619,18 @@ def test_action_errors_keep_their_cause_and_the_review_prompt_gets_no_free_form_
     assert secret not in prompt and "execution_error" in prompt and "c0" in prompt
 
 
+@pytest.mark.parametrize("baseline, target", [("triton", "triton"), ("pytorch", "triton"), ("hip", "hip")])
+def test_review_asks_for_counterexamples_in_the_candidate_language(tmp_path, baseline, target):
+    """verify_counterexample runs a counterexample as the candidate: a PyTorch baseline's review asks for the
+    target language, which the candidate rules accept, not for PyTorch, which they reject."""
+    context = _context()
+    context["task_config"] = {"contract": {"baseline_language": baseline, "target_language": target}}
+    prompt = review.build_prompt(task_id=PILOT_ID, workspace=tmp_path, context=context, deterministic=[],
+                                 controls=None)
+    assert f"a complete candidate solution in {target} that" in prompt
+    assert f"baseline/ ({baseline})" in prompt
+
+
 def test_no_model_prompt_receives_free_form_initial_failure_text(tmp_path):
     """The QA review prompt and both quality-loop repair prompts show a QA-INITIAL finding's failed cases
     without their reasons or the framework's error text; the report keeps them."""
