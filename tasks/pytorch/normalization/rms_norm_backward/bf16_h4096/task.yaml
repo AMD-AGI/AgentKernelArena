@@ -1,0 +1,67 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the bfloat16 RMSNorm of the Qwen3-VL-8B text model (Transformers
+  Qwen3VLTextRMSNorm, hidden size 4096), y = gamma * x * rsigma with rsigma = rsqrt(mean(x^2) + 1e-6) per token, given
+  the forward's per-token rsigma (float32) and the output gradient dy. dx = rsigma * (dy * gamma - x_hat * mean(dy *
+  gamma * x_hat)) with x_hat = x * rsigma, over the hidden axis, rounded to bfloat16; dgamma = sum over tokens of dy *
+  x_hat, rounded to bfloat16, the gamma dtype. The epsilon is fixed at 1e-6 (the model's rms_norm_eps).
+operator:
+  name: rms_norm_backward
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 262144, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Normalized width (the model's hidden size).}
+  inputs:
+    dy:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: std 2^-20 or 2^-8 (a per-draw coin), radial and tiny rows
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-token and per-channel scales and means, outlier and massive channels
+    gamma:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: log-normal spread, near-zero, negative and large channels
+    rsigma:
+      kind: tensor
+      shape: [n_tokens]
+      dtype: float32
+      distribution: {kind: generator}  # inputs.py: rsqrt(mean(x^2) + 1e-6) in float32, as the forward computes it
+  outputs:
+    dx: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    dgamma: {shape: [hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_vl/modeling_qwen3_vl.py
+    license: Apache-2.0
+    modifications: >-
+      Qwen3VLTextRMSNorm.forward (lines 427-432 of the class at lines 417-435) as a function of the input and the
+      module's weight, with the variance_epsilon of the Qwen3-VL-8B text config (rms_norm_eps 1e-6) as a constant.
+      run() makes the input and the weight autograd leaves, takes the backward with torch.autograd.grad through that
+      forward and copies both gradients into the preallocated outputs. Like the module's autograd graph, it computes
+      rsigma from x and does not read the rsigma input.
+compare:
+  dx: {bound: baseline_relative, k: 8, max_violation_fraction: 3.82e-6}
+  dgamma: {bound: baseline_relative, k: 8}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
+census:
+  subset: model
+  models: [qwen3_vl_8b]
+  phase: train
+  direction: backward
+  block: Qwen3VLTextRMSNorm

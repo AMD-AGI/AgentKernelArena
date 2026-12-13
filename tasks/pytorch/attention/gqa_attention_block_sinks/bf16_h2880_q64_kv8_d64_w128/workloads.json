@@ -1,0 +1,369 @@
+{
+  "description": "Training micro-batches of GPT-OSS-120B (batch 1-48 sequences of 1-8192 tokens) through a sliding-window attention layer. Performance cases span 128 to 131072 tokens; larger and boundary shapes are correctness-only.",
+  "cases": [
+    {
+      "id": "b2_s3",
+      "axes": {
+        "batch": 2,
+        "seq_len": 3
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "training micro-batch of short sequences"
+    },
+    {
+      "id": "b1_s1",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one token: both axes at their minimum"
+    },
+    {
+      "id": "b48_s1",
+      "axes": {
+        "batch": 48,
+        "seq_len": 1
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch maximum, one-token sequences"
+    },
+    {
+      "id": "b4_s2",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "two-token sequences"
+    },
+    {
+      "id": "b48_s33",
+      "axes": {
+        "batch": 48,
+        "seq_len": 33
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch maximum, short sequences"
+    },
+    {
+      "id": "b2_s127",
+      "axes": {
+        "batch": 2,
+        "seq_len": 127
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "sequences one token shorter than the sliding window"
+    },
+    {
+      "id": "b2_s128",
+      "axes": {
+        "batch": 2,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "sequences exactly as long as the sliding window"
+    },
+    {
+      "id": "b3_s129",
+      "axes": {
+        "batch": 3,
+        "seq_len": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one key past the sliding window"
+    },
+    {
+      "id": "b2_s255",
+      "axes": {
+        "batch": 2,
+        "seq_len": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of two windows"
+    },
+    {
+      "id": "b3_s257",
+      "axes": {
+        "batch": 3,
+        "seq_len": 257
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of two windows"
+    },
+    {
+      "id": "b5_s1000",
+      "axes": {
+        "batch": 5,
+        "seq_len": 1000
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "not a power of two nor a multiple of 16"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample, the shortest sequence"
+    },
+    {
+      "id": "b1_s512",
+      "axes": {
+        "batch": 1,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample"
+    },
+    {
+      "id": "b1_s2048",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample"
+    },
+    {
+      "id": "b1_s4093",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "Census v2 training inventory point (batch 1, 4093 tokens)"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample, the longest sequence"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, 8192 tokens"
+    },
+    {
+      "id": "b16_s512",
+      "axes": {
+        "batch": 16,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, 8192 tokens"
+    },
+    {
+      "id": "b48_s128",
+      "axes": {
+        "batch": 48,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, the batch maximum"
+    },
+    {
+      "id": "b8_s4096",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch"
+    },
+    {
+      "id": "b48_s1024",
+      "axes": {
+        "batch": 48,
+        "seq_len": 1024
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, the batch maximum"
+    },
+    {
+      "id": "b48_s2048",
+      "axes": {
+        "batch": 48,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, the batch maximum"
+    },
+    {
+      "id": "b16_s8192",
+      "axes": {
+        "batch": 16,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch"
+    },
+    {
+      "id": "b3_s4093",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of any power-of-two tile, batched"
+    },
+    {
+      "id": "b32_s8128",
+      "axes": {
+        "batch": 32,
+        "seq_len": 8128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "260096 tokens: [tokens, 64 heads, 129] window logits stay below 2^31 elements"
+    },
+    {
+      "id": "b1_s4095",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4095
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of any power-of-two tile"
+    },
+    {
+      "id": "b33_s7944",
+      "axes": {
+        "batch": 33,
+        "seq_len": 7944
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "262152 tokens: [tokens, 64 heads, 128] window logits pass 2^31 elements"
+    },
+    {
+      "id": "b1_s8191",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of any power-of-two tile at the longest sequence"
+    },
+    {
+      "id": "b2_s130",
+      "axes": {
+        "batch": 2,
+        "seq_len": 130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "two keys past the sliding window"
+    },
+    {
+      "id": "b48_s8192",
+      "axes": {
+        "batch": 48,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "both axes at their maximum (correctness only, see README)"
+    },
+    {
+      "id": "b4_s300",
+      "axes": {
+        "batch": 4,
+        "seq_len": 300
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "short training sequences"
+    },
+    {
+      "id": "b3_s200",
+      "axes": {
+        "batch": 3,
+        "seq_len": 200
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "short training sequences"
+    }
+  ]
+}

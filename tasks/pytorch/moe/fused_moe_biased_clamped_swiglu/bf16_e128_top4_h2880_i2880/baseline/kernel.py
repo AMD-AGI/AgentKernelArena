@@ -1,0 +1,126 @@
+# Copyright 2025 The HuggingFace Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""GptOssExperts.forward as Transformers runs it by default: grouped_mm_experts_forward.
+
+Ported from huggingface/transformers at e41087b973a6542ad64f341b68ed8991b0318e22:
+src/transformers/integrations/moe.py lines 424-537 (grouped_mm_experts_forward) and 386-421 (_grouped_linear), with
+the GptOssExperts configuration and gate of src/transformers/models/gpt_oss/modeling_gpt_oss.py lines 68-88
+(gate and up interleaved, transposed weights, biases, the clamped SwiGLU _apply_gate, no expert parallelism, no
+post-expert norm).
+
+torch._grouped_mm on ROCm copies its offsets to the host and runs one matrix product per expert, so it cannot be
+captured in a CUDA graph. Here each grouped product is one torch.bmm over fixed-size blocks of the sorted rows: every
+expert's rows are padded to whole blocks, so each block belongs to one expert and is multiplied by that expert's
+weights. The number of blocks is fixed by the shapes (the most any routing needs); blocks past the last expert's and
+the padding rows of a partial block compute values that are never read.
+"""
+import torch
+
+ALPHA = 1.702  # swiglu_alpha of the GPT-OSS config
+LIMIT = 7.0  # swiglu_limit of the GPT-OSS config
+
+
+def _block_size(pairs):
+    """Rows per block: the power of two at or above sqrt(2 * pairs), 16 to 4096."""
+    block = 16
+    while block * block < 2 * pairs and block < 4096:
+        block *= 2
+    return block
+
+
+def _grouped_linear(input, weight, bias, block_expert):
+    """Grouped linear layer with transposed weights and a bias per expert, over expert-sorted blocks of rows."""
+    # (blocks, block, input_dim) @ grouped (num_experts, input_dim, output_dim) -> (blocks, block, output_dim)
+    out = torch.bmm(input, weight[block_expert])
+    # The bias of each row's expert, added in place in the output's dtype as upstream's out.add_(bias)
+    out.add_(bias[block_expert].unsqueeze(1))
+    return out
+
+
+def _apply_gate(gate_up):
+    """GptOssExperts._apply_gate: gate and up interleaved, both clamped, (up + 1) * gate * sigmoid(alpha * gate)."""
+    gate, up = gate_up[..., ::2], gate_up[..., 1::2]
+    gate = gate.clamp(min=None, max=LIMIT)
+    up = up.clamp(min=-LIMIT, max=LIMIT)
+    glu = gate * torch.sigmoid(gate * ALPHA)
+    gated_output = (up + 1) * glu
+    return gated_output
+
+
+def grouped_mm_experts_forward(hidden_states, top_k_index, top_k_weights, gate_up_proj, gate_up_proj_bias, down_proj,
+                               down_proj_bias):
+    device = hidden_states.device
+    num_experts = gate_up_proj.size(0)
+    num_top_k = top_k_index.size(-1)
+    num_tokens = hidden_states.size(0)
+    hidden_dim = hidden_states.size(-1)
+
+    # S is the number of selected tokens-experts pairs (S = num_tokens * num_top_k)
+    sample_weights = top_k_weights.reshape(-1)  # (S,)
+    expert_ids = top_k_index.reshape(-1)  # (S,)
+
+    # Sort by expert for grouped processing
+    expert_ids_g, perm = torch.sort(expert_ids)
+
+    # Compute offsets for grouped_mm
+    # using histc instead of bincount to avoid cuda graph issues
+    tokens_per_expert = torch.histc(expert_ids_g.int(), bins=num_experts, min=0, max=num_experts - 1)
+    offsets = torch.cumsum(tokens_per_expert, dim=0, dtype=torch.int32)
+
+    # Block layout of the sorted rows (replaces the offsets argument of torch._grouped_mm)
+    pairs = expert_ids.numel()
+    block = _block_size(pairs)
+    num_blocks = (pairs + min(num_experts, pairs) * (block - 1)) // block
+    blocks_per_expert = (tokens_per_expert + block - 1) // block
+    block_end = torch.cumsum(blocks_per_expert, dim=0, dtype=torch.int32)
+    first_block = (block_end - blocks_per_expert).long()
+    first_row = (offsets - tokens_per_expert).long()
+    block_expert = torch.searchsorted(
+        block_end, torch.arange(num_blocks, device=device, dtype=torch.int32), right=True
+    ).clamp_(max=num_experts - 1)  # (blocks,)
+    row_expert = block_expert.repeat_interleave(block)
+    rank = torch.arange(num_blocks * block, device=device) - first_block[row_expert] * block
+    sorted_row = torch.where(rank < tokens_per_expert[row_expert], first_row[row_expert] + rank, 0)
+    expert_ids_g = expert_ids_g.long()
+    padded_row = first_block[expert_ids_g] * block + torch.arange(pairs, device=device) - first_row[expert_ids_g]
+
+    selected_hidden_states_g = hidden_states[perm[sorted_row] // num_top_k].view(num_blocks, block, hidden_dim)
+
+    # --- Up projection per expert (grouped) ---
+    proj_out = _grouped_linear(selected_hidden_states_g, gate_up_proj, gate_up_proj_bias, block_expert)
+    del selected_hidden_states_g  # the padded copy is no longer needed
+
+    # Apply gating
+    proj_out = _apply_gate(proj_out)  # (blocks, block, intermediate_dim)
+
+    # --- Down projection per expert (grouped) ---
+    proj_out = _grouped_linear(proj_out, down_proj, down_proj_bias, block_expert).view(num_blocks * block, hidden_dim)
+
+    # Restore original order
+    inv_perm = torch.empty_like(perm)
+    inv_perm[perm] = torch.arange(perm.size(0), device=device)
+    proj_out = proj_out[padded_row[inv_perm]]  # (S, hidden_dim)
+
+    # Apply routing weights
+    weighted_out = proj_out * sample_weights.unsqueeze(-1)  # (S, hidden_dim)
+
+    # Accumulate results using deterministic reshape+sum instead of index_add_
+    final_hidden_states = weighted_out.view(num_tokens, num_top_k, hidden_dim).sum(dim=1)
+
+    return final_hidden_states.to(hidden_states.dtype)
+
+
+def run(*, hidden_states, gate_up_proj, gate_up_proj_bias, down_proj, down_proj_bias, topk_weights, topk_ids, out):
+    out.copy_(grouped_mm_experts_forward(hidden_states, topk_ids, topk_weights, gate_up_proj, gate_up_proj_bias,
+                                         down_proj, down_proj_bias))

@@ -1,0 +1,535 @@
+{
+  "description": "Backward of the RMSNorm over training micro-batches of Qwen3-VL-8B's text model (batch 1-64, sequence 128-8192) flattened to n_tokens = batch x sequence length, since the norm treats every token alone. Ten performance cases from 128 to 262144 tokens (2048x) include the Census inventory point, batch 1 at 4093 tokens; evaluator memory caps the axis at 262144 tokens (32 x 8192), below 64 x 8192. The correctness-only sizes leave partial last tiles or an odd number of whole ones: one-token tails (129, 4097, 8193, 16385, 32769, 65537, 147457), every residue modulo 16, every residue modulo 4 in each power-of-two bucket from 1024 tokens up (cases added for it: 1534, 2051, 8191, 8193, 16382, 16385, 32766, 32769, 49154, 81922, 147457 and 196610), an odd size in every power-of-two bucket (1023 added), multiples of 16, 32, 64, 256, 1024 and 4096 that are not multiples of the next power of two (1040, 2080, 4160, 2304, 3072, 20480), so every power of two from 16 to the axis maximum has an odd multiple among the cases, a tail after a 256-token block (261), and in every factor-of-4 span of the performance sizes a tail past half a 128- and a 256-token tile. Each draw takes the output gradient at a token-sum or a token-mean loss's magnitude by a fair coin (inputs.py); the scored draws of the largest cases see both. Cases are listed largest first, large and small alternating, so no two of the largest are built side by side.",
+  "cases": [
+    {
+      "id": "t262144",
+      "axes": {
+        "n_tokens": 262144
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 32 x sequence 8192, or batch 64 x sequence 4096; the axis maximum (evaluator memory caps it below 64 x 8192)"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128, the shortest training sequence and the axis minimum"
+    },
+    {
+      "id": "t196610",
+      "axes": {
+        "n_tokens": 196610
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 24 x sequence 8192 plus 2 tokens; a 2-token tail at every power-of-two tile up to 65536 (2 mod 4)"
+    },
+    {
+      "id": "t129",
+      "axes": {
+        "n_tokens": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 129; a one-token tail past 128 (1 mod 16)"
+    },
+    {
+      "id": "t196607",
+      "axes": {
+        "n_tokens": 196607
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "3 x 2^16 - 1 tokens (batch 24 x sequence 8192 less one); the largest partial last tile at every power-of-two tile up to 65536"
+    },
+    {
+      "id": "t130",
+      "axes": {
+        "n_tokens": 130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 130; 2 tokens past 128 (2 mod 16)"
+    },
+    {
+      "id": "t147457",
+      "axes": {
+        "n_tokens": 147457
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 18 x sequence 8192 plus one token; 16385 tokens past 4 x 32768, a one-token tail at every power-of-two tile up to 16384 (1 mod 4)"
+    },
+    {
+      "id": "t134",
+      "axes": {
+        "n_tokens": 134
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 134; 6 tokens past 128 (6 mod 16)"
+    },
+    {
+      "id": "t131087",
+      "axes": {
+        "n_tokens": 131087
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 16 x sequence 8192 plus 15 tokens; a 15-token partial last tile at every power-of-two tile of 16 or more"
+    },
+    {
+      "id": "t200",
+      "axes": {
+        "n_tokens": 200
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 200; an unaligned size between 129 and 1000 (8 mod 16) whose tail passes half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t131072",
+      "axes": {
+        "n_tokens": 131072
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 16 x sequence 8192, or batch 64 x sequence 2048"
+    },
+    {
+      "id": "t261",
+      "axes": {
+        "n_tokens": 261
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 261; a 5-token tail after a 256-token block (5 mod 16)"
+    },
+    {
+      "id": "t131071",
+      "axes": {
+        "n_tokens": 131071
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2^17 - 1 tokens (batch 16 x sequence 8192 less one); the largest partial last tile at every power-of-two tile"
+    },
+    {
+      "id": "t512",
+      "axes": {
+        "n_tokens": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 128"
+    },
+    {
+      "id": "t98232",
+      "axes": {
+        "n_tokens": 98232
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 24 x sequence 4093 (8 mod 16)"
+    },
+    {
+      "id": "t1000",
+      "axes": {
+        "n_tokens": 1000
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1000 (8 mod 16); its tail passes half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t81922",
+      "axes": {
+        "n_tokens": 81922
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 10 x sequence 8192 plus 2 tokens; 16386 tokens past 2 x 32768, a 2-token tail at every power-of-two tile up to 16384 (2 mod 4)"
+    },
+    {
+      "id": "t1023",
+      "axes": {
+        "n_tokens": 1023
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1023, or batch 3 x sequence 341; 2^10 - 1, an odd size between 512 and 1024 (15 mod 16)"
+    },
+    {
+      "id": "t65537",
+      "axes": {
+        "n_tokens": 65537
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8192 plus one token; a one-token tail past 65536"
+    },
+    {
+      "id": "t1027",
+      "axes": {
+        "n_tokens": 1027
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1027; 3 tokens past 1024 (3 mod 16)"
+    },
+    {
+      "id": "t65536",
+      "axes": {
+        "n_tokens": 65536
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 8 x sequence 8192, or batch 64 x sequence 1024"
+    },
+    {
+      "id": "t1033",
+      "axes": {
+        "n_tokens": 1033
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1033; 9 tokens past 1024 (9 mod 16)"
+    },
+    {
+      "id": "t65535",
+      "axes": {
+        "n_tokens": 65535
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2^16 - 1 tokens (batch 8 x sequence 8192 less one); the largest partial last tile at every power-of-two tile"
+    },
+    {
+      "id": "t1040",
+      "axes": {
+        "n_tokens": 1040
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1040 = 16 x 65, a multiple of 16 but not of 32"
+    },
+    {
+      "id": "t49154",
+      "axes": {
+        "n_tokens": 49154
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 14 x sequence 3511; 16386 tokens past 32768, a 2-token tail at every power-of-two tile up to 16384 (2 mod 4)"
+    },
+    {
+      "id": "t1534",
+      "axes": {
+        "n_tokens": 1534
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 767 (2 mod 4); its tail passes half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t32769",
+      "axes": {
+        "n_tokens": 32769
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 9 x sequence 3641; a one-token tail past 32768 (1 mod 4)"
+    },
+    {
+      "id": "t2048",
+      "axes": {
+        "n_tokens": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2048, or batch 16 x sequence 128"
+    },
+    {
+      "id": "t32768",
+      "axes": {
+        "n_tokens": 32768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192, or batch 64 x sequence 512"
+    },
+    {
+      "id": "t2051",
+      "axes": {
+        "n_tokens": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2051, or batch 7 x sequence 293; a 3-token tail past 2048 (3 mod 4)"
+    },
+    {
+      "id": "t32766",
+      "axes": {
+        "n_tokens": 32766
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 5461; two tokens short of 32768 (2 mod 4)"
+    },
+    {
+      "id": "t2080",
+      "axes": {
+        "n_tokens": 2080
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 1040 = 32 x 65, a multiple of 32 but not of 64"
+    },
+    {
+      "id": "t24575",
+      "axes": {
+        "n_tokens": 24575
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 8192 less one token; the largest partial last tile at every power-of-two tile up to 8192"
+    },
+    {
+      "id": "t2304",
+      "axes": {
+        "n_tokens": 2304
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 18 x sequence 128; a multiple of 256 that is not a multiple of 512"
+    },
+    {
+      "id": "t20480",
+      "axes": {
+        "n_tokens": 20480
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 4096, or batch 10 x sequence 2048; an odd multiple of 4096 (a multiple of 4096 that is not a multiple of 8192)"
+    },
+    {
+      "id": "t3072",
+      "axes": {
+        "n_tokens": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 1024, or batch 24 x sequence 128; an odd multiple of 1024 (a multiple of 1024 that is not a multiple of 2048)"
+    },
+    {
+      "id": "t16399",
+      "axes": {
+        "n_tokens": 16399
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 8192 plus 15 tokens; a 15-token partial last tile at every power-of-two tile of 16 or more"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "n_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093, the Census v2 training inventory point"
+    },
+    {
+      "id": "t16396",
+      "axes": {
+        "n_tokens": 16396
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 4099 (12 mod 16)"
+    },
+    {
+      "id": "t4094",
+      "axes": {
+        "n_tokens": 4094
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2047 (14 mod 16)"
+    },
+    {
+      "id": "t16385",
+      "axes": {
+        "n_tokens": 16385
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 3277; a one-token tail past 16384 (1 mod 4)"
+    },
+    {
+      "id": "t4097",
+      "axes": {
+        "n_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097; a one-token tail past 4096"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "n_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 2 x sequence 8192, or batch 8 x sequence 2048"
+    },
+    {
+      "id": "t4106",
+      "axes": {
+        "n_tokens": 4106
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2053 (10 mod 16)"
+    },
+    {
+      "id": "t16382",
+      "axes": {
+        "n_tokens": 16382
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 8191; two tokens short of 16384 (2 mod 4)"
+    },
+    {
+      "id": "t4160",
+      "axes": {
+        "n_tokens": 4160
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 1040 = 64 x 65, a multiple of 64 but not of 128"
+    },
+    {
+      "id": "t12279",
+      "axes": {
+        "n_tokens": 12279
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 4093 (7 mod 16); its tail passes half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t8191",
+      "axes": {
+        "n_tokens": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8191; 2^13 - 1 (3 mod 4), the largest partial last tile at every power-of-two tile up to 4096"
+    },
+    {
+      "id": "t8203",
+      "axes": {
+        "n_tokens": 8203
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8203; 11 tokens past 8192 (11 mod 16)"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "n_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192, or batch 64 x sequence 128"
+    },
+    {
+      "id": "t8196",
+      "axes": {
+        "n_tokens": 8196
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4098; 4 tokens past 8192 (4 mod 16)"
+    },
+    {
+      "id": "t8193",
+      "axes": {
+        "n_tokens": 8193
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2731; a one-token tail past 8192 (1 mod 4)"
+    }
+  ]
+}

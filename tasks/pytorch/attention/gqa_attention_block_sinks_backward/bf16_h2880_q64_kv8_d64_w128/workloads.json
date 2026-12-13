@@ -1,0 +1,567 @@
+{
+  "description": "Training micro-batches of GPT-OSS-120B through a sliding-window attention layer: batch 1-48 sequences of 128-8192 tokens, every sequence attending causally to itself from position 0 within a window of 128 keys; 128 tokens is the shortest training sample. Twelve performance cases from 128 to 131072 tokens (1024x) include the Census inventory point, batch 1 at 4093 tokens, and split 8192 tokens between batch and sequence length three ways (1 x 8192, 4 x 2048, 16 x 512); timing stops at 16 x 8192 because the PyTorch baseline's quadratic attention takes 1.3 s per call there, and batch stops at 48 (a cap set for evaluator memory under earlier bounds; see README). Correctness-only cases cover the window's edges (128, 129 and 130 tokens), the batch maximum with the shortest sequences, sequence lengths of every residue modulo 8, a short sequence with a long tail (3 x 143), multiples of 16, 32 and 64 that are not multiples of 128 and odd multiples of 128 to 2048 (partial tiles of 16 to 4096 rows), token counts on both sides of 2^31 elements of a [tokens, 64 heads, 128 keys] window buffer, both axes at their maximum, tail cases that end one token short of a multiple of 256 (and 1 x 239, 15 past a multiple of 16) for the sqnr outputs' dropped remainders, and two _hardtail cases (47 x 8191 and 48 x 8191) whose batch's last 64 tokens carry 16 times the gradient. The cases above 250000 tokens each follow a small one, so that the evaluator, which builds a case's inputs and references before releasing the previous case's, never holds two of them at once.",
+  "cases": [
+    {
+      "id": "b3_s129",
+      "axes": {
+        "batch": 3,
+        "seq_len": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one key past the sliding window; not a power of two, not a multiple of 16"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample, the shortest sequence"
+    },
+    {
+      "id": "b2_s128",
+      "axes": {
+        "batch": 2,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "sequences exactly as long as the sliding window"
+    },
+    {
+      "id": "b2_s130",
+      "axes": {
+        "batch": 2,
+        "seq_len": 130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "two keys past the sliding window"
+    },
+    {
+      "id": "b3_s143",
+      "axes": {
+        "batch": 3,
+        "seq_len": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "short sequences with a tail of 15 rows past any tile of 16 to 128 rows"
+    },
+    {
+      "id": "b3_s200",
+      "axes": {
+        "batch": 3,
+        "seq_len": 200
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "short training sequences"
+    },
+    {
+      "id": "b3_s208",
+      "axes": {
+        "batch": 3,
+        "seq_len": 208
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a multiple of 16 that is not a multiple of 32"
+    },
+    {
+      "id": "b2_s255",
+      "axes": {
+        "batch": 2,
+        "seq_len": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of two windows"
+    },
+    {
+      "id": "b3_s257",
+      "axes": {
+        "batch": 3,
+        "seq_len": 257
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of two windows"
+    },
+    {
+      "id": "b4_s300",
+      "axes": {
+        "batch": 4,
+        "seq_len": 300
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "short training sequences"
+    },
+    {
+      "id": "b3_s384",
+      "axes": {
+        "batch": 3,
+        "seq_len": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd multiple of 128"
+    },
+    {
+      "id": "b48_s129",
+      "axes": {
+        "batch": 48,
+        "seq_len": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch maximum, the shortest sequences with one key past the window"
+    },
+    {
+      "id": "b1_s512",
+      "axes": {
+        "batch": 1,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample"
+    },
+    {
+      "id": "b2_s768",
+      "axes": {
+        "batch": 2,
+        "seq_len": 768
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd multiple of 256"
+    },
+    {
+      "id": "b2_s960",
+      "axes": {
+        "batch": 2,
+        "seq_len": 960
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a multiple of 64 that is not a multiple of 128"
+    },
+    {
+      "id": "b5_s1000",
+      "axes": {
+        "batch": 5,
+        "seq_len": 1000
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "not a power of two nor a multiple of 16"
+    },
+    {
+      "id": "b2_s1020",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1020
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a multiple of 4 that is not a multiple of 8"
+    },
+    {
+      "id": "b1_s1504",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1504
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a multiple of 32 that is not a multiple of 64"
+    },
+    {
+      "id": "b1_s1536",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd multiple of 512"
+    },
+    {
+      "id": "b1_s2048",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample"
+    },
+    {
+      "id": "b1_s2051",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a tail of 3 rows past any power-of-two tile"
+    },
+    {
+      "id": "b2_s3072",
+      "axes": {
+        "batch": 2,
+        "seq_len": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd multiple of 1024"
+    },
+    {
+      "id": "b1_s4093",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "Census v2 training inventory point (batch 1, 4093 tokens)"
+    },
+    {
+      "id": "b3_s4093",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of any power-of-two tile, batched"
+    },
+    {
+      "id": "b2_s4094",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4094
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a tail of 6 rows past any power-of-two tile"
+    },
+    {
+      "id": "b1_s4095",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4095
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of any power-of-two tile"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, 8192 tokens"
+    },
+    {
+      "id": "b16_s512",
+      "axes": {
+        "batch": 16,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, 8192 tokens"
+    },
+    {
+      "id": "b48_s128",
+      "axes": {
+        "batch": 48,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, the batch maximum"
+    },
+    {
+      "id": "b1_s6144",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd multiple of 2048"
+    },
+    {
+      "id": "b1_s8191",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "tail of any power-of-two tile at the longest sequence"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training sample, the longest sequence"
+    },
+    {
+      "id": "b8_s4096",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch"
+    },
+    {
+      "id": "b48_s1024",
+      "axes": {
+        "batch": 48,
+        "seq_len": 1024
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, the batch maximum"
+    },
+    {
+      "id": "b48_s2048",
+      "axes": {
+        "batch": 48,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch, the batch maximum"
+    },
+    {
+      "id": "b16_s8192",
+      "axes": {
+        "batch": 16,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "training micro-batch"
+    },
+    {
+      "id": "b1_s129",
+      "axes": {
+        "batch": 1,
+        "seq_len": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one key past the sliding window, one sequence"
+    },
+    {
+      "id": "b32_s8128",
+      "axes": {
+        "batch": 32,
+        "seq_len": 8128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "260096 tokens: [tokens, 64 heads, 129] window logits stay below 2^31 elements"
+    },
+    {
+      "id": "b1_s130",
+      "axes": {
+        "batch": 1,
+        "seq_len": 130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "two keys past the sliding window, one sequence"
+    },
+    {
+      "id": "b33_s7944",
+      "axes": {
+        "batch": 33,
+        "seq_len": 7944
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "262152 tokens: [tokens, 64 heads, 128] window logits pass 2^31 elements"
+    },
+    {
+      "id": "b2_s129",
+      "axes": {
+        "batch": 2,
+        "seq_len": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one key past the sliding window, two sequences"
+    },
+    {
+      "id": "b48_s8192",
+      "axes": {
+        "batch": 48,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "both axes at their maximum (correctness only, see README)"
+    },
+    {
+      "id": "b1_s239",
+      "axes": {
+        "batch": 1,
+        "seq_len": 239
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence 15 tokens past a multiple of 16 (tail case for dropped remainders, see README)"
+    },
+    {
+      "id": "b47_s8191_hardtail",
+      "axes": {
+        "batch": 47,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "384977 tokens, the largest size that is not a multiple of 16; the batch's last 64 tokens carry 16 times the gradient"
+    },
+    {
+      "id": "b1_s767",
+      "axes": {
+        "batch": 1,
+        "seq_len": 767
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one token short of a multiple of 256 (tail case for dropped remainders, see README)"
+    },
+    {
+      "id": "b48_s8191_hardtail",
+      "axes": {
+        "batch": 48,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "393168 tokens, the largest size with a partial block of 32 to 256 tokens; the batch's last 64 tokens carry 16 times the gradient"
+    },
+    {
+      "id": "b1_s6911",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6911
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one token short of a multiple of 256 (tail case for dropped remainders, see README)"
+    },
+    {
+      "id": "b41_s487",
+      "axes": {
+        "batch": 41,
+        "seq_len": 487
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "19967 tokens, one short of a multiple of 256 (tail case for dropped remainders, see README)"
+    },
+    {
+      "id": "b9_s5575",
+      "axes": {
+        "batch": 9,
+        "seq_len": 5575
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "50175 tokens, one short of a multiple of 256 (tail case for dropped remainders, see README)"
+    },
+    {
+      "id": "b29_s2763",
+      "axes": {
+        "batch": 29,
+        "seq_len": 2763
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "80127 tokens, one short of a multiple of 256 (tail case for dropped remainders, see README)"
+    }
+  ]
+}

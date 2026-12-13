@@ -1,0 +1,572 @@
+{
+ "description": "The published FlashInfer Trace workloads of gqa_paged_prefill_causal_h16_kv1_d128_ps64, one per distinct axes, with their recorded tables and maximum lengths, and 12 correctness-only cases added on 2026-12-10, whose tables come from inputs.py's ADDED (one case's sequence order drawn per seed) and whose page ids are drawn; each case names its source.",
+ "cases": [
+  {
+   "id": "n2_q1_k1_p16",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 1,
+    "num_kv_indices": 1,
+    "num_pages": 16
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 1
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload a7a66e99-c9d2-4427-9085-24b2538004a9"
+  },
+  {
+   "id": "n2_q6_k6_p7",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 6,
+    "num_kv_indices": 6,
+    "num_pages": 7
+   },
+   "scalars": {
+    "max_qo_len": 6,
+    "max_kv_len": 321
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 7af304e5-9253-4126-aa31-0d91deba4fb9"
+  },
+  {
+   "id": "n2_q34_k34_p51",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 34,
+    "num_kv_indices": 34,
+    "num_pages": 51
+   },
+   "scalars": {
+    "max_qo_len": 34,
+    "max_kv_len": 2113
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 2a26bbc9-08ba-4a0a-bcf0-e10b7ed53a38"
+  },
+  {
+   "id": "n2_q5_k5_p2873",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 5,
+    "num_kv_indices": 5,
+    "num_pages": 2873
+   },
+   "scalars": {
+    "max_qo_len": 5,
+    "max_kv_len": 257
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 14ba028f-23dc-4128-a41f-41793fdaa0f0"
+  },
+  {
+   "id": "n2_q17_k17_p358",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 17,
+    "num_kv_indices": 17,
+    "num_pages": 358
+   },
+   "scalars": {
+    "max_qo_len": 17,
+    "max_kv_len": 1025
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 90ed522c-88d0-4b2d-9ac8-e87b578dc436"
+  },
+  {
+   "id": "n2_q17_k17_p457",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 17,
+    "num_kv_indices": 17,
+    "num_pages": 457
+   },
+   "scalars": {
+    "max_qo_len": 17,
+    "max_kv_len": 1025
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 3df58179-6e72-4137-bfe2-069c4088a349"
+  },
+  {
+   "id": "n2_q34_k34_p213",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 34,
+    "num_kv_indices": 34,
+    "num_pages": 213
+   },
+   "scalars": {
+    "max_qo_len": 34,
+    "max_kv_len": 2113
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload be793fc7-0999-4dc4-ae79-0632de9e4a8d"
+  },
+  {
+   "id": "n2_q16_k16_p2173",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 16,
+    "num_kv_indices": 16,
+    "num_pages": 2173
+   },
+   "scalars": {
+    "max_qo_len": 16,
+    "max_kv_len": 961
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload c1150be0-7277-4b5b-a4d5-3b255ed7c48f"
+  },
+  {
+   "id": "n2_q16_k16_p2317",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 16,
+    "num_kv_indices": 16,
+    "num_pages": 2317
+   },
+   "scalars": {
+    "max_qo_len": 16,
+    "max_kv_len": 961
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 490fcf23-33e8-4384-8bbd-6feb73c91528"
+  },
+  {
+   "id": "n2_q17_k17_p2462",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 17,
+    "num_kv_indices": 17,
+    "num_pages": 2462
+   },
+   "scalars": {
+    "max_qo_len": 17,
+    "max_kv_len": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 02bf19af-b48d-42b2-afbb-93f511db1a6e"
+  },
+  {
+   "id": "n2_q17_k17_p2607",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 17,
+    "num_kv_indices": 17,
+    "num_pages": 2607
+   },
+   "scalars": {
+    "max_qo_len": 17,
+    "max_kv_len": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 420db3d3-e171-4750-b350-abee8bcf2802"
+  },
+  {
+   "id": "n2_q62_k62_p601",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 62,
+    "num_kv_indices": 62,
+    "num_pages": 601
+   },
+   "scalars": {
+    "max_qo_len": 62,
+    "max_kv_len": 3905
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload c8af41fe-01ce-4e3c-908d-d1a35998d5d0"
+  },
+  {
+   "id": "n2_q62_k62_p791",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 62,
+    "num_kv_indices": 62,
+    "num_pages": 791
+   },
+   "scalars": {
+    "max_qo_len": 62,
+    "max_kv_len": 3905
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload a9bc8e4a-8388-4eaa-8869-2e9512c444ac"
+  },
+  {
+   "id": "n2_q34_k34_p3197",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 34,
+    "num_kv_indices": 34,
+    "num_pages": 3197
+   },
+   "scalars": {
+    "max_qo_len": 34,
+    "max_kv_len": 2113
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 34cfc7b3-118e-463c-88fa-e6b60c8151cd"
+  },
+  {
+   "id": "n2_q93_k93_p1012",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 93,
+    "num_kv_indices": 93,
+    "num_pages": 1012
+   },
+   "scalars": {
+    "max_qo_len": 93,
+    "max_kv_len": 5889
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload f146ae2d-973a-46df-b271-8e3be03a7062"
+  },
+  {
+   "id": "n2_q93_k93_p1233",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 93,
+    "num_kv_indices": 93,
+    "num_pages": 1233
+   },
+   "scalars": {
+    "max_qo_len": 93,
+    "max_kv_len": 5889
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 9fd726c5-e48e-4710-a7fa-608f6b7d515a"
+  },
+  {
+   "id": "n2_q70_k70_p6284",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 70,
+    "num_kv_indices": 70,
+    "num_pages": 6284
+   },
+   "scalars": {
+    "max_qo_len": 70,
+    "max_kv_len": 4417
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload acf3aced-a11b-4adb-8ef8-49699b6e08a8"
+  },
+  {
+   "id": "n2_q270_k270_p1631",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 270,
+    "num_kv_indices": 270,
+    "num_pages": 1631
+   },
+   "scalars": {
+    "max_qo_len": 270,
+    "max_kv_len": 17217
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 16e4b242-9667-40cc-ab54-06b9d11d6ed3"
+  },
+  {
+   "id": "n2_q270_k270_p2029",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 270,
+    "num_kv_indices": 270,
+    "num_pages": 2029
+   },
+   "scalars": {
+    "max_qo_len": 270,
+    "max_kv_len": 17217
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload e5e61eff-fbff-4914-9b73-c361439e6f9a"
+  },
+  {
+   "id": "n16_q969_k969_p4166",
+   "axes": {
+    "len_indptr": 16,
+    "total_q": 969,
+    "num_kv_indices": 969,
+    "num_pages": 4166
+   },
+   "scalars": {
+    "max_qo_len": 340,
+    "max_kv_len": 21697
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 820d93c0-2670-4ee2-8b19-864e471836a3"
+  },
+  {
+   "id": "n9_q407_k28_p100",
+   "axes": {
+    "len_indptr": 9,
+    "total_q": 407,
+    "num_kv_indices": 28,
+    "num_pages": 100
+   },
+   "scalars": {
+    "max_qo_len": 200,
+    "max_kv_len": 1000,
+    "sm_scale": 0.1767766922712326
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: ragged incremental prefill, cached prefixes differing per sequence and distinct page ids in random order; query lengths 37, 1, 200, 64, 5, 100, 0 and 0; page counts 1, 3, 16, 1, 3, 2, 2 and 0 with last-page lengths 37, 1, 40, 64, 5, 64, 10 and 64; key lengths 37, 129, 1000, 64, 133, 128, 74 and 0; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n6_q868_k166_p400",
+   "axes": {
+    "len_indptr": 6,
+    "total_q": 868,
+    "num_kv_indices": 166,
+    "num_pages": 400
+   },
+   "scalars": {
+    "max_qo_len": 500,
+    "max_kv_len": 6353,
+    "sm_scale": 8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sm_scale 8.0, so that logits pass float32 exp's range and row maxima spread over hundreds; query lengths 300, 64, 1, 3 and 500; page counts 5, 100, 40, 1 and 20 with last-page lengths 44, 17, 64, 3 and 1; key lengths 300, 6353, 2560, 3 and 1217; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n12_q538_k513_p1413",
+   "axes": {
+    "len_indptr": 12,
+    "total_q": 538,
+    "num_kv_indices": 513,
+    "num_pages": 1413
+   },
+   "scalars": {
+    "max_qo_len": 256,
+    "max_kv_len": 16384
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: power-of-two sequence lengths; query lengths 16, 32, 64, 128, 256, 7, 7, 7, 7, 7 and 7; page counts 1, 1, 1, 2, 4, 8, 16, 32, 64, 128 and 256 with last-page lengths 16, 32, 64, 64, 64, 64, 64, 64, 64, 64 and 64; key lengths 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192 and 16384; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n9_q11_k7_p16",
+   "axes": {
+    "len_indptr": 9,
+    "total_q": 11,
+    "num_kv_indices": 7,
+    "num_pages": 16
+   },
+   "scalars": {
+    "max_qo_len": 3,
+    "max_kv_len": 5,
+    "sm_scale": 2.658455991569832e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sm_scale 2^121 over sequences of 1 to 5 keys, so that every logit of some rows lies below -1e37; query lengths 1, 2, 3, 1, 1, 2, 0 and 1; page counts 1, 1, 1, 1, 1, 1, 0 and 1 with last-page lengths 1, 2, 3, 2, 1, 5, 64 and 1; key lengths 1, 2, 3, 2, 1, 5, 0 and 1; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n2_q969_k969_p6284",
+   "axes": {
+    "len_indptr": 2,
+    "total_q": 969,
+    "num_kv_indices": 969,
+    "num_pages": 6284
+   },
+   "scalars": {
+    "max_qo_len": 969,
+    "max_kv_len": 62016
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: one sequence at the query and key maxima (total_q and num_kv_indices at their maxima, num_pages too); query lengths 969; page counts 969 with last-page lengths 64; key lengths 62016; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n4_q44_k4_p10",
+   "axes": {
+    "len_indptr": 4,
+    "total_q": 44,
+    "num_kv_indices": 4,
+    "num_pages": 10
+   },
+   "scalars": {
+    "max_qo_len": 33,
+    "max_kv_len": 114,
+    "sm_scale": 0.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sm_scale 0.0, a uniform softmax; query lengths 10, 1 and 33; page counts 1, 2 and 1 with last-page lengths 10, 50 and 40; key lengths 10, 114 and 40; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n3_q7_k512_p612",
+   "axes": {
+    "len_indptr": 3,
+    "total_q": 7,
+    "num_kv_indices": 512,
+    "num_pages": 612
+   },
+   "scalars": {
+    "max_qo_len": 7,
+    "max_kv_len": 32768
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: power-of-two sequence lengths; query lengths 0 and 7; page counts 0 and 512 with last-page lengths 64 and 64; key lengths 0 and 32768; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n6_q436_k63_p200",
+   "axes": {
+    "len_indptr": 6,
+    "total_q": 436,
+    "num_kv_indices": 63,
+    "num_pages": 200
+   },
+   "scalars": {
+    "max_qo_len": 250,
+    "max_kv_len": 3169,
+    "sm_scale": -8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sm_scale -8.0, so that a row's largest logit comes from its smallest q.k; query lengths 129, 16, 250, 1 and 40; page counts 3, 50, 8, 1 and 1 with last-page lengths 1, 33, 58, 7 and 40; key lengths 129, 3169, 506, 7 and 40; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n4_q251_k210_p64",
+   "axes": {
+    "len_indptr": 4,
+    "total_q": 251,
+    "num_kv_indices": 210,
+    "num_pages": 64
+   },
+   "scalars": {
+    "max_qo_len": 200,
+    "max_kv_len": 7625,
+    "sm_scale": 0.125
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: more page entries than cache pages, page ids drawn with repeats; query lengths 50, 1 and 200; page counts 120, 60 and 30 with last-page lengths 9, 64 and 1; key lengths 7625, 3840 and 1857; page ids drawn at random with repeats (210 entries over 64 cache pages)"
+  },
+  {
+   "id": "n7_q159_k14_p40",
+   "axes": {
+    "len_indptr": 7,
+    "total_q": 159,
+    "num_kv_indices": 14,
+    "num_pages": 40
+   },
+   "scalars": {
+    "max_qo_len": 90,
+    "max_kv_len": 265
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: the sequences' order drawn per seed, so that the tables differ between draws; in the order listed before the permutation; query lengths 20, 3, 90, 1, 45 and 0; page counts 1, 5, 4, 1, 2 and 1 with last-page lengths 20, 9, 50, 64, 1 and 30; key lengths 20, 265, 242, 64, 65 and 30; the sequences' order drawn after the queries, keys and values, then distinct page ids drawn in random order"
+  },
+  {
+   "id": "n6_q121_k16_p30",
+   "axes": {
+    "len_indptr": 6,
+    "total_q": 121,
+    "num_kv_indices": 16,
+    "num_pages": 30
+   },
+   "scalars": {
+    "max_qo_len": 64,
+    "max_kv_len": 232
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: rows and page entries outside every sequence: qo_indptr starts at 3 and ends 5 rows short of total_q, kv_indptr starts at 2 and ends 3 entries short of num_kv_indices; query lengths 30, 2, 64, 0 and 17; page counts 1, 3, 2, 1 and 4 with last-page lengths 30, 7, 64, 9 and 40; key lengths 30, 135, 128, 9 and 232; distinct page ids drawn in random order"
+  },
+  {
+   "id": "n16_q425_k59_p123",
+   "axes": {
+    "len_indptr": 16,
+    "total_q": 425,
+    "num_kv_indices": 59,
+    "num_pages": 123
+   },
+   "scalars": {
+    "max_qo_len": 400,
+    "max_kv_len": 2519,
+    "sm_scale": 0.125
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: len_indptr at its maximum, one long sequence among short ones; query lengths 1, 2, 0, 3, 1, 4, 0, 400, 2, 1, 3, 1, 2, 4 and 1; page counts 1, 1, 0, 2, 1, 1, 1, 40, 2, 3, 1, 2, 1, 2 and 1 with last-page lengths 1, 7, 64, 1, 64, 4, 5, 23, 30, 17, 3, 64, 2, 9 and 33; key lengths 1, 7, 0, 65, 64, 4, 5, 2519, 94, 145, 3, 128, 2, 73 and 33; distinct page ids drawn in random order"
+  }
+ ]
+}

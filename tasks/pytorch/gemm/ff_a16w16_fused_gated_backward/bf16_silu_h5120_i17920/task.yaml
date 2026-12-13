@@ -1,0 +1,68 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the Phi-4 SwiGLU MLP (Transformers Phi3MLP) in bfloat16. The forward is
+  out = (up * silu(gate)) @ w_down with [gate | up] = x @ w_up^T, x [n_tokens, 5120], the stacked gate_up_proj weight
+  w_up [35840, 5120] (gate rows w_up[:17920] over up rows w_up[17920:]) and the down-projection w_down [17920, 5120]
+  (the transpose of down_proj.weight). Given grad_out [n_tokens, 5120], with h = up * silu(gate),
+  grad_h = grad_out @ w_down^T, grad_up = grad_h * silu(gate) and grad_gate = grad_h * up * silu'(gate), the outputs
+  are grad_x = [grad_gate | grad_up] @ w_up, grad_w_up = [grad_gate | grad_up]^T @ x and grad_w_down = h^T @ grad_out,
+  all bfloat16. Nothing the forward saved is given: gate and up are recomputed from x.
+operator: {name: ff_a16w16_fused_gated_backward, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 131072, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5120, description: Model width.}
+    up_size: {kind: const, value: 35840, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x: {kind: tensor, shape: [n_tokens, hidden_size], dtype: bfloat16, distribution: {kind: normal, mean: 0.0, std: 1.0}}
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(5120), 35 gate rows 32x larger
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 0.00747}
+    grad_out:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: normal, std 2^-20, times 2^12 on a fair coin per draw
+  outputs:
+    grad_x: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_w_up: {shape: [up_size, hidden_size], dtype: bfloat16}
+    grad_w_down: {shape: [intermediate_size, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/phi3/modeling_phi3.py
+    license: Apache-2.0
+    modifications: >-
+      Phi3MLP.forward (lines 58-64 of the class at lines 49-64) as a function of the input and the module's two
+      weights, with nn.Linear calls written as F.linear and ACT2FN["silu"] as F.silu. run() makes the input and weights
+      autograd leaves, takes the backward with torch.autograd.grad through that forward and copies the three gradients
+      into the preallocated outputs. down_proj.weight is passed as the transpose of the task's w_down.
+compare:
+  grad_x: {bound: baseline_relative, k: 7, max_violation_fraction: 0.00000306}
+  grad_w_up: {bound: baseline_relative, k: 8, max_violation_fraction: 0.0000002}
+  grad_w_down: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00000027}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
+census:
+  subset: model
+  models: [phi_4]
+  phase: train
+  direction: backward
+  block: Phi3MLP

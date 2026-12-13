@@ -1,0 +1,139 @@
+schema_version: 3
+description: >-
+  Forward of a GPT-OSS-120B sliding-window attention block (Transformers GptOssAttention in a sliding_attention layer,
+  training: no cache, no padding, dropout 0) in bfloat16, per sequence of seq_len tokens. q = hidden_states @
+  q_proj_weight^T + q_proj_bias (64 heads of 64), k = hidden_states @ k_proj_weight^T + k_proj_bias and v =
+  hidden_states @ v_proj_weight^T + v_proj_bias (8 heads of 64); the rotary embedding of q and k with the model's YaRN
+  tables, x[:32] * cos - x[32:] * sin and x[32:] * cos + x[:32] * sin (positions 0 .. seq_len - 1); for query head h,
+  softmax attention with scale 1/8 over the keys of key/value head h // 8 at positions p - 127 .. p of a query at
+  position p (a sliding window of 128 keys, causal), with the head's sink logit sinks[h] added to the softmax as one
+  more term that has no value; out = attention @ o_proj_weight^T + o_proj_bias, bfloat16 [batch, seq_len, 2880].
+operator: {name: gqa_attention_block_sinks, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 48, description: Sequences in the training micro-batch (capped by evaluator memory; see README).}
+    seq_len: {kind: var, min: 1, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 2880, description: Model width.}
+    num_attention_heads: {kind: const, value: 64, description: Query heads.}
+    num_key_value_heads: {kind: const, value: 8, description: Key/value heads (8 query heads read each).}
+    head_dim: {kind: const, value: 64, description: Channels per head.}
+    sliding_window: {kind: const, value: 128, description: 'Keys a query attends, its own position included.'}
+  derived_axes:
+    q_size: num_attention_heads * head_dim
+    kv_size: num_key_value_heads * head_dim
+    rotary_dim: head_dim // 2
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, rotary_dim]
+      dtype: bfloat16
+      description: >-
+        The model's YaRN rotary cosine table at positions 0 .. seq_len - 1, times the attention scaling 1.3466, shared
+        by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, rotary_dim]
+      dtype: bfloat16
+      description: >-
+        The model's YaRN rotary sine table at positions 0 .. seq_len - 1, times the attention scaling 1.3466, shared by
+        the batch.
+      distribution: {kind: generator}
+    q_proj_weight:
+      kind: tensor
+      shape: [q_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    q_proj_bias:
+      kind: tensor
+      shape: [q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_bias:
+      kind: tensor
+      shape: [kv_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_bias:
+      kind: tensor
+      shape: [kv_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_weight:
+      kind: tensor
+      shape: [hidden_size, q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    sinks:
+      kind: tensor
+      shape: [num_attention_heads]
+      dtype: bfloat16
+      role: weight
+      description: Per query head sink logit.
+      distribution: {kind: generator}
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gpt_oss/modeling_gpt_oss.py
+    license: Apache-2.0
+    modifications: >-
+      GptOssAttention.forward (lines 287-328 with its decorator; the class at 258-328) in a sliding_attention layer on
+      its training path (no cache, no padding, dropout 0, the model's default "eager" attention implementation:
+      GptOssPreTrainedModel does not support "sdpa") as a function of the input, the rotary tables and the module's
+      parameters, with the GPT-OSS-120B configuration as constants, and the helpers it calls: repeat_kv (lines 195-204),
+      _apply_rotary_emb (207-215), apply_rotary_pos_emb (218-224) and eager_attention_forward (227-255; dropout with
+      p 0, the identity, dropped).
+      The attention mask GptOssModel passes to sliding-attention layers is built in run() as
+      create_sliding_window_causal_mask builds it for the eager implementation without padding (eager_mask of
+      src/transformers/masking_utils.py, lines 552-618, over sliding_window_causal_mask_function, lines 132-136): 0
+      where a key is visible, the bfloat16 minimum elsewhere, [1, 1, seq_len, seq_len] broadcast over the batch. To
+      bound memory, the attention runs on groups of sequences, or on blocks of queries of one sequence, whose logits
+      hold at most 2^30 elements, with several sequences only when seq_len is a multiple of 64; every query row still
+      spans all keys of its sequence and the sink. nn.Linear calls are F.linear; the [seq_len, 32] tables get the
+      leading batch axis of 1 that GptOssModel passes. run() writes the result into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.000116}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
+census:
+  subset: model
+  models: [gpt_oss_120b]
+  phase: train
+  direction: forward
+  block: GptOssAttention
