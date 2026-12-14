@@ -180,8 +180,19 @@ def test_the_candidate_instructions_explain_the_score(tmp_path, language, blank)
     assert ("starts from an empty template" in document) is blank
     assert ("the score is 0.10 + 0.90 * that progress, at most 1." in document) is blank
     assert ("the score is that progress, kept between 0 and 1." in document) is not blank
-    assert "`data_dependent`" not in document
+    assert "`data_dependent`" not in document and "On another GPU architecture" not in document
     assert (workspace / ROOFLINE_FILE).read_bytes() == (PILOT / ROOFLINE_FILE).read_bytes()
+
+    # A task that may also run on another architecture says which score applies there.
+    wider = _package(tmp_path / "wider", json.dumps(_parts()[3]))
+    raw = yaml.safe_load((wider / "task.yaml").read_text())
+    raw["platform_support"] = {"required_arch": ["gfx950", "gfx942"]}
+    (wider / "task.yaml").write_text(yaml.safe_dump(raw, sort_keys=False))
+    workspace = tmp_path / "wider_ws"
+    shutil.copytree(wider, workspace)
+    render_workspace(wider, workspace, task_id=PILOT_ID, target_language=language)
+    assert ("On another GPU architecture the roofline does not apply"
+            in (workspace / "_aka_eval/CANDIDATE.md").read_text())
 
     # A task with cases whose work varies with the inputs explains the mark.
     _, _, timed, roofline = _parts()

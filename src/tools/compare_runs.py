@@ -85,12 +85,16 @@ def _execution_comparison(stats1: Dict[str, Any], stats2: Dict[str, Any]) -> lis
     return lines
 
 
-def _score_methods(run_data: Dict[str, Any]) -> list:
-    """The scoring methods of a run's tasks; a report from before the field existed used the speedup score."""
+def _score_methods(run_data: Dict[str, Any]) -> tuple:
+    """(methods, mixed): how a run's tasks were scored, and whether one measurement group mixes methods.
+
+    A report from before the field existed used the speedup score.
+    """
     groups = run_data.get('measurement_groups')
-    methods = {name for group in (groups.values() if isinstance(groups, dict) else ())
-               if isinstance(group, dict) for name in (group.get('score_methods') or {})}
-    return sorted(methods) or ['speedup']
+    counts = [group.get('score_methods') or {} for group in (groups.values() if isinstance(groups, dict) else ())
+              if isinstance(group, dict)]
+    methods = sorted({name for group in counts for name in group}) or ['speedup']
+    return methods, any(len(group) > 1 for group in counts)
 
 
 def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
@@ -130,6 +134,9 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
         ('P90 Speedup', 'p90_speedup', False),
     ]
     
+    (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
+    scores_comparable = methods1 == methods2 and not mixed1 and not mixed2
+
     for label, key, is_percentage in metrics:
         val1 = overall1.get(key, 0.0)
         val2 = overall2.get(key, 0.0)
@@ -169,15 +176,19 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
                 indicator = "="
         else:
             indicator = ""
+        if key == 'average_score' and not scores_comparable:
+            # A difference between scores on different scales is neither better nor worse.
+            indicator = ""
         
         lines.append(f"{label:<40} {fmt1:<15} {fmt2:<15} {diff_str:<20} {indicator}")
     
     lines.extend(_execution_comparison(overall1, overall2))
-    methods1, methods2 = _score_methods(run1_data), _score_methods(run2_data)
-    if methods1 != methods2:
+    if not scores_comparable:
         lines.append("")
-        lines.append(f"Note: the runs were scored by different methods (run 1: {', '.join(methods1)}; "
-                     f"run 2: {', '.join(methods2)}). Their scores are not comparable; compare the speedups.")
+        lines.append(f"Note: the scores of these runs are not comparable (scoring methods, run 1: "
+                     f"{', '.join(methods1)}; run 2: {', '.join(methods2)}"
+                     + ("; a run mixes methods within a measurement group" if mixed1 or mixed2 else "")
+                     + "). Compare the speedups.")
     lines.append("")
     return lines
 

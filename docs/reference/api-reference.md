@@ -527,7 +527,9 @@ python3 src/tools/compare_runs.py <baseline-run-directory> <treatment-run-direct
 ```
 
 The comparison prints a note when the two runs were scored by different
-methods; compare their speedups then, not their scores.
+methods, or when a run mixes methods within a measurement group, and does not
+mark the score difference as better or worse; compare their speedups then, not
+their scores.
 
 ## Agent registry
 

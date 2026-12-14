@@ -1344,6 +1344,11 @@ def _score_lines(contract: TaskContract, language: str) -> list[str]:
     if blank:
         lines.append("- This task starts from an empty template: a correct implementation scores 0.10 at the "
                      "baseline's speed. With negative progress the score is 0.10 * (1 + progress), at least 0.01.")
+    arch = contract.roofline["arch"]
+    if required_gpu_arches(contract.raw.get("platform_support")) != (arch,):
+        # The evaluator applies a roofline only on the architecture it names (src/score.py).
+        lines.append(f"- These times hold on {arch}. On another GPU architecture the roofline does not apply: "
+                     "the score is max(0, 1 - 1.05 / speedup), with no base for an empty template.")
     return lines
 
 

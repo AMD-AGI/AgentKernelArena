@@ -167,8 +167,23 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
     assert "score_method" not in yaml.safe_load((run / "earlier/task_result.yaml").read_text())
     assert yaml.safe_load((run / "priced/task_result.yaml").read_text())["score_method"] == "roofline_progress"
 
-    earlier = {"overall": {}, "measurement_groups": {"kernel": {"count": 1}}}
-    note = [line for line in compare_overall(earlier, data) if line.startswith("Note:")]
-    assert len(note) == 1 and "run 1: speedup; run 2: roofline_progress, speedup" in note[0]
-    assert not [line for line in compare_overall(data, data) if line.startswith("Note:")]
-    assert not [line for line in compare_overall(earlier, {"overall": {}}) if line.startswith("Note:")]
+    def notes(run1, run2):
+        return [line for line in compare_overall(run1, run2) if line.startswith("Note:")]
+
+    def marks(run1, run2):
+        return next(line for line in compare_overall(run1, run2) if line.startswith("Average Score")).split()[-1]
+
+    earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}}
+    priced = {"overall": {"average_score": 0.4},
+              "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
+    faster = {"overall": {"average_score": 0.6},
+              "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
+    note, = notes(earlier, priced)
+    assert "run 1: speedup; run 2: roofline_progress" in note and "mixes" not in note
+    assert marks(earlier, priced) != "↑"
+    # One method on both sides: the scores compare, and a higher one is marked as better.
+    assert not notes(priced, faster) and marks(priced, faster) == "↑"
+    assert not notes(earlier, {"overall": {}})
+    # A run that mixes methods within a group does not compare, even with itself.
+    note, = notes(data, data)
+    assert "run 1: roofline_progress, speedup; run 2: roofline_progress, speedup" in note and "mixes methods" in note
