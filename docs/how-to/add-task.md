@@ -498,7 +498,8 @@ little room and a task with much room are scored on one scale.
 - `version` names the build of the numbers. Changed numbers get a new version;
   results record it, and scores from different versions are not comparable.
 - `arch` is the GPU architecture the times hold for. It must be one of the
-  task's `platform_support.required_arch`.
+  task's `platform_support.required_arch`. A task that also runs on another
+  architecture keeps the speedup score there.
 - `method` is a short label of how the numbers were made.
 - `cases` has exactly the task's performance cases. Times are microseconds per
   timed call, the quantity the performance action reports for the case.

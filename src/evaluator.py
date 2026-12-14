@@ -500,7 +500,7 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
     from .eval_tools.config import EvalToolsConfig, merge_task_tool_config
     from .eval_tools.contracts import SourceEvidence
     from .eval_tools.evidence import capture_submission_evidence, load_submission_evidence
-    from .score import task_result_scoring
+    from .score import roofline_for_arch, task_result_scoring
     from .task_protocol import performance_cases
     from .task_runtime import bind_session_runtime
 
@@ -570,10 +570,15 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
     if session.spec.case_weights is not None:
         # The speedup_ratio of a weighted task is sum(w*t_baseline)/sum(w*t_candidate) over these cases.
         result["case_weights"] = session.spec.case_weights
-    if session.spec.roofline is not None:
+    roofline = session.spec.roofline
+    if runtime is not None:
+        # The roofline's times hold for one GPU architecture: on another one the task keeps the
+        # speedup score. Without a bound runtime the evaluation has failed and scores 0 either way.
+        roofline = roofline_for_arch(roofline, runtime.get("gpu_arch"))
+    if roofline is not None:
         # A task with a roofline is scored by progress toward it (src/score.py). The record comes
         # from the task package, and the candidate's starting state decides the base of the score.
-        result["roofline"] = session.spec.roofline
+        result["roofline"] = roofline
         result["candidate_initial_state"] = session.spec.candidate.initial_state
     source_evidence = session.candidate_source_evidence()
     result["evaluated_candidate_sources"] = source_evidence["sources"]

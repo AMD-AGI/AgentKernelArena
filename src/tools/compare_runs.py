@@ -85,6 +85,14 @@ def _execution_comparison(stats1: Dict[str, Any], stats2: Dict[str, Any]) -> lis
     return lines
 
 
+def _score_methods(run_data: Dict[str, Any]) -> list:
+    """The scoring methods of a run's tasks; a report from before the field existed used the speedup score."""
+    groups = run_data.get('measurement_groups')
+    methods = {name for group in (groups.values() if isinstance(groups, dict) else ())
+               if isinstance(group, dict) for name in (group.get('score_methods') or {})}
+    return sorted(methods) or ['speedup']
+
+
 def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
     """
     Compare overall statistics between two runs.
@@ -165,6 +173,11 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
         lines.append(f"{label:<40} {fmt1:<15} {fmt2:<15} {diff_str:<20} {indicator}")
     
     lines.extend(_execution_comparison(overall1, overall2))
+    methods1, methods2 = _score_methods(run1_data), _score_methods(run2_data)
+    if methods1 != methods2:
+        lines.append("")
+        lines.append(f"Note: the runs were scored by different methods (run 1: {', '.join(methods1)}; "
+                     f"run 2: {', '.join(methods2)}). Their scores are not comparable; compare the speedups.")
     lines.append("")
     return lines
 

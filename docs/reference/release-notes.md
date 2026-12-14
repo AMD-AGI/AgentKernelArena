@@ -24,9 +24,15 @@ This topic summarizes the features available in each AgentKernelArena release. F
   comparable with earlier releases; `speedup_ratio` and the timing fields are
   unchanged. `task_result.yaml` gains `score_method`, `roofline`,
   `candidate_initial_state` and `roofline_score`, and the candidate's
-  instructions explain the score. The serving tasks and held-out evaluation
-  keep the speedup score. Adding the file changes every task's package digest,
-  so earlier QA reports are stale.
+  instructions explain the score. The serving tasks, held-out evaluation and a
+  task evaluated on another GPU architecture than its roofline's keep the
+  speedup score. A report from an earlier run keeps its fields when it is
+  post-processed again; run reports count tasks by scoring method, and
+  `compare_runs.py` says when two runs were scored by different methods.
+  `agentx_workloads propose --write` leaves a task whose `roofline.json` names
+  other performance cases than the proposal, and task repair may not change the
+  roofline. Adding the file changes every task's package digest, so earlier QA
+  reports are stale.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

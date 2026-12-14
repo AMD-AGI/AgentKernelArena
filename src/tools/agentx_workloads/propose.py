@@ -32,7 +32,8 @@
 
 Writes ``<out>/<task id>.workloads.json`` (only when the proposal is valid)
 and ``<out>/<task id>.report.json``; ``--write`` replaces the task's
-``workloads.json``.
+``workloads.json``, unless the task's ``roofline.json`` names other performance
+cases than the proposal.
 """
 from __future__ import annotations
 
@@ -50,7 +51,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO_ROOT))
 
 from src.task_contract import (MAX_PERFORMANCE_CASES, MIN_PERFORMANCE_CASES, MIN_WEIGHT_COVERAGE,  # noqa: E402
-                               UNALIGNED_BLOCK, validate_task_contract)
+                               ROOFLINE_FILE, UNALIGNED_BLOCK, validate_task_contract)
 from src.task_spec import TaskConfigError  # noqa: E402
 
 DEFAULT_MIN_CASE_US = 10.0
@@ -412,6 +413,26 @@ def propose(task_dir: Path, census: dict, args: argparse.Namespace) -> dict:
     return report
 
 
+def roofline_mismatch(task_dir: Path, proposal: dict) -> str | None:
+    """Why the task's roofline does not fit the proposal's performance cases; None when it does.
+
+    The task contract requires ``roofline.json`` to name exactly the performance cases, so a
+    proposal with other cases needs new roofline numbers in the same change.
+    """
+    path = Path(task_dir) / ROOFLINE_FILE
+    if not path.is_symlink() and not path.exists():
+        return None
+    try:
+        priced = set(json.loads(path.read_text())["cases"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"cannot read the cases of {ROOFLINE_FILE}: {exc}"
+    timed = {case["id"] for case in proposal["cases"] if "performance" in case["checks"]}
+    if priced == timed:
+        return None
+    return (f"{ROOFLINE_FILE} names other performance cases (not in the proposal: {sorted(priced - timed)}; "
+            f"new in the proposal: {sorted(timed - priced)})")
+
+
 def add_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("task_dir", help="tasks/<baseline_language>/<category>/<operator>/<scenario>")
     ap.add_argument("--census", required=True, help="kernel_census.json from the census step")
@@ -424,7 +445,9 @@ def add_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--baseline-us", help="JSON {var-axis size: task baseline us per call} for the floor")
     ap.add_argument("--min-share", type=float, default=0.005, help="drop groups below this share of the time")
     ap.add_argument("--no-graph-padding", action="store_true", help="keep decode shapes unpadded")
-    ap.add_argument("--write", action="store_true", help="replace the task's workloads.json with a valid proposal")
+    ap.add_argument("--write", action="store_true",
+                    help="replace the task's workloads.json with a valid proposal; refused when the task's "
+                         "roofline.json names other performance cases")
 
 
 def main(a: argparse.Namespace) -> int:
@@ -440,6 +463,12 @@ def main(a: argparse.Namespace) -> int:
         text = json.dumps(report["proposal"], indent=1) + "\n"
         (out / f"{stem}.workloads.json").write_text(text)
         if a.write:
+            mismatch = roofline_mismatch(task_dir, report["proposal"])
+            if mismatch:
+                # Replacing only workloads.json would leave a task package that no longer loads.
+                print(f"propose {report['task']}: workloads.json not replaced: {mismatch}. Install the proposal "
+                      f"from {out} together with a {ROOFLINE_FILE} for its cases.")
+                return 1
             (task_dir / "workloads.json").write_text(text)
     summary = ", ".join(f"{c['axes']}:{c['weight']}/s ({100 * c['time_share']:.1f}%)"
                         for c in report.get("performance_cases", []))

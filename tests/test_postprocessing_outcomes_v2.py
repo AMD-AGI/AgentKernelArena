@@ -140,3 +140,35 @@ def test_mixed_measurements_have_separate_performance_statistics(tmp_path):
     assert data['measurement_groups']['kernel']['average_speedup'] == 2.0
     assert data['measurement_groups']['serving']['average_speedup'] == 1.05
     assert 'no combined average' in (run/'reports/overall_report.txt').read_text()
+
+
+def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tmp_path):
+    run = tmp_path / "workspace_MI355X_codex" / "run_20261214_120000"
+    rounds = {role: [[{"id": "c0", "ms": ms}]] for role, ms in (("baseline", 1.0), ("candidate", 0.5))}
+    fixtures = {
+        # Scored before score_method existed: the report keeps its fields and counts as speedup.
+        "earlier": dict(score=1.0 - 1.05 / 2.0),
+        "priced": dict(interleaved_rounds=rounds, candidate_initial_state="implemented", roofline={
+            "schema": "roofline/1", "version": "fixture.1", "arch": "gfx950", "method": "fixture",
+            "cases": {"c0": {"estimate_us": 250.0, "bound_us": 100.0}}}),
+    }
+    workspaces = []
+    for name, extra in fixtures.items():
+        workspace = run / name
+        workspace.mkdir(parents=True)
+        (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
+            task_name=f"{name}/sample", measurement_kind="kernel", pass_compilation=True,
+            pass_correctness=True, base_execution_time=100, best_optimized_execution_time=50,
+            benchmark_method_consistent=True, speedup_ratio=2.0, **extra)))
+        workspaces.append(str(workspace))
+    general_post_processing(workspaces, logger=None)
+    data = json.loads((run / "reports/task_type_breakdown.json").read_text())
+    assert data["measurement_groups"]["kernel"]["score_methods"] == {"roofline_progress": 1, "speedup": 1}
+    assert "score_method" not in yaml.safe_load((run / "earlier/task_result.yaml").read_text())
+    assert yaml.safe_load((run / "priced/task_result.yaml").read_text())["score_method"] == "roofline_progress"
+
+    earlier = {"overall": {}, "measurement_groups": {"kernel": {"count": 1}}}
+    note = [line for line in compare_overall(earlier, data) if line.startswith("Note:")]
+    assert len(note) == 1 and "run 1: speedup; run 2: roofline_progress, speedup" in note[0]
+    assert not [line for line in compare_overall(data, data) if line.startswith("Note:")]
+    assert not [line for line in compare_overall(earlier, {"overall": {}}) if line.startswith("Note:")]

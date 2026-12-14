@@ -466,7 +466,8 @@ another implementation of the score.
 ### Speedup
 
 `score_method: speedup` applies where no roofline exists: the end-to-end serving
-tasks, a kernel task without a `roofline.json`, and
+tasks, a kernel task without a `roofline.json`, a kernel task evaluated on
+another GPU architecture than its roofline's `arch`, and
 [held-out evaluation](../how-to/held-out-evaluation.md), whose generated cases
 have no roofline. It is a bounded power-family reward, by default the linear
 curve (`p = 1`) with a `1.05×` speedup cutoff:
@@ -510,13 +511,23 @@ scores, and runs using different constants or roofline versions, are not
 directly comparable. Existing reports are not migrated automatically. Running
 post-processing again recalculates each `task_result.yaml` score using the
 current constants, so use copies when rescoring historical runs and retain the
-code revision and parameter values with the experiment.
+code revision and parameter values with the experiment. A report scored before
+`score_method` existed keeps its fields and its speedup score, so its run still
+counts as complete.
+
+`reports/task_type_breakdown.json` counts the tasks of each measurement group
+by method (`measurement_groups.<kind>.score_methods`), and post-processing warns
+when one group mixes methods, as a run resumed across a change of the scoring
+rule does: the group's total and average score then mix two scales.
 
 For an A/B pair, compare completed run directories with:
 
 ```bash
 python3 src/tools/compare_runs.py <baseline-run-directory> <treatment-run-directory>
 ```
+
+The comparison prints a note when the two runs were scored by different
+methods; compare their speedups then, not their scores.
 
 ## Agent registry
 

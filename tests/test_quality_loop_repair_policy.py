@@ -69,6 +69,25 @@ def test_repair_cannot_change_case_weights_or_their_provenance(tmp_path):
             policy.verify(changed(package(tmp_path, name)))
 
 
+def test_repair_cannot_change_add_or_remove_the_roofline(tmp_path):
+    def priced(task, estimate=20.0):
+        timed = [case["id"] for case in json.loads((task / "workloads.json").read_text())["cases"]
+                 if "performance" in case["checks"]]
+        (task / "roofline.json").write_text(json.dumps({
+            "schema": "roofline/1", "version": "fixture.1", "arch": "gfx950", "method": "fixture",
+            "cases": {case_id: {"estimate_us": estimate, "bound_us": 10.0} for case_id in timed}}))
+        return task
+
+    policy = RepairPolicy.capture(priced(package(tmp_path)), TASK_ID)
+    policy.verify(priced(package(tmp_path, "same", cases=CASES + [EXTRA])))
+    with pytest.raises(RepairRejected, match="roofline"):
+        policy.verify(priced(package(tmp_path, "easier"), estimate=200.0))
+    with pytest.raises(RepairRejected, match="roofline"):
+        policy.verify(package(tmp_path, "removed"))
+    with pytest.raises(RepairRejected, match="roofline"):
+        RepairPolicy.capture(package(tmp_path, "unpriced"), TASK_ID).verify(priced(package(tmp_path, "added")))
+
+
 @pytest.mark.parametrize("change", [
     lambda raw: raw["interface"]["inputs"]["x"].update(dtype="float16"),
     lambda raw: raw["interface"]["inputs"]["x"]["distribution"].update(std=0.5),

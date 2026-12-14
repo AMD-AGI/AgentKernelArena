@@ -146,6 +146,8 @@ def test_the_loader_reads_the_package_file(tmp_path):
 
 @pytest.mark.parametrize("text, message", [
     ("{not json", "Cannot read roofline.json"),
+    ("null", "roofline.json must be a mapping"),
+    ("[]", "must be a mapping"),
     ('{"schema": "roofline/1", "schema": "roofline/1"}', "Cannot read roofline.json|[Dd]uplicate"),
     ('{"schema": "roofline/1", "version": "v", "arch": "gfx950", "method": "m", "cases": {"a": '
      '{"estimate_us": NaN, "bound_us": 1}}}', "Invalid JSON constant"),

@@ -6,7 +6,7 @@ import pytest
 import yaml
 
 import src.score as score_module
-from src.score import resolve_speedup_ratio, roofline_progress, score, task_result_scoring
+from src.score import resolve_speedup_ratio, roofline_for_arch, roofline_progress, score, task_result_scoring
 
 
 def test_explicit_zero_speedup_is_not_reconstructed_from_times():
@@ -142,7 +142,8 @@ def test_task_result_scores_explicit_mean_speedup_and_preserves_measurements(tmp
     calculated = task_result_scoring(str(tmp_path))
 
     assert calculated == pytest.approx(0.3)
-    assert yaml.safe_load(result_file.read_text()) == {**result, "score": calculated, "score_method": "speedup"}
+    # The report was scored before score_method existed, so it gains no field.
+    assert yaml.safe_load(result_file.read_text()) == {**result, "score": calculated}
 
 
 def test_a_blocking_tool_gate_scores_zero_even_with_a_recorded_speedup(tmp_path):
@@ -365,3 +366,47 @@ def test_a_valid_comparison_without_usable_rounds_scores_zero_and_says_why(tmp_p
     result_file.write_text(yaml.safe_dump(result))
     assert task_result_scoring(str(tmp_path)) == 0.0
     assert "c7" in yaml.safe_load(result_file.read_text())["roofline_score"]["error"]
+
+
+def test_a_roofline_applies_only_on_its_gpu_architecture():
+    roofline = _roofline(2, 4)
+    assert roofline_for_arch(roofline, "gfx950") is roofline
+    for other in ("gfx942", "gfx1100", None):
+        assert roofline_for_arch(roofline, other) is None
+    assert roofline_for_arch(None, "gfx950") is None
+
+
+def _speedup_result(**changes):
+    return {"pass_compilation": True, "pass_correctness": True, "base_execution_time": 1.0,
+            "best_optimized_execution_time": 0.5, "speedup_ratio": 2.0, "benchmark_method_consistent": True,
+            **changes}
+
+
+def test_rescoring_a_report_from_before_score_method_does_not_change_it(tmp_path):
+    # The completion record of a finished task holds a digest of the whole report, so post-processing
+    # an earlier run again must not add fields to it.
+    result_file = tmp_path / "task_result.yaml"
+    earlier = _speedup_result(score=1.0 - 1.05 / 2.0, task_name="earlier/run")
+    result_file.write_text(yaml.safe_dump(earlier))
+    assert task_result_scoring(str(tmp_path)) == earlier["score"]
+    assert yaml.safe_load(result_file.read_text()) == earlier
+
+
+def test_a_new_report_without_a_roofline_names_the_speedup_score(tmp_path):
+    result_file = tmp_path / "task_result.yaml"
+    result_file.write_text(yaml.safe_dump(_speedup_result()))
+    calculated = task_result_scoring(str(tmp_path))
+    written = yaml.safe_load(result_file.read_text())
+    assert written["score"] == calculated and written["score_method"] == "speedup"
+    assert "roofline_score" not in written
+
+
+@pytest.mark.parametrize("report", [_speedup_result(), _roofline_result(),
+                                    _roofline_result(pass_correctness=False)])
+def test_scoring_a_scored_report_again_leaves_it_unchanged(tmp_path, report):
+    result_file = tmp_path / "task_result.yaml"
+    result_file.write_text(yaml.safe_dump(report))
+    task_result_scoring(str(tmp_path))
+    first = yaml.safe_load(result_file.read_text())
+    task_result_scoring(str(tmp_path))
+    assert yaml.safe_load(result_file.read_text()) == first

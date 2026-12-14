@@ -1092,6 +1092,9 @@ def load_task_contract(task_file: Path, *, task_id: str) -> TaskContract:
             roofline = _read_json(path)
         except (OSError, ValueError) as exc:
             raise TaskConfigError(f"Cannot read {ROOFLINE_FILE}: {exc}") from exc
+        if roofline is None:
+            # None means "the task ships no roofline" below; a file that holds null is malformed.
+            raise TaskConfigError(f"{ROOFLINE_FILE} must be a mapping")
     contract = validate_task_contract(raw, workloads, task_id=task_id, span_evidence=evidence, roofline=roofline)
     for name, declaration in contract.raw["compare"].items():
         if "decode" in declaration:

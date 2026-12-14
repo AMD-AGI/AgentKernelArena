@@ -7,7 +7,7 @@ import sys
 import statistics
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
-from collections import defaultdict
+from collections import Counter, defaultdict
 try:
     from src.score import resolve_speedup_ratio, task_result_scoring
 except ModuleNotFoundError:
@@ -621,6 +621,8 @@ def general_post_processing(
             for key in ('target_language', 'operator', 'operator_category'):
                 task_info[key] = result_data.get(key)
             task_info['measurement_kind'] = result_data.get('measurement_kind', 'kernel')
+            # A report from before score_method existed was scored by speedup.
+            task_info['score_method'] = result_data.get('score_method', 'speedup')
             task_info['timing_spread'] = _timing_spread(result_data.get('interleaved_statistics'))
             task_info['pass_compilation'] = result_data.get('pass_compilation', False)
             task_info['pass_correctness'] = result_data.get('pass_correctness', False)
@@ -672,9 +674,16 @@ def general_post_processing(
     for kind in sorted({task.get('measurement_kind', 'kernel') for task in task_details}):
         rows = [t for t in task_details if t.get('measurement_kind', 'kernel') == kind]
         values = [t['speedup_ratio'] for t in rows if t['pass_compilation'] and t['pass_correctness'] and t['speedup_ratio'] > 0]
+        methods = Counter(t['score_method'] for t in rows if t.get('score_method'))
         measurement_groups[kind] = dict(count=len(rows), total_score=sum(t['score'] for t in rows),
                                        average_score=sum(t['score'] for t in rows)/len(rows),
+                                       score_methods=dict(sorted(methods.items())),
                                        **_compute_speedup_stats(values))
+        if len(methods) > 1:
+            # For example a run resumed across a change of the scoring rule.
+            logger.warning("The %s tasks of this run were scored by different methods (%s); their total and "
+                           "average score mix scales that are not comparable", kind,
+                           ", ".join(f"{name}: {count}" for name, count in sorted(methods.items())))
     mixed_measurements = len(measurement_groups) > 1
     if mixed_measurements:
         # Cross-unit averages are deliberately absent; group summaries are authoritative.

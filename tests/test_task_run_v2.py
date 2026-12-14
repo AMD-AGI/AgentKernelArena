@@ -12,7 +12,7 @@ import yaml
 
 from src.evaluator import evaluate_task_session
 from src.postprocessing import general_post_processing
-from src.task_run import run_task_v2, task_run_is_complete
+from src.task_run import _result_digest, run_task_v2, task_run_is_complete
 from tests.test_task_session_v2 import RUNNER, create
 
 
@@ -547,3 +547,26 @@ def test_final_evaluation_ignores_bytecode_planted_in_the_workspace(tmp_path):
     with task_run._private_build_caches(state):
         protected = subprocess.run(command, cwd=workspace, capture_output=True, text=True, check=True)
     assert protected.stdout.strip() == "1"
+
+
+def test_post_processing_keeps_a_finished_task_complete(tmp_path):
+    # The completion record holds a digest of the whole report, so scoring a finished report again
+    # must not change it: a changed report makes resume and held-out evaluation treat the task as unfinished.
+    _, workspace = run(tmp_path, package(tmp_path), lambda **_: None)
+    finished = read_report(workspace)
+    assert finished["score_method"] == "speedup"
+    general_post_processing([str(workspace)], logger=None)
+    assert read_report(workspace) == finished
+    assert task_run_is_complete(workspace, "suite/protocol_fixture", "codex")
+
+    # The same task as an earlier release left it, before reports had score_method.
+    earlier = {key: value for key, value in finished.items() if key != "score_method"}
+    (workspace / "task_result.yaml").write_text(yaml.safe_dump(earlier, sort_keys=False))
+    completion = workspace.parent / ".task-sessions" / workspace.name / "completion.json"
+    record = json.loads(completion.read_text())
+    record["result_sha256"] = _result_digest(workspace)
+    completion.write_text(json.dumps(record))
+    assert task_run_is_complete(workspace, "suite/protocol_fixture", "codex")
+    general_post_processing([str(workspace)], logger=None)
+    assert read_report(workspace) == earlier
+    assert task_run_is_complete(workspace, "suite/protocol_fixture", "codex")

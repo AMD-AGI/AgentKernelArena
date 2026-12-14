@@ -222,6 +222,17 @@ def roofline_progress(
             "slowest_case_discount": discount, "blank_start_base": base, "cases": cases, "alerts": alerts}
 
 
+def roofline_for_arch(roofline: dict | None, gpu_arch: str | None) -> dict | None:
+    """The roofline a task is scored against on this GPU architecture, or None for the speedup score.
+
+    A roofline's times hold for the architecture it names. A task that also runs elsewhere keeps
+    the speedup score there instead of being measured against another GPU's targets.
+    """
+    if roofline is None or roofline.get("arch") != gpu_arch:
+        return None
+    return roofline
+
+
 def task_result_scoring(workspace_path: str) -> float:
     """
     Read task_result.yaml from workspace, calculate score, and append it to the file.
@@ -265,9 +276,13 @@ def task_result_scoring(workspace_path: str) -> float:
     # partial measurement score it.
     if result_data.get('pass_tool_gate') is False:
         speedup_ratio = 0.0
+    # A report scored before score_method existed keeps its fields: the run's completion record
+    # holds a digest of the whole report, so a new field would make a finished task look unfinished.
+    scored_before_score_method = 'score' in result_data and 'score_method' not in result_data
     roofline = result_data.get('roofline')
     if roofline is None:
-        # No roofline (a serving task, or a kernel task that ships none): the speedup score.
+        # No roofline (a serving task, a kernel task that ships none, another GPU architecture, or a
+        # report from before tasks had rooflines): the speedup score.
         calculated_score = score(
             pass_compilation=pass_compilation,
             pass_correctness=pass_correctness,
@@ -276,7 +291,8 @@ def task_result_scoring(workspace_path: str) -> float:
             speedup_ratio=speedup_ratio,
             benchmark_method_consistent=benchmark_method_consistent,
         )
-        result_data['score_method'] = 'speedup'
+        if not scored_before_score_method:
+            result_data['score_method'] = 'speedup'
         result_data.pop('roofline_score', None)
     else:
         # The same gates as the speedup score: an incorrect candidate or an invalid comparison
