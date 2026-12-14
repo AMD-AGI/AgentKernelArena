@@ -108,14 +108,16 @@ Read these outcomes separately:
 
 On MI355X, default sanitizers also check each candidate after correctness. A definite finding that the task's baseline does not share blocks performance credit; see [default sanitizers](docs/how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks).
 
-A correct implementation can receive zero reward. For candidates eligible for performance credit, the default reward is:
+A correct implementation can receive zero reward. Every kernel task ships a roofline (`roofline.json`): for each performance case, the time a well-built kernel should reach on the target GPU and a time no correct kernel can beat. For candidates eligible for performance credit, the reward is the progress from the baseline, measured beside the candidate, toward that roofline:
 
 ```text
-s = evaluator-reported speedup ratio
-reward = score = max(0, 1 - 1.05 / s)
+per case   p = ln(speedup, less a 2% dead band) / ln(baseline time / roofline estimate)
+           0 at the baseline's speed, 1 at the estimate, more than 1 only down to the hard bound
+task       P = mean of p over the performance cases (by the case weights, when the task has them)
+reward = score = min(1, P), scaled down when the slowest case runs below 0.95x of the baseline
 ```
 
-The score is in `[0, 1]` and becomes positive only above 1.05× speedup. Compilation and correctness are prerequisites, with no separate point bonuses. Correctness, acceptance and reward remain separate fields. See the [result and scoring reference](docs/reference/api-reference.md#scoring) and [scoring implementation](src/score.py) for eligibility, case aggregation and reward parameters.
+A task with 1.5× of room and a task with 100× of room are therefore scored on one scale. A correct candidate written from an empty template (a target language other than the baseline's) starts at 0.10. The score is in `[0, 1]`; compilation and correctness are prerequisites. Tasks without a roofline, such as the end-to-end serving tasks, keep the speedup score `max(0, 1 - 1.05 / s)`. Correctness, acceptance and reward remain separate fields. See the [result and scoring reference](docs/reference/api-reference.md#scoring) and [scoring implementation](src/score.py) for the exact formula, eligibility and parameters.
 
 End-to-end evaluation uses fresh paired baseline/candidate serving runs and a separate read-only verifier for scope, computation and measurement evidence. It reports model throughput rather than substituting kernel-only timing. Numerical checks and semantic review have finite coverage; passing them is not a proof against every possible invalid implementation. See [e2e measurement and results](docs/how-to/e2e-kernel-tasks.md#measurement-and-results).
 
