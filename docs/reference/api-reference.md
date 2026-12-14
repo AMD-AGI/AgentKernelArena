@@ -317,6 +317,8 @@ Each task produces a `task_result.yaml` in its workspace:
 | `best_optimized_execution_time` | Best optimized runtime in ms |
 | `speedup_ratio` | Speedup over baseline: the geometric mean of the per-case speedups, or with `case_weights` the serving-weighted speedup `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ` |
 | `case_weights` | Present only for a task with [case weights](../how-to/add-task.md#case-weights): performance case ID to weight |
+| `score`, `score_method` | The task's [score](#scoring) in `[0, 1]` and the formula that produced it |
+| `roofline`, `candidate_initial_state`, `roofline_score` | Present for a kernel task with a roofline: the inputs and the parts of its [roofline progress score](#roofline-progress) |
 | `baseline_benchmark_methods` | Timing methods observed while measuring the baseline |
 | `optimized_benchmark_methods` | Timing methods observed while measuring the optimized kernel |
 | `benchmark_method_consistent` | Whether baseline and optimized timing methods matched |
@@ -362,37 +364,124 @@ the ordinary correctness run.
 
 ## Scoring
 
-The existing `score` field uses a bounded power-family reward. The default is
-the linear curve (`p = 1`) with a `1.05×` speedup cutoff:
+`score` is in `[0, 1]`. It is computed only when compilation and correctness
+pass and the comparison is valid: `benchmark_method_consistent: true`, a finite
+positive `speedup_ratio`, complete case coverage, matching workloads, and no
+blocking tool or verification finding. Otherwise it is `0`; aggregate timing
+fields are not a fallback for missing evidence. `score_method` records which of
+the two formulas below applied.
+
+### Roofline progress
+
+`score_method: roofline_progress` applies to a kernel task that ships a
+[`roofline.json`](../how-to/add-task.md#rooflinejson), which every kernel task in
+this repository does. The roofline gives, for each performance case, an
+estimate `E` of the time a well-built kernel should reach on the target GPU and
+a hard lower bound `L <= E` that no correct kernel can beat. The score is how
+much of the way from the baseline to the roofline the candidate went, so a task
+with 1.5× of room and a task with 100× of room are on one scale.
+
+For performance case `i`, let `b` be the baseline time measured in this
+evaluation and `s` the measured speedup:
+
+```text
+u = sign(ln s) * max(|ln s| - ln 1.02, 0)     a change within 2% is no change
+d = ln(max(1.3, b / E))                       the case's room, at least 1.3x
+h = max(1, ln(b / L) / d)                     the progress at the hard bound
+p = clip(u / d, -1, h)                        0 at the baseline, 1 at the estimate, h at the bound
+
+P = sum of q_i * p_i                          q_i: the case weights, else 1 / n
+w = clip((min_i s_i - 0.80) / 0.15, 0, 1)     discount by the slowest case
+a = 0.10 for a candidate that started from an empty template, else 0
+
+score = min(1, a + (1 - a) * w * P)           when P >= 0
+      = max(0.01 if a > 0 else 0, a * (1 + P))   when P < 0
+```
+
+- **Measured inputs.** The final evaluation runs each arm in several fresh
+  processes ([final evaluation](benchmark-methodology.md#final-evaluation)).
+  The k-th baseline process is paired with the k-th candidate process; `s` is
+  the median of the paired time ratios and `b` the median baseline time, both
+  from `interleaved_rounds`. Roofline times are microseconds per timed call.
+- **Progress above 1.** A candidate faster than the estimate keeps earning
+  progress down to the hard bound, which can make up for other cases; the score
+  itself stops at 1.
+- **Slower cases.** A case slower than the baseline has negative progress, at
+  most `-1`. Independently, the slowest case scales positive progress: it
+  counts in full at 0.95× of the baseline or faster, and not at all at 0.80× or
+  slower. Progress on the other cases therefore does not hide a case that
+  became much slower.
+- **Starting state.** A candidate in the baseline's language starts from a copy
+  of the baseline (`candidate_initial_state: implemented`) and earns nothing
+  for handing it back. A candidate in another language starts from an empty
+  template (`unimplemented`): a correct implementation earns `0.10` at the
+  baseline's speed, progress earns the remaining `0.90`, and a candidate slower
+  than the baseline keeps `0.10 * (1 + P)`, at least `0.01`.
+- **Alerts.** A candidate or baseline time more than 5% below a case's hard
+  bound is listed in `roofline_score.alerts` (`candidate_below_bound`,
+  `baseline_below_bound`). The score is unchanged; the measurement or the
+  roofline of that case needs checking. Cases marked `data_dependent` in the
+  roofline raise no alert, because their work varies with the generated inputs.
+
+The constants are in `src/score.py`:
+
+| Constant | Default | Effect |
+| --- | ---: | --- |
+| `BLANK_START_BASE` | `0.10` | Score of a correct candidate written from an empty template, before any speedup |
+| `SLOWER_FLOOR` | `0.01` | Least score of such a candidate when it is slower than the baseline |
+| `SPEEDUP_DEADBAND` | `1.02` | Speedup factor, either way, that counts as no change |
+| `MIN_HEADROOM` | `1.3` | Least room `b / E` a case is scored with |
+| `DISCOUNT_ZERO_SPEEDUP`, `DISCOUNT_FULL_SPEEDUP` | `0.80`, `0.95` | Slowest-case speedups at which the score is fully discounted and not discounted |
+| `BOUND_ALERT_MARGIN` | `0.05` | Fraction below a hard bound at which a time is reported |
+
+**Example**: eight cases whose baselines are each 4× above the estimate, all
+made 2× faster, give `p = (ln 2 - ln 1.02) / ln 4 = 0.486` per case, so
+`P = 0.486`. A candidate that started from the baseline scores `0.486`; one
+written from an empty template scores `0.10 + 0.90 * 0.486 = 0.537`. The same 2×
+on cases with 100× of room is `P = 0.146`. If one of the eight cases instead
+runs at 0.9× of the baseline, `P = 0.417` and the discount is `0.667`.
+
+The result records what the score was computed from:
+
+| Field | Description |
+| --- | --- |
+| `score_method` | `roofline_progress` or `speedup` |
+| `roofline` | The task's roofline record: `version`, `arch` and per-case `estimate_us`, `bound_us` |
+| `candidate_initial_state` | `implemented` or `unimplemented` |
+| `roofline_score.progress` | The task's progress `P` |
+| `roofline_score.slowest_case_speedup`, `.slowest_case_discount` | `min s` and `w` |
+| `roofline_score.blank_start_base` | `a` |
+| `roofline_score.cases.<id>` | The case's `speedup`, `baseline_us`, `progress` and `progress_at_bound` (`h`) |
+| `roofline_score.alerts` | Cases with a time below a strict bound |
+| `roofline_score.error` | Why a valid comparison could not be scored (it then scores `0`) |
+
+Record `roofline.version` with any score you report: scores computed from
+different roofline versions are not comparable.
+
+`tests/fixtures/roofline_progress_vectors.json` holds reference vectors for the
+formula: synthetic inputs with the expected score, progress, discount, per-case
+progress and alerts, to an absolute tolerance of `1e-9`. Use them to check
+another implementation of the score.
+
+### Speedup
+
+`score_method: speedup` applies where no roofline exists: the end-to-end serving
+tasks, a kernel task without a `roofline.json`, and
+[held-out evaluation](../how-to/held-out-evaluation.md), whose generated cases
+have no roofline. It is a bounded power-family reward, by default the linear
+curve (`p = 1`) with a `1.05×` speedup cutoff:
 
 ```text
 s = speedup_ratio
 score = max(0, 1 - speedup_threshold / s) ** p
 ```
 
-The formula applies only when compilation and correctness pass and `s` is a
-finite positive ratio with `benchmark_method_consistent: true`. Failures,
-missing/invalid ratios, or missing/mismatched timing-method evidence score `0`.
-Aggregate timing fields are not a fallback for missing speedup evidence.
-The evaluator also rejects incomplete case coverage or mismatched workloads.
-
-For a single case, `s = baseline_time / candidate_time`. Equivalently, let
-`u = candidate_time / baseline_time` and `c = 1 / speedup_threshold`; then
-`score = max(0, 1 - u/c) ** p`. At the default cutoff, the candidate must take
-less than `baseline_time / 1.05` (about 95.24% of the baseline time) to score
-above zero. Exactly `1.05×` still scores `0`.
-
-For multi-case tasks, `s` is the evaluator's arithmetic mean of matched per-case
-speedups. Apply the formula **once to that mean**; do not average per-case
-rewards or divide the two aggregate timing fields. This retains the existing
-aggregation contract, so a positive task score does not guarantee every case
-improved.
-
-### Adjusting the curve
-
-Edit these two constants in `src/score.py` before running or aggregating an
-experiment. There is one scoring function, with no additional reward field or
-run-configuration section:
+`s` is the task's `speedup_ratio`: the geometric mean of the per-case speedups,
+the serving-weighted speedup of a task with case weights, or the paired
+throughput ratio of a serving task. Apply the formula **once to that ratio**;
+do not average per-case rewards or divide the two aggregate timing fields. At
+the default cutoff the candidate must be more than `1.05×` faster to score
+above zero, and a positive task score does not guarantee every case improved.
 
 | Constant | Default | Effect |
 | --- | ---: | --- |
@@ -400,30 +489,25 @@ run-configuration section:
 | `SCORE_SPEEDUP_THRESHOLD` | `1.05` | Speedup at or below which the score is zero |
 
 Both constants must be finite and positive. With the default `p = 1`, the score
-is the fraction of runtime saved beyond the threshold, and its slope
-`d score / d s = speedup_threshold / s**2` stays finite at the cutoff. Any
-`p < 1` has an unbounded slope as `s` approaches the cutoff from above, so
-scores of candidates just above `1.05×` swing with timing noise. `p = 0.5`
-raises scores for modest qualifying improvements; `p = 2.0` emphasizes large
-improvements. All choices preserve the ranking above the cutoff. Changing `p` does not provide a signal
-below the cutoff. Setting the threshold to `1.0` removes the 5% margin but still
-gives zero to baseline-equivalent and slower candidates.
+is the fraction of runtime saved beyond the threshold, and its slope stays
+finite at the cutoff. Any `p < 1` has an unbounded slope as `s` approaches the
+cutoff from above, so scores of candidates just above `1.05×` swing with timing
+noise.
 
-**Example**: For a correct candidate taking 80 microseconds against a
-100-microsecond baseline, `s = 1.25`. The default score is
-`1 - 1.05 / 1.25 = 0.16`. The same measurement scores `0.4` with `p = 0.5`
-(`sqrt(0.16)`) and `0.0256` with `p = 2`.
+**Example**: For a correct candidate with `s = 1.25`, the default score is
+`1 - 1.05 / 1.25 = 0.16`.
 
 ### Result interpretation and historical reports
 
 Scores are in `[0, 1]`, with faster valid candidates approaching `1`. Compilation
-and correctness are prerequisites, with no separate point bonuses. A correct
-but slower candidate can score `0`; use the explicit correctness and acceptance
-fields for those outcomes.
+and correctness are prerequisites. A correct candidate that is no faster than
+the baseline can score `0`; use the explicit correctness and acceptance fields
+for those outcomes.
 
-This replaces the previous `20 + 100 + 100 * speedup_ratio` scoring scale.
-Stored historical scores and runs using different constants are not directly
-comparable. Existing reports are not migrated automatically. Running
+Kernel tasks were scored by the speedup formula before they had rooflines, and
+by a `20 + 100 + 100 * speedup_ratio` scale before that. Stored historical
+scores, and runs using different constants or roofline versions, are not
+directly comparable. Existing reports are not migrated automatically. Running
 post-processing again recalculates each `task_result.yaml` score using the
 current constants, so use copies when rescoring historical runs and retain the
 code revision and parameter values with the experiment.

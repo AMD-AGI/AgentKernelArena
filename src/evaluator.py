@@ -570,6 +570,11 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
     if session.spec.case_weights is not None:
         # The speedup_ratio of a weighted task is sum(w*t_baseline)/sum(w*t_candidate) over these cases.
         result["case_weights"] = session.spec.case_weights
+    if session.spec.roofline is not None:
+        # A task with a roofline is scored by progress toward it (src/score.py). The record comes
+        # from the task package, and the candidate's starting state decides the base of the score.
+        result["roofline"] = session.spec.roofline
+        result["candidate_initial_state"] = session.spec.candidate.initial_state
     source_evidence = session.candidate_source_evidence()
     result["evaluated_candidate_sources"] = source_evidence["sources"]
     if source_evidence["error"]:
@@ -697,6 +702,8 @@ def write_task_result(
         'process_sweep', 'candidate_verification', 'pass_verification', 'case_weights',
         # Schema-v3 per-round case times: the task value is computed from their per-case means.
         'interleaved_rounds',
+        # The task's roofline and the candidate's starting state: inputs of the progress score.
+        'roofline', 'candidate_initial_state',
     ):
         if field in evaluation_results:
             task_result[field] = evaluation_results[field]

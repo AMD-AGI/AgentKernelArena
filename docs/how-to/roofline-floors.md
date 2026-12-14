@@ -17,6 +17,12 @@ It is an evaluation-side tool. It reads task packages and never changes them,
 task code does not import it, it is not materialized into workspaces, and it
 does not affect prompts or scores. It runs on the CPU and needs no GPU.
 
+The score uses a different source: each task's
+[`roofline.json`](add-task.md#rooflinejson), which holds a per-case estimate
+and a hard bound at the rates the GPU sustains. The floor computed here is a
+looser bound at datasheet peak rates; use it to check a roofline (a bound below
+the floor is wrong) and to explore tasks that have none.
+
 ## The floor
 
 ```text
