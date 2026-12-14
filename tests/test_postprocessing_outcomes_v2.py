@@ -7,7 +7,7 @@ import yaml
 
 from src.postprocessing import general_post_processing
 from src.visualization import build_data
-from src.tools.compare_runs import compare_overall
+from src.tools.compare_runs import compare_overall, compare_task_types
 
 
 @pytest.mark.parametrize("recover_from_text", [False, True])
@@ -184,6 +184,15 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
     # One method on both sides: the scores compare, and a higher one is marked as better.
     assert not notes(priced, faster) and marks(priced, faster) == "↑"
     assert not notes(earlier, {"overall": {}})
+    # The breakdowns by operator category and by target language follow the same rule.
+    def breakdown_mark(run1, run2):
+        rows = {"gemm": {"count": 2, "average_score": run1["overall"]["average_score"], "average_speedup": 2.0}}
+        later = {"gemm": {"count": 2, "average_score": run2["overall"]["average_score"], "average_speedup": 2.0}}
+        lines = compare_task_types({**run1, "task_types": rows}, {**run2, "task_types": later})
+        return next(line for line in lines if line.strip().startswith("Average Score"))
+
+    assert "improved" not in breakdown_mark(earlier, priced) and "regressed" not in breakdown_mark(priced, earlier)
+    assert "↑ (improved)" in breakdown_mark(priced, faster)
     # A run that mixes methods within a group does not compare, even with itself.
     note, = notes(data, data)
     assert "run 1: roofline_progress, speedup; run 2: roofline_progress, speedup" in note and "mixes methods" in note

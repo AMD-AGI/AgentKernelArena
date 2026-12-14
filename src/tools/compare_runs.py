@@ -97,6 +97,12 @@ def _score_methods(run_data: Dict[str, Any]) -> tuple:
     return methods, any(len(group) > 1 for group in counts)
 
 
+def _scores_comparable(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> bool:
+    """Whether the two runs' scores are on one scale: the same single method in every measurement group."""
+    (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
+    return methods1 == methods2 and not mixed1 and not mixed2
+
+
 def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
     """
     Compare overall statistics between two runs.
@@ -135,7 +141,7 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
     ]
     
     (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
-    scores_comparable = methods1 == methods2 and not mixed1 and not mixed2
+    scores_comparable = _scores_comparable(run1_data, run2_data)
 
     for label, key, is_percentage in metrics:
         val1 = overall1.get(key, 0.0)
@@ -206,6 +212,7 @@ def compare_task_types(
     """
     types1 = run1_data.get(key, {})
     types2 = run2_data.get(key, {})
+    scores_comparable = _scores_comparable(run1_data, run2_data)
     
     # Get all unique task types from both runs
     all_types = set(types1.keys()) | set(types2.keys())
@@ -298,6 +305,9 @@ def compare_task_types(
                     else:
                         indicator = "= (same)"
             else:
+                indicator = ""
+            if key == 'average_score' and not scores_comparable:
+                # A difference between scores on different scales is neither better nor worse.
                 indicator = ""
             
             if count1 == 0:

@@ -1348,7 +1348,8 @@ def _score_lines(contract: TaskContract, language: str) -> list[str]:
     if required_gpu_arches(contract.raw.get("platform_support")) != (arch,):
         # The evaluator applies a roofline only on the architecture it names (src/score.py).
         lines.append(f"- These times hold on {arch}. On another GPU architecture the roofline does not apply: "
-                     "the score is max(0, 1 - 1.05 / speedup), with no base for an empty template.")
+                     "the score is the speedup score, by default max(0, 1 - 1.05 / speedup), with no base for "
+                     "an empty template.")
     return lines
 
 
