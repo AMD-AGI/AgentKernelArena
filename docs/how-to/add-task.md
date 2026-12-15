@@ -337,11 +337,17 @@ Either way the implementation is eager PyTorch and the standard library:
 - no `torch.compile`, `torch.ops`, `torch._C`, `torch.library`, Triton or
   production packages, and only Python source (plus `LICENSE` or `README`) in
   its directory;
-- graph-capturable: no host synchronization (`.item()`, `nonzero`, boolean
-  masks), or the cold-cache timing fails (a failed capture also leaves the
-  later cases of that action unmeasured). Route MoE tokens with fixed-shape
-  operations (for example `torch._grouped_mm` over sorted tokens), not
-  per-expert Python loops.
+- graph-capturable: no host synchronization (`.item()`, `.cpu()`, `nonzero`,
+  boolean masks), or the cold-cache timing fails (a failed capture also leaves
+  the later timings of that action unmeasured). Route MoE tokens with
+  fixed-shape operations, not per-expert Python loops. `torch._grouped_mm` with
+  an `offs` tensor is not one on ROCm: PyTorch 2.11 (the MI355X image's)
+  copies the offsets to the host and runs one matrix product per group, unless
+  it was built with Composable Kernel grouped GEMM and `ROCM_ALLOW_GROUP_GEMM_CK=1`
+  is set, which the framework does not do. Instead, sort the token-expert pairs
+  by expert, pad each expert's rows to whole blocks of a fixed size, and
+  multiply every block by its expert's weights with one `torch.bmm`; the number
+  of blocks is fixed by the shapes.
 
 The QA auditor checks the imports and the timing method (`QA-PYTORCH-BASELINE`,
 `QA-TIMING-METHOD`). Record its provenance like the baseline's; model code from
