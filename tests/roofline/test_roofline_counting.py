@@ -802,14 +802,18 @@ def test_ungated_ffn_backward_tasks_all_have_an_activation():
     from pathlib import Path
     from src.roofline.operators.gemm import NO_ACTIVATION
     from src.task_contract import TASK_FILE, load_task_contract
+    from tests.roofline.pending_tasks import task_file as required
+    expected = {"pytorch/gemm/ff_a16w16_ungated_backward/bf16_h4096_i21504_relu2": True}
+    for task_id in expected:
+        required(task_id)  # skips only while this pending task is absent
     tasks = Path(__file__).resolve().parents[2] / "tasks"
     activated = {}
     for task_file in sorted(tasks.glob(f"*/gemm/ff_a16w16_ungated_backward/*/{TASK_FILE}")):
         task_id = task_file.parent.relative_to(tasks).as_posix()
         contract = load_task_contract(task_file, task_id=task_id)
         activated[task_id] = NO_ACTIVATION not in contract.raw["description"]
-    expected = {"pytorch/gemm/ff_a16w16_ungated_backward/bf16_h4096_i21504_relu2": True}
-    assert activated == {t: v for t, v in expected.items() if (tasks / t / TASK_FILE).exists()}
+    assert activated, "no ff_a16w16_ungated_backward task found"
+    assert activated == expected
 
 
 def test_biased_grouped_topk_router_counts_the_gate_product_at_the_bf16_peak():
@@ -974,6 +978,7 @@ def test_ungated_ffn_tasks_are_read_as_their_descriptions_say():
     from pathlib import Path
     from src.roofline.interface import case_shapes, performance_cases
     from src.task_contract import TASK_FILE, load_task_contract
+    from tests.roofline.pending_tasks import landed
     tasks = Path(__file__).resolve().parents[2] / "tasks"
     merged = {}
     for task_file in sorted(tasks.glob(f"*/gemm/ff_a16w16_ungated/*/{TASK_FILE}")):
@@ -986,7 +991,7 @@ def test_ungated_ffn_tasks_are_read_as_their_descriptions_say():
                 "triton/gemm/ff_a16w16_ungated/bf16_h2048_i8192_noact": True,
                 "triton/gemm/ff_a16w16_ungated/bf16_h2048_i8192_relu": False,
                 "triton/gemm/ff_a16w16_ungated/bf16_h2048_i8192_silu": False}
-    assert merged == {t: v for t, v in expected.items() if (tasks / t / TASK_FILE).exists()}
+    assert merged == landed(expected)
 
 
 def test_attention_backward_counts_every_pair_of_a_non_causal_scenario():

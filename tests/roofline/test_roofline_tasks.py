@@ -14,6 +14,7 @@ from src.roofline.bytes_model import g1_bytes, generic_bytes
 from src.roofline.floor import case_floor, task_floors
 from src.roofline.interface import case_shapes, performance_cases
 from src.task_contract import TASK_FILE, load_task_contract
+from tests.roofline.pending_tasks import task_file
 
 ROOT = Path(__file__).resolve().parents[2]
 TASK_IDS = cli.discover_tasks()
@@ -21,10 +22,7 @@ PEAKS = load_peaks("mi355x_datasheet")
 
 
 def contract(task_id):
-    task_file = ROOT / "tasks" / task_id / TASK_FILE
-    if not task_file.exists():
-        pytest.skip(f"{task_id} is not in this checkout")
-    return load_task_contract(task_file, task_id=task_id)
+    return load_task_contract(task_file(task_id), task_id=task_id)
 
 
 def test_discovery_finds_the_v3_kernel_tasks_only():

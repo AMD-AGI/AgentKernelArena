@@ -12,17 +12,15 @@ import pytest
 
 from src.roofline.arch import load_peaks
 from src.roofline.floor import case_floor
-from src.task_contract import TASK_FILE, load_task_contract
+from src.task_contract import load_task_contract
+from tests.roofline.pending_tasks import task_file
 
 ROOT = Path(__file__).resolve().parents[2]
 PEAKS = load_peaks("mi355x_datasheet")
 
 
 def floor(task_id, **axes):
-    task_file = ROOT / "tasks" / task_id / TASK_FILE
-    if not task_file.exists():
-        pytest.skip(f"{task_id} is not in this checkout")
-    contract = load_task_contract(task_file, task_id=task_id)
+    contract = load_task_contract(task_file(task_id), task_id=task_id)
     return case_floor(contract, {"id": "hand", "axes": axes, "checks": ["performance"]}, PEAKS)
 
 
