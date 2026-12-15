@@ -137,9 +137,6 @@ This topic summarizes the features available in each AgentKernelArena release. F
 - A sanitizer lane's failure keeps its kind (`environment`, `unsupported`,
   ...) instead of `execution_error`: the lane runner imported the evaluator a
   second time, whose `ActionFailure` the runner did not catch.
-- Several runs can share one Slurm allocation, each on its own GPUs
-  (`AKA_SLURM_GPUS`, `AKA_CONTAINER_HOME`, `AKA_CACHE_SUFFIX`). See
-  [Run on Slurm/Spur GPU nodes](../how-to/slurm-run.md).
 - The QA rubric stays `2026-12-01.2`. `QA-PYTORCH-BASELINE` and the review's
   counterexample language change only audits of tasks with a PyTorch or
   TileLang baseline: no existing task has a PyTorch baseline, and one has a

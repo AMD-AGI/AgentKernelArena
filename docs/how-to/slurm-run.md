@@ -94,28 +94,6 @@ its assigned device as logical GPU `0`.
 The Slurm wrapper currently supports one node. It does not distribute the
 shared queue across multiple nodes.
 
-## Share one allocation between several runs
-
-A job with several GPUs can host independent runs side by side, for example
-agent sessions that each audit their own task, when the scheduler allows only a
-few jobs at a time. Inside the allocation, give each run its own GPUs, container
-home and cache suffix:
-
-```bash
-AKA_SLURM_GPUS=5 \
-AKA_CONTAINER_HOME="/tmp/aka-home-$SLURM_JOB_ID-run-b" \
-AKA_CACHE_SUFFIX="$SLURM_JOB_ID-run-b" \
-  bash src/scripts/slurm_benchmark.sh _inside run --config_name <config> --run-suffix run-b
-```
-
-`AKA_SLURM_GPUS` lists the allocated GPU IDs (from `SPUR_JOB_GPUS`) the run may
-use; the wrapper refuses an ID outside the allocation or listed twice. Without
-it, a run uses every allocated GPU, as before. Without `AKA_CONTAINER_HOME` and
-`AKA_CACHE_SUFFIX`, the container home and caches are per job and mode, so two
-runs of the same mode in one job would share them. Run each from its own
-checkout, or give each its own log and workspace directories, so their outputs
-stay apart.
-
 ## Submit batch jobs
 
 Submit a one-GPU run:

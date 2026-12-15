@@ -131,39 +131,4 @@ fi
 grep -q "Requested 8 GPU(s), but allocation exposes 2" "$TEST_ROOT/mismatch.out" \
     || fail "GPU allocation mismatch did not report the expected error"
 
-# Without overrides, the container cache is per job and mode.
-mapfile -t args < <(
-    env PATH="$TEST_BIN:$PATH" HOME="$TEST_ROOT/home" SPUR_JOB_ID=42 SPUR_JOB_GPUS=3 \
-        bash "$RUNNER" _inside smoke 2>/dev/null
-)
-assert_has "XDG_CACHE_HOME=/tmp/agent-cache-slurm-42-smoke" "${args[@]}"
-
-# Several runs can share one allocation: each uses only the GPUs it names in
-# AKA_SLURM_GPUS and keeps its own container cache suffix.
-for session in 3:session-a 5:session-b; do
-    gpu="${session%%:*}"
-    suffix="${session#*:}"
-    mapfile -t args < <(
-        env PATH="$TEST_BIN:$PATH" HOME="$TEST_ROOT/home" SPUR_JOB_ID=44 SPUR_JOB_GPUS=3,5 \
-            ROCR_VISIBLE_DEVICES=3,5 AKA_SLURM_EXPECTED_GPUS=2 AKA_SLURM_GPUS="$gpu" \
-            AKA_CONTAINER_HOME="/tmp/aka-home-$suffix" AKA_CACHE_SUFFIX="$suffix" \
-            bash "$RUNNER" _inside smoke 2>/dev/null
-    )
-    assert_has "ROCR_VISIBLE_DEVICES=$gpu" "${args[@]}"
-    assert_not_has "ROCR_VISIBLE_DEVICES=3,5" "${args[@]}"
-    assert_has "XDG_CACHE_HOME=/tmp/agent-cache-$suffix" "${args[@]}"
-done
-
-# A run cannot select a GPU outside its allocation, or one GPU twice.
-for selection in "7:AKA_SLURM_GPUS names GPU 7, which the allocation does not expose: 3 5" \
-                 "5,5:AKA_SLURM_GPUS names GPU 5 twice"; do
-    if env PATH="$TEST_BIN:$PATH" HOME="$TEST_ROOT/home" SPUR_JOB_ID=45 SPUR_JOB_GPUS=3,5 \
-        AKA_SLURM_GPUS="${selection%%:*}" \
-        bash "$RUNNER" _inside smoke >"$TEST_ROOT/selection.out" 2>&1; then
-        fail "AKA_SLURM_GPUS=${selection%%:*} unexpectedly succeeded"
-    fi
-    grep -qF "${selection#*:}" "$TEST_ROOT/selection.out" \
-        || fail "AKA_SLURM_GPUS=${selection%%:*} did not report: ${selection#*:}"
-done
-
 echo "PASS: Slurm/Spur resource and Docker handoff argument tests"
