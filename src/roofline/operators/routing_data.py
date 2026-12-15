@@ -7,7 +7,7 @@ from ..generated import register_data_model
 from ..interface import CaseShapes
 from . import Estimate, model_for
 from .gemm import add_product, mm
-from .moe import OFF_RANK, _expert_bytes
+from .moe import _expert_bytes, is_off_rank
 
 
 def _with_used_experts(operator: str, experts_axis: str, used):
@@ -56,13 +56,13 @@ def _routed_pairs(backward: bool):
 
 
 def _off_rank_aware(operator: str):
-    """A scenario of one expert-parallel rank (its description says off-rank) counts its on-rank pairs; any other
-    counts every pair and reads the experts that receive one."""
+    """A scenario of one expert-parallel rank (moe.is_off_rank: its topk_ids declare an empty_id) counts its on-rank
+    pairs; any other counts every pair and reads the experts that receive one."""
     every_pair = _with_used_experts(operator, "num_experts", _distinct_ids("topk_ids"))
     on_rank = _routed_pairs(False)
 
     def estimate(shapes: CaseShapes, inputs: dict[str, Any]) -> Estimate:
-        return (on_rank if OFF_RANK in shapes.description else every_pair)(shapes, inputs)
+        return (on_rank if is_off_rank(shapes) else every_pair)(shapes, inputs)
     return estimate
 
 
@@ -101,7 +101,7 @@ for _operator in ("fused_moe_tkw1", "fused_moe_mxfp8", "fused_moe_fp8_blockscale
                   "fused_moe_biased_clamped_swiglu", "fused_moe_biased_clamped_swiglu_backward"):
     register_data_model(_operator, f"routing_data/{_operator}@v1",
                         _with_used_experts(_operator, "num_experts", _distinct_ids("topk_ids")))
-register_data_model("fused_moe_backward", "routing_data/fused_moe_backward@v2", _routed_pairs(True))
+register_data_model("fused_moe_backward", "routing_data/fused_moe_backward@v1", _routed_pairs(True))
 register_data_model("fused_moe_clamped_backward", "routing_data/fused_moe_clamped_backward@v1", _routed_pairs(True))
 register_data_model("fused_moe_zero_experts", "routing_data/fused_moe_zero_experts@v1", _routed_pairs(False))
 register_data_model("fused_moe_zero_experts_backward", "routing_data/fused_moe_zero_experts_backward@v1",

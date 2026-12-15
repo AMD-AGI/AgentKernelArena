@@ -149,6 +149,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
   a numerical mismatch could not be told apart from a timing failure without
   rerunning the task. The rubric and its pass rule are unchanged. See
   [Reading a QA-INITIAL failure](../how-to/qa-auditor.md#reading-a-qa-initial-failure).
+- An integer `index` input of a task may declare `empty_id`, the id of a slot
+  that selects nothing, such as an expert-parallel rank's off-rank slot. The
+  evaluator does not act on it; the roofline counts no pair for such a slot of
+  the `fused_moe` family. See [Inputs](../how-to/add-task.md#inputs).
 
 ## AgentKernelArena 1.0.0
 

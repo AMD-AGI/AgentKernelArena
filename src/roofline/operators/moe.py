@@ -30,10 +30,11 @@ backward (``fused_moe_clamped_backward``, ``fused_moe_backward``'s interface wit
 and the product) counts ``fused_moe_backward``'s products: the clamps and their masks are elementwise.
 
 A ``fused_moe``, ``fused_moe_clamped``, ``fused_moe_backward`` or ``fused_moe_clamped_backward`` scenario of one
-expert-parallel rank whose description says ``off-rank`` takes the rank's local routing: a slot whose expert is on another rank has the id
-``num_experts`` and is no pair of the rank, so without the routing any slot may be off-rank and only the activations,
-routing and output (for the backward, the output gradient and the gradients of all experts' weights, written whole)
-are counted; the routing-data model counts the on-rank pairs.
+expert-parallel rank takes the rank's local routing: a slot whose expert is on another rank has the id ``num_experts``,
+which its ``topk_ids`` declare as their ``empty_id``, and is no pair of the rank. Without the routing any slot may be
+off-rank, so only the activations, routing and output (for the backward, the output gradient and the gradients of all
+experts' weights, written whole) are counted; the routing-data model counts the on-rank pairs. Other operators, and
+scenarios whose ``topk_ids`` declare no ``empty_id``, take every slot as a pair.
 
 ``fused_moe_zero_experts`` (LongCat-Flash) adds zero-computation experts, ids ``num_experts`` and up,
 whose output is the token's own hidden state: a pair routed to one needs no product and no weights.
@@ -53,10 +54,12 @@ from .gemm import add_product, mm
 
 
 def _expert_bytes(shapes: CaseShapes, experts: int, used: int) -> int:
-    """Per-expert weights for ``used`` experts, other unpadded inputs whole, outputs whole."""
+    """Per-expert weights for ``used`` experts, other unpadded inputs whole, outputs whole. A per-expert weight is a
+    weight declared with ``num_experts`` as its first axis; a tensor whose first extent merely equals the expert count
+    (the routing weights when num_tokens == num_experts) is not one."""
     total = 0
     for tensor in shapes.inputs:
-        if tensor.role == "weight" and tensor.shape and tensor.shape[0] == experts:
+        if tensor.role == "weight" and tensor.expressions and tensor.expressions[0] == "num_experts":
             total += tensor.nbytes // experts * used
         elif not (tensor.mutable or tensor.role == "state" or tensor.maybe_padded):
             total += tensor.nbytes
@@ -67,7 +70,18 @@ def _logical_rows(tensor: Tensor, axis: int = 1) -> int:
     return tensor.shape[axis]
 
 
-OFF_RANK = "off-rank"
+# The operators with expert-parallel scenarios: one rank's local routing, whose topk_ids declare the off-rank id
+# num_experts as their empty_id.
+OFF_RANK_OPERATORS = ("fused_moe", "fused_moe_clamped", "fused_moe_backward", "fused_moe_clamped_backward")
+
+
+def is_off_rank(shapes: CaseShapes) -> bool:
+    """Whether the case is one expert-parallel rank's local routing: an operator of OFF_RANK_OPERATORS whose topk_ids
+    declare num_experts, the id of a slot routed to another rank, as their empty_id."""
+    if shapes.operator not in OFF_RANK_OPERATORS:
+        return False
+    ids = next((t for t in shapes.inputs if t.name == "topk_ids"), None)
+    return ids is not None and ids.empty_id is not None and ids.empty_id == shapes.symbols["num_experts"]
 
 
 def _off_rank(shapes: CaseShapes) -> Estimate:
@@ -79,7 +93,7 @@ def _off_rank(shapes: CaseShapes) -> Estimate:
 
 def two_stage(w1: str, w2: str, *, w1_rows_axis: int = 1, **bits: int):
     def estimate(shapes: CaseShapes) -> Estimate:
-        if OFF_RANK in shapes.description:
+        if is_off_rank(shapes):
             return _off_rank(shapes)
         tokens = _first(shapes, "num_tokens", "n_tokens")
         top_k = _first(shapes, "top_k", "topk")
@@ -99,7 +113,7 @@ def two_stage(w1: str, w2: str, *, w1_rows_axis: int = 1, **bits: int):
 
 def two_stage_backward(w1: str, w2: str, *, w1_rows_axis: int = 1):
     def estimate(shapes: CaseShapes) -> Estimate:
-        if OFF_RANK in shapes.description:
+        if is_off_rank(shapes):
             return _off_rank(shapes)
         tokens, top_k = shapes.symbols["num_tokens"], shapes.symbols["top_k"]
         hidden, inter = shapes.symbols["hidden_size"], shapes.symbols["intermediate_size"]

@@ -132,6 +132,15 @@ and a `distribution`:
 
 `role` is `activation` (default), `weight`, `state`, `index` or `metadata`.
 
+An integer `index` input may declare `empty_id`, an integer or an expression
+over the axes: the id of a slot that selects nothing. One expert-parallel rank's
+local routing, for example, gives a slot whose expert is on another rank the id
+`num_experts`, so its `topk_ids` declare `empty_id: num_experts`. The evaluator
+does not act on it; tools that count an operator's work do (the
+[roofline](roofline-floors.md) counts no pair for such a slot of the `fused_moe`,
+`fused_moe_clamped`, `fused_moe_backward` and `fused_moe_clamped_backward`
+operators).
+
 Inputs that a built-in distribution cannot express (quantized codes with
 scales, routing tables, `cu_seqlens`, paged KV caches) use `generator`. The
 function receives the case (`id`, `axes` including constants and derived axes,

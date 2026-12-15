@@ -11,8 +11,12 @@ from __future__ import annotations
 from ..bytes_model import generic_bytes
 from ..interface import CaseShapes
 from . import Estimate, OperatorModel, attention, register
-from .attention import causal_pairs
+from .attention import causal_pairs, count_dense_weights, no_sliding_window
 from .gemm import add_product, mm, products
+
+# The dense projections of an MLA block (either query form; kv_a is absent where the latent is an input).
+MLA_PROJECTION_WEIGHTS = ("q_a_proj_weight", "q_b_proj_weight", "q_proj_weight", "kv_a_proj_with_mqa_weight",
+                          "kv_b_proj_weight", "o_proj_weight")
 
 
 def mingpt_block(shapes: CaseShapes) -> Estimate:
@@ -254,6 +258,7 @@ def gqa_attention_block_qk_norm(shapes: CaseShapes) -> Estimate:
     """Attention block per sequence: the q, k and v projections, causal attention (QKᵀ and PV for every query head
     over its causal pairs; key/value heads shared by a group of query heads do not reduce that work) and the output
     projection. The per-head q/k norms and the rotary embedding are vector work."""
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     estimate = Estimate(notes=[attention.CAUSAL_NOTE])
@@ -273,6 +278,7 @@ def gqa_attention_block_qk_norm_backward(shapes: CaseShapes) -> Estimate:
     the attention gradients dP = dO Vᵀ, dV = Pᵀ dO, dQ = dS K and dK = dSᵀ Q per query head over its causal pairs,
     and the input and weight gradients of the q/k/v and output projections. The output projection's forward is not
     needed. The norms, the rotary embedding and the softmax gradient are vector work."""
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     estimate = Estimate(notes=[attention.CAUSAL_NOTE])
@@ -301,6 +307,7 @@ def mla_attention_block(shapes: CaseShapes) -> Estimate:
     The per-token cost of a side is the same in both forms, so the cheaper per-pair form is counted (the expanded one
     whenever kv_lora exceeds nope and v).
     """
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, kv_lora = shapes.symbols["num_heads"], shapes.symbols["kv_lora_rank"]
     nope, rope, v_dim = (shapes.symbols[n] for n in ("qk_nope_head_dim", "qk_rope_head_dim", "v_head_dim"))
@@ -329,6 +336,12 @@ def sparse_mla_attention_block(shapes: CaseShapes) -> Estimate:
     query at that position minus one attends them all); the absorbed form needs its per-token products for every
     query instead. So min(seq_len, index_topk) tokens per sequence are counted for kv_a and for the per-token part of
     each side, with the cheaper per-pair form.
+
+    Bytes: topk_indices is an index input, so rule G2 counts no weight; but every implementation reads the dense
+    projection weights whole, so they are counted on top of G2's bytes. Every query needs q_a, q_b and o_proj; the
+    keys some query attends (at least one per sequence) need kv_a; and kv_b is needed whole in either form (the
+    expansion maps the latent through all of it; the absorbed form maps q_nope through its key rows and the latent
+    output through its value rows). The norm weights and the rotary tables are not counted.
     """
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, kv_lora, top_k = shapes.symbols["num_heads"], shapes.symbols["kv_lora_rank"], shapes.symbols["index_topk"]
@@ -347,6 +360,7 @@ def sparse_mla_attention_block(shapes: CaseShapes) -> Estimate:
     if kv_lora < max(nope, v_dim):
         estimate.notes.append("absorbed_latent_form_counted")
     add_product(shapes, estimate, mm("1", "1", "1", "hidden_states", "kv_b_proj_weight"), 2 * (keys + values))
+    count_dense_weights(shapes, estimate, MLA_PROJECTION_WEIGHTS)
     return estimate
 
 
@@ -356,7 +370,8 @@ def sparse_mla_attention_block_softmax_scaling(shapes: CaseShapes) -> Estimate:
     the query LoRA. The per-head log-position query scale is vector work. The same model covers the block's NoPE
     layers (no qk_rope_head_dim axis: no rotary part, so kv_a_size is kv_lora_rank) and those that reuse an earlier
     layer's normalized latent (kv_latent an input: no kv_a projection, and the expansion is needed for the same
-    keys)."""
+    keys). Bytes: q_proj, kv_a (where present), kv_b and o_proj counted whole on top of G2's, as in
+    sparse_mla_attention_block."""
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, kv_lora, top_k = shapes.symbols["num_heads"], shapes.symbols["kv_lora_rank"], shapes.symbols["index_topk"]
     nope, v_dim = shapes.symbols["qk_nope_head_dim"], shapes.symbols["v_head_dim"]
@@ -375,6 +390,7 @@ def sparse_mla_attention_block_softmax_scaling(shapes: CaseShapes) -> Estimate:
     if kv_lora < max(nope, v_dim):
         estimate.notes.append("absorbed_latent_form_counted")
     add_product(shapes, estimate, mm("1", "1", "1", "hidden_states", "kv_b_proj_weight"), 2 * (keys + values))
+    count_dense_weights(shapes, estimate, MLA_PROJECTION_WEIGHTS)
     return estimate
 
 
@@ -389,6 +405,9 @@ def sparse_mla_attention_block_backward(shapes: CaseShapes) -> Estimate:
     the forward model. Per selected pair and head: the scores, the gradients of q and k, the value product, the
     gradient of P and that of the values, in the cheaper per-pair form; the scores once, as in
     mla_attention_block_backward.
+
+    Bytes: the dense projection weights counted whole on top of G2's, as in sparse_mla_attention_block: the input
+    gradients need every one of them (their weight gradients are outputs, which G2 counts).
     """
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, kv_lora, top_k = shapes.symbols["num_heads"], shapes.symbols["kv_lora_rank"], shapes.symbols["index_topk"]
@@ -411,6 +430,7 @@ def sparse_mla_attention_block_backward(shapes: CaseShapes) -> Estimate:
     if kv_lora < max(nope, v_dim):
         estimate.notes.append("absorbed_latent_form_counted")
     add_product(shapes, estimate, mm("1", "1", "1", "hidden_states", "kv_b_proj_weight"), 2 * (keys + values))
+    count_dense_weights(shapes, estimate, MLA_PROJECTION_WEIGHTS)
     return estimate
 
 
@@ -427,7 +447,8 @@ def sparse_mla_attention_block_softmax_scaling_backward(shapes: CaseShapes) -> E
     in the cheaper per-pair form. The per-head log-position query scale, the rotation and their gradients (those of
     the rotary tables included) are vector work. The same model covers the NoPE layers (no qk_rope_head_dim axis) and
     those that reuse an earlier layer's normalized latent (kv_latent an input: no kv_a projection; its gradient is
-    the expansion's input gradient)."""
+    the expansion's input gradient). Bytes: the dense projection weights present counted whole on top of G2's, as in
+    sparse_mla_attention_block_backward."""
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, kv_lora, top_k = shapes.symbols["num_heads"], shapes.symbols["kv_lora_rank"], shapes.symbols["index_topk"]
     nope, v_dim = shapes.symbols["qk_nope_head_dim"], shapes.symbols["v_head_dim"]
@@ -449,6 +470,7 @@ def sparse_mla_attention_block_softmax_scaling_backward(shapes: CaseShapes) -> E
     if kv_lora < max(nope, v_dim):
         estimate.notes.append("absorbed_latent_form_counted")
     add_product(shapes, estimate, mm("1", "1", "1", "hidden_states", "kv_b_proj_weight"), 2 * (keys + values))
+    count_dense_weights(shapes, estimate, MLA_PROJECTION_WEIGHTS)
     return estimate
 
 
@@ -467,6 +489,7 @@ def mla_attention_block_backward(shapes: CaseShapes) -> Estimate:
     keep a query block's whole row of P from the forward into the backward. The attention output is counted because
     o_proj's weight gradient needs it; the softmax's row term can come from P and its gradient instead.
     """
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, kv_lora = shapes.symbols["num_heads"], shapes.symbols["kv_lora_rank"]
     nope, rope, v_dim = (shapes.symbols[n] for n in ("qk_nope_head_dim", "qk_rope_head_dim", "v_head_dim"))

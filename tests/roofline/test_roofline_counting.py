@@ -16,10 +16,16 @@ from src.roofline.operators.conv import Conv, conv_flops, in_bounds_taps, stride
 from src.task_contract import DTYPES, case_symbols, evaluate_dimension
 
 
-def tensor(name, shape, dtype="bfloat16", direction="input", role="activation", expressions=None, mutable=False):
+def tensor(name, shape, dtype="bfloat16", direction="input", role="activation", expressions=None, mutable=False,
+           empty_id=None):
     expressions = tuple(expressions) if expressions is not None else tuple(shape)
     return Tensor(name, direction, role if direction == "input" else "output", dtype, tuple(shape), expressions,
-                  mutable)
+                  mutable, empty_id=empty_id)
+
+
+def expert(name, shape, **kwargs):
+    """A per-expert weight: declared with num_experts as its first axis, as every MoE task declares it."""
+    return tensor(name, shape, role="weight", expressions=("num_experts", *shape[1:]), **kwargs)
 
 
 def shapes(operator, symbols, tensors, scalars=None, description=""):
@@ -373,8 +379,8 @@ def test_moe_bounds_hold_for_any_routing():
                "gate_up_size": 64}
     expert_w1, expert_w2 = 64 * 64 * 2, 64 * 32 * 2
     case = shapes("fused_moe", symbols, [
-        tensor("hidden_states", (4, 64)), tensor("w13", (8, 64, 64), role="weight"),
-        tensor("w2", (8, 64, 32), role="weight"), tensor("topk_weights", (4, 2), dtype="float32"),
+        tensor("hidden_states", (4, 64)), expert("w13", (8, 64, 64)),
+        expert("w2", (8, 64, 32)), tensor("topk_weights", (4, 2), dtype="float32"),
         tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("out", (4, 64), direction="output")])
     estimate = model_for("fused_moe").estimate(case)
     assert estimate.flops_matrix == {"matrix_bf16": 2 * 4 * 2 * (64 * 64 + 64 * 32)}
@@ -384,15 +390,15 @@ def test_moe_bounds_hold_for_any_routing():
 
 def test_moe_of_an_expert_parallel_rank_counts_only_its_on_rank_pairs():
     from src.roofline.generated import DATA_MODELS
-    # One rank's local routing: a slot routed to another rank's expert has the id num_experts (8).
+    # One rank's local routing: a slot routed to another rank's expert has the id num_experts (8), which topk_ids
+    # declare as their empty_id.
     symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 32, "num_experts": 8,
                "gate_up_size": 64}
     expert_w1, expert_w2 = 64 * 64 * 2, 64 * 32 * 2
     case = shapes("fused_moe", symbols, [
-        tensor("hidden_states", (4, 64)), tensor("w13", (8, 64, 64), role="weight"),
-        tensor("w2", (8, 64, 32), role="weight"), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
-        tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("out", (4, 64), direction="output")],
-        description="a slot routed to another rank has the off-rank id 8")
+        tensor("hidden_states", (4, 64)), expert("w13", (8, 64, 64)),
+        expert("w2", (8, 64, 32)), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
+        tensor("topk_ids", (4, 2), dtype="int32", role="index", empty_id=8), tensor("out", (4, 64), direction="output")])
     activations = 4 * 64 * 2 + 8 * 4 + 8 * 4 + 4 * 64 * 2
     # Without the routing every slot may be off-rank: no product and no expert's weights read.
     estimate = model_for("fused_moe").estimate(case)
@@ -412,8 +418,8 @@ def test_moe_with_clamped_swiglu_counts_fused_moe_products_and_its_rank_s_on_ran
                "gate_up_size": 64}
     expert_w1, expert_w2 = 64 * 64 * 2, 64 * 32 * 2
     tensors = [
-        tensor("hidden_states", (4, 64)), tensor("w13", (8, 64, 64), role="weight"),
-        tensor("w2", (8, 64, 32), role="weight"), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
+        tensor("hidden_states", (4, 64)), expert("w13", (8, 64, 64)),
+        expert("w2", (8, 64, 32)), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
         tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("out", (4, 64), direction="output")]
     activations = 4 * 64 * 2 + 8 * 4 + 8 * 4 + 4 * 64 * 2
     case = shapes("fused_moe_clamped", symbols, tensors)
@@ -425,7 +431,8 @@ def test_moe_with_clamped_swiglu_counts_fused_moe_products_and_its_rank_s_on_ran
     assert routed.bytes_override == 3 * (expert_w1 + expert_w2) + activations
     assert routed.flops_matrix == estimate.flops_matrix
     # One expert-parallel rank: without the routing no product; with it, the three on-rank pairs only.
-    rank = shapes("fused_moe_clamped", symbols, tensors, description="a slot routed to another rank has the off-rank id 8")
+    rank = shapes("fused_moe_clamped", symbols,
+                  [*tensors[:4], tensor("topk_ids", (4, 2), dtype="int32", role="index", empty_id=8), tensors[5]])
     assert model_for("fused_moe_clamped").estimate(rank).flops_matrix == {}
     routed = data_model(rank, {"topk_ids": FakeTensor([[0, 8], [8, 3], [8, 8], [3, 8]])})
     assert routed.flops_matrix == {"matrix_bf16": 2 * 3 * (64 * 64 + 64 * 32)}
@@ -438,8 +445,8 @@ def test_moe_backward_counts_the_recomputed_stage_one_and_four_gradients():
                "gate_up_size": 64}
     expert_w1, expert_w2 = 64 * 64 * 2, 64 * 32 * 2
     case = shapes("fused_moe_backward", symbols, [
-        tensor("hidden_states", (4, 64)), tensor("w13", (8, 64, 64), role="weight"),
-        tensor("w2", (8, 64, 32), role="weight"), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
+        tensor("hidden_states", (4, 64)), expert("w13", (8, 64, 64)),
+        expert("w2", (8, 64, 32)), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
         tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("grad_out", (4, 64)),
         tensor("grad_hidden_states", (4, 64), direction="output"),
         tensor("grad_w13", (8, 64, 64), direction="output"), tensor("grad_w2", (8, 64, 32), direction="output"),
@@ -461,18 +468,18 @@ def test_moe_backward_counts_the_recomputed_stage_one_and_four_gradients():
 
 def test_moe_backward_of_an_expert_parallel_rank_counts_only_its_on_rank_pairs():
     from src.roofline.generated import DATA_MODELS
-    # One rank's local routing: a slot routed to another rank's expert has the id num_experts (8).
+    # One rank's local routing: a slot routed to another rank's expert has the id num_experts (8), which topk_ids
+    # declare as their empty_id.
     symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 32, "num_experts": 8,
                "gate_up_size": 64}
     expert_w1, expert_w2 = 64 * 64 * 2, 64 * 32 * 2
     case = shapes("fused_moe_backward", symbols, [
-        tensor("hidden_states", (4, 64)), tensor("w13", (8, 64, 64), role="weight"),
-        tensor("w2", (8, 64, 32), role="weight"), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
-        tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("grad_out", (4, 64)),
+        tensor("hidden_states", (4, 64)), expert("w13", (8, 64, 64)),
+        expert("w2", (8, 64, 32)), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
+        tensor("topk_ids", (4, 2), dtype="int32", role="index", empty_id=8), tensor("grad_out", (4, 64)),
         tensor("grad_hidden_states", (4, 64), direction="output"),
         tensor("grad_w13", (8, 64, 64), direction="output"), tensor("grad_w2", (8, 64, 32), direction="output"),
-        tensor("grad_topk_weights", (4, 2), dtype="float32", direction="output")],
-        description="a slot routed to another rank has the off-rank id 8")
+        tensor("grad_topk_weights", (4, 2), dtype="float32", direction="output")])
     inputs = 4 * 64 * 2 + 8 * 4 + 8 * 4 + 4 * 64 * 2
     outputs = 4 * 64 * 2 + 8 * (expert_w1 + expert_w2) + 8 * 4
     # Without the routing every slot may be off-rank: no product and no expert's weights read, but the weight
@@ -494,8 +501,8 @@ def test_moe_backward_with_clamped_swiglu_counts_fused_moe_backward_products_and
                "gate_up_size": 64}
     expert_w1, expert_w2 = 64 * 64 * 2, 64 * 32 * 2
     tensors = [
-        tensor("hidden_states", (4, 64)), tensor("w13", (8, 64, 64), role="weight"),
-        tensor("w2", (8, 64, 32), role="weight"), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
+        tensor("hidden_states", (4, 64)), expert("w13", (8, 64, 64)),
+        expert("w2", (8, 64, 32)), tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
         tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("grad_out", (4, 64)),
         tensor("grad_hidden_states", (4, 64), direction="output"),
         tensor("grad_w13", (8, 64, 64), direction="output"), tensor("grad_w2", (8, 64, 32), direction="output"),
@@ -508,8 +515,8 @@ def test_moe_backward_with_clamped_swiglu_counts_fused_moe_backward_products_and
     assert estimate.flops_matrix == {"matrix_bf16": 3 * stage1 + 2 * stage2}
     assert estimate.bytes_override == 2 * (expert_w1 + expert_w2) + inputs + outputs
     # One expert-parallel rank (off-rank id 8): nothing without the routing, the three on-rank pairs with it.
-    rank = shapes("fused_moe_clamped_backward", symbols, tensors,
-                  description="a slot routed to another rank has the off-rank id 8")
+    rank = shapes("fused_moe_clamped_backward", symbols,
+                  [*tensors[:4], tensor("topk_ids", (4, 2), dtype="int32", role="index", empty_id=8), *tensors[5:]])
     estimate = model_for("fused_moe_clamped_backward").estimate(rank)
     assert estimate.flops_matrix == {}
     assert estimate.bytes_override == inputs + outputs
@@ -522,18 +529,19 @@ def test_moe_backward_with_clamped_swiglu_counts_fused_moe_backward_products_and
 def test_moe_with_input_major_weights_and_biases_counts_the_routed_products():
     from src.roofline.generated import DATA_MODELS
     # GPT-OSS experts: gate_up_proj [E, H, 2I] (gate and up interleaved), down_proj [E, I, H], a bias per expert.
-    symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 32, "num_experts": 8,
-               "gate_up_size": 64}
-    expert_w1, expert_w2 = 64 * 64 * 2 + 64 * 2, 32 * 64 * 2 + 64 * 2  # each matrix with its bias
+    # H = 64 and I = 48, so 2I = 96 differs from H and stage 1's output width must come from the last axis.
+    symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 48, "num_experts": 8,
+               "gate_up_size": 96}
+    expert_w1, expert_w2 = 64 * 96 * 2 + 96 * 2, 48 * 64 * 2 + 64 * 2  # each matrix with its bias
     case = shapes("fused_moe_biased_clamped_swiglu", symbols, [
-        tensor("hidden_states", (4, 64)), tensor("gate_up_proj", (8, 64, 64), role="weight"),
-        tensor("gate_up_proj_bias", (8, 64), role="weight"), tensor("down_proj", (8, 32, 64), role="weight"),
-        tensor("down_proj_bias", (8, 64), role="weight"),
+        tensor("hidden_states", (4, 64)), expert("gate_up_proj", (8, 64, 96)),
+        expert("gate_up_proj_bias", (8, 96)), expert("down_proj", (8, 48, 64)),
+        expert("down_proj_bias", (8, 64)),
         tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
         tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("out", (4, 64), direction="output")])
     estimate = model_for("fused_moe_biased_clamped_swiglu").estimate(case)
-    # Stage 1 has 2I = 64 outputs over H = 64 inputs, stage 2 H = 64 outputs over I = 32 inputs, per pair.
-    assert estimate.flops_matrix == {"matrix_bf16": 2 * 4 * 2 * (64 * 64 + 64 * 32)}
+    # Stage 1 has 2I = 96 outputs over H = 64 inputs, stage 2 H = 64 outputs over I = 48 inputs, per pair.
+    assert estimate.flops_matrix == {"matrix_bf16": 2 * 4 * 2 * (96 * 64 + 64 * 48)}
     others = 4 * 64 * 2 + 8 * 4 + 8 * 4 + 4 * 64 * 2
     assert estimate.bytes_override == 2 * (expert_w1 + expert_w2) + others
     _, data_model = DATA_MODELS["fused_moe_biased_clamped_swiglu"]
@@ -544,26 +552,27 @@ def test_moe_with_input_major_weights_and_biases_counts_the_routed_products():
 
 def test_moe_backward_with_input_major_weights_and_biases_counts_the_same_products():
     from src.roofline.generated import DATA_MODELS
-    # GPT-OSS experts' backward: gate_up_proj [E, H, 2I], down_proj [E, I, H], a bias per expert, and their gradients.
-    symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 32, "num_experts": 8,
-               "gate_up_size": 64}
-    expert_w1, expert_w2 = 64 * 64 * 2 + 64 * 2, 32 * 64 * 2 + 64 * 2  # each matrix with its bias
+    # GPT-OSS experts' backward: gate_up_proj [E, H, 2I], down_proj [E, I, H], a bias per expert, and their gradients;
+    # H = 64, I = 48 (2I = 96).
+    symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 48, "num_experts": 8,
+               "gate_up_size": 96}
+    expert_w1, expert_w2 = 64 * 96 * 2 + 96 * 2, 48 * 64 * 2 + 64 * 2  # each matrix with its bias
     case = shapes("fused_moe_biased_clamped_swiglu_backward", symbols, [
-        tensor("hidden_states", (4, 64)), tensor("gate_up_proj", (8, 64, 64), role="weight"),
-        tensor("gate_up_proj_bias", (8, 64), role="weight"), tensor("down_proj", (8, 32, 64), role="weight"),
-        tensor("down_proj_bias", (8, 64), role="weight"),
+        tensor("hidden_states", (4, 64)), expert("gate_up_proj", (8, 64, 96)),
+        expert("gate_up_proj_bias", (8, 96)), expert("down_proj", (8, 48, 64)),
+        expert("down_proj_bias", (8, 64)),
         tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
         tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("grad_out", (4, 64)),
         tensor("grad_hidden_states", (4, 64), direction="output"),
-        tensor("grad_gate_up_proj", (8, 64, 64), direction="output"),
-        tensor("grad_gate_up_proj_bias", (8, 64), direction="output"),
-        tensor("grad_down_proj", (8, 32, 64), direction="output"),
+        tensor("grad_gate_up_proj", (8, 64, 96), direction="output"),
+        tensor("grad_gate_up_proj_bias", (8, 96), direction="output"),
+        tensor("grad_down_proj", (8, 48, 64), direction="output"),
         tensor("grad_down_proj_bias", (8, 64), direction="output"),
         tensor("grad_topk_weights", (4, 2), dtype="float32", direction="output")])
     estimate = model_for("fused_moe_biased_clamped_swiglu_backward").estimate(case)
-    # Stage 1 (2I = 64 outputs over H = 64) again plus its input and weight gradients; stage 2's (H = 64 outputs
-    # over I = 32) two gradients, not its forward product. The bias gradients are row sums: no matrix FLOPs.
-    stage1, stage2 = 2 * 4 * 2 * 64 * 64, 2 * 4 * 2 * 64 * 32
+    # Stage 1 (2I = 96 outputs over H = 64) again plus its input and weight gradients; stage 2's (H = 64 outputs
+    # over I = 48) two gradients, not its forward product. The bias gradients are row sums: no matrix FLOPs.
+    stage1, stage2 = 2 * 4 * 2 * 96 * 64, 2 * 4 * 2 * 64 * 48
     assert estimate.flops_matrix == {"matrix_bf16": 3 * stage1 + 2 * stage2}
     inputs = 4 * 64 * 2 + 8 * 4 + 8 * 4 + 4 * 64 * 2
     outputs = 4 * 64 * 2 + 8 * (expert_w1 + expert_w2) + 8 * 4
@@ -572,6 +581,20 @@ def test_moe_backward_with_input_major_weights_and_biases_counts_the_same_produc
     routed = data_model(case, {"topk_ids": FakeTensor([[0, 3], [3, 5], [5, 0], [3, 0]])})
     assert routed.bytes_override == 3 * (expert_w1 + expert_w2) + inputs + outputs
     assert routed.flops_matrix == estimate.flops_matrix
+
+
+def test_moe_routing_weights_are_read_whole_when_the_token_count_equals_the_expert_count():
+    # With 8 tokens and 8 experts the routing weights' first extent equals the expert count; they are still read
+    # whole, not as a per-expert slice: only weights declared with the num_experts axis first are per expert.
+    symbols = {"num_tokens": 8, "top_k": 2, "hidden_size": 64, "intermediate_size": 32, "num_experts": 8,
+               "gate_up_size": 64}
+    case = shapes("fused_moe", symbols, [
+        tensor("hidden_states", (8, 64)), expert("w13", (8, 64, 64)), expert("w2", (8, 64, 32)),
+        tensor("topk_weights", (8, 2), dtype="float32", role="weight", expressions=("num_tokens", "top_k")),
+        tensor("topk_ids", (8, 2), dtype="int32", role="index"), tensor("out", (8, 64), direction="output")])
+    expert_w1, expert_w2 = 64 * 64 * 2, 64 * 32 * 2
+    estimate = model_for("fused_moe").estimate(case)
+    assert estimate.bytes_override == 2 * (expert_w1 + expert_w2) + 8 * 64 * 2 + 8 * 2 * 4 + 8 * 2 * 4 + 8 * 64 * 2
 
 
 @pytest.mark.parametrize("operator, w1, w2, weight_dtype, key", [
@@ -584,8 +607,8 @@ def test_moe_backward_with_input_major_weights_and_biases_counts_the_same_produc
 def test_moe_products_are_charged_in_the_format_the_tokens_enter_them(operator, w1, w2, weight_dtype, key):
     symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 32, "num_experts": 8}
     case = shapes(operator, symbols, [
-        tensor("hidden_states", (4, 64)), tensor(w1, (8, 64, 64), dtype=weight_dtype, role="weight"),
-        tensor(w2, (8, 64, 32), dtype=weight_dtype, role="weight"),
+        tensor("hidden_states", (4, 64)), expert(w1, (8, 64, 64), dtype=weight_dtype),
+        expert(w2, (8, 64, 32), dtype=weight_dtype),
         tensor("topk_ids", (4, 2), dtype="int32", role="index"), tensor("out", (4, 64), direction="output")])
     assert list(model_for(operator).estimate(case).flops_matrix) == [key]
 
@@ -1053,8 +1076,8 @@ def test_moe_data_model_reads_only_routed_experts():
     symbols = {"num_tokens": 2, "top_k": 2, "hidden_size": 8, "intermediate_size": 4, "num_experts": 8,
                "gate_up_size": 8}
     case = shapes("fused_moe", symbols, [
-        tensor("hidden_states", (2, 8)), tensor("w13", (8, 8, 8), role="weight"),
-        tensor("w2", (8, 8, 4), role="weight"), tensor("topk_ids", (2, 2), dtype="int32", role="index"),
+        tensor("hidden_states", (2, 8)), expert("w13", (8, 8, 8)),
+        expert("w2", (8, 8, 4)), tensor("topk_ids", (2, 2), dtype="int32", role="index"),
         tensor("out", (2, 8), direction="output")])
     _, model = DATA_MODELS["fused_moe"]
     estimate = model(case, {"topk_ids": FakeTensor([[0, 3], [3, 5]])})
@@ -1105,8 +1128,8 @@ def test_zero_expert_moe_counts_only_routed_experts_pairs_and_weights():
     symbols = {"num_tokens": 3, "top_k": 2, "hidden_size": 8, "intermediate_size": 4, "num_experts": 4,
                "num_zero_experts": 2, "gate_up_size": 8}
     case = shapes("fused_moe_zero_experts", symbols, [
-        tensor("hidden_states", (3, 8)), tensor("w13", (4, 8, 8), role="weight"),
-        tensor("w2", (4, 8, 4), role="weight"), tensor("topk_weights", (3, 2), dtype="float32", role="weight"),
+        tensor("hidden_states", (3, 8)), expert("w13", (4, 8, 8)),
+        expert("w2", (4, 8, 4)), tensor("topk_weights", (3, 2), dtype="float32", role="weight"),
         tensor("topk_ids", (3, 2), dtype="int32", role="index"), tensor("out", (3, 8), direction="output")])
     per_expert = 8 * 8 * 2 + 8 * 4 * 2
     rest = 3 * 8 * 2 + 6 * 4 + 6 * 4 + 3 * 8 * 2
@@ -1127,8 +1150,8 @@ def test_zero_expert_moe_backward_counts_the_routed_pairs_gradients():
     symbols = {"num_tokens": 3, "top_k": 2, "hidden_size": 8, "intermediate_size": 4, "num_experts": 4,
                "num_zero_experts": 2, "gate_up_size": 8}
     case = shapes("fused_moe_zero_experts_backward", symbols, [
-        tensor("hidden_states", (3, 8)), tensor("w13", (4, 8, 8), role="weight"),
-        tensor("w2", (4, 8, 4), role="weight"), tensor("topk_weights", (3, 2), dtype="float32", role="weight"),
+        tensor("hidden_states", (3, 8)), expert("w13", (4, 8, 8)),
+        expert("w2", (4, 8, 4)), tensor("topk_weights", (3, 2), dtype="float32", role="weight"),
         tensor("topk_ids", (3, 2), dtype="int32", role="index"), tensor("grad_out", (3, 8)),
         tensor("grad_hidden_states", (3, 8), direction="output"),
         tensor("grad_w13", (4, 8, 8), direction="output"), tensor("grad_w2", (4, 8, 4), direction="output"),
@@ -1147,3 +1170,57 @@ def test_zero_expert_moe_backward_counts_the_routed_pairs_gradients():
     routed = model(case, {"topk_ids": FakeTensor([[1, 4], [5, 1], [3, 5]])})
     assert routed.flops_matrix == {"matrix_bf16": 3 * (2 * 3 * 8 * 8) + 2 * (2 * 3 * 8 * 4)}
     assert routed.bytes_override == 2 * per_expert + inputs + outputs
+
+
+@pytest.mark.parametrize("operator", [
+    "gqa_attention_block_qkv_norm_k_eq_v", "gqa_attention_block_qkv_norm_k_eq_v_backward", "bert_attention_block",
+    "bert_attention_block_backward", "gqa_attention_block_qk_norm", "gqa_attention_block_qk_norm_backward",
+    "mla_attention_block", "mla_attention_block_backward"])
+def test_attention_blocks_that_count_full_or_causal_pairs_refuse_a_sliding_window(operator):
+    # These models count every (causal) pair; a windowed scenario would get a floor above the true bound, so the
+    # model raises before it reads any other axis or tensor.
+    case = shapes(operator, {"batch": 1, "seq_len": 4096, "sliding_window": 128}, [tensor("hidden_states", (1, 4096, 64))])
+    with pytest.raises(ValueError, match="sliding_window"):
+        model_for(operator).estimate(case)
+
+
+def test_off_rank_routing_needs_the_structured_empty_id_and_one_of_its_operators():
+    # Description text never switches the scenario: without an empty_id on topk_ids every slot is a pair, and an
+    # empty_id on an operator without expert-parallel scenarios changes nothing.
+    symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 32, "num_experts": 8,
+               "gate_up_size": 64}
+    every_pair = {"matrix_bf16": 2 * 4 * 2 * (64 * 64 + 64 * 32)}
+    common = [tensor("hidden_states", (4, 64)), expert("w13", (8, 64, 64)),
+              expert("w2", (8, 64, 32)), tensor("topk_weights", (4, 2), dtype="float32", role="weight")]
+    out = tensor("out", (4, 64), direction="output")
+    plain = shapes("fused_moe", symbols, [*common, tensor("topk_ids", (4, 2), dtype="int32", role="index"), out],
+                   description="no off-rank slots: a slot routed to another rank has the off-rank id 8")
+    assert model_for("fused_moe").estimate(plain).flops_matrix == every_pair
+    other = shapes("fused_moe_zero_experts_backward", symbols, [])
+    from src.roofline.operators.moe import is_off_rank
+    assert not is_off_rank(other)
+    marked = [*common, tensor("topk_ids", (4, 2), dtype="int32", role="index", empty_id=8), out]
+    assert is_off_rank(shapes("fused_moe", symbols, marked))
+    assert not is_off_rank(shapes("fused_moe_biased_clamped_swiglu", symbols, marked))
+    # An empty_id other than num_experts is not the off-rank id of this scheme.
+    assert not is_off_rank(shapes("fused_moe", symbols, [*common, tensor("topk_ids", (4, 2), dtype="int32",
+                                                                        role="index", empty_id=-1), out]))
+
+
+def test_csa_compressor_indexer_counts_nothing_negative_below_one_window():
+    # 3 tokens and a compress_rate of 4: no entry is complete, so no token is pooled and no query is scored. Every
+    # count is zero, never negative, and the bytes are those of the inputs a correct kernel still reads and the output.
+    symbols = {"batch": 1, "seq_len": 3, "compress_rate": 4, "index_topk": 8, "index_n_heads": 2,
+               "index_head_dim": 16, "hidden_size": 64, "head_dim": 32, "index_q_size": 32, "q_lora_rank": 16}
+    case = shapes("csa_compressor_indexer", symbols, [
+        tensor("hidden_states", (1, 3, 64)), tensor("q_residual", (1, 3, 16)),
+        tensor("cos", (3, 8), role="weight"), tensor("sin", (3, 8), role="weight"),
+        tensor("kv_proj_weight", (64, 64), role="weight"), tensor("gate_proj_weight", (64, 64), role="weight"),
+        tensor("indexer_kv_proj_weight", (32, 64), role="weight"),
+        tensor("indexer_gate_proj_weight", (32, 64), role="weight"),
+        tensor("indexer_q_b_proj_weight", (32, 16), role="weight"),
+        tensor("indexer_scorer_weights_proj_weight", (2, 64), role="weight"),
+        tensor("compressed_kv", (1, 0, 32), direction="output")])
+    estimate = model_for("csa_compressor_indexer").estimate(case)
+    assert all(flops == 0 for flops in estimate.flops_matrix.values())
+    assert estimate.bytes_override >= 0

@@ -442,7 +442,8 @@ def _validate_interface(raw: dict, reserved: frozenset[str] = frozenset()) -> tu
                 raise TaskConfigError(f"input {name}: scalar dtype must be one of {SCALAR_DTYPES}")
             _scalar_value(declaration["dtype"], declaration["default"], f"input {name}.default")
             continue
-        _mapping(declaration, f"input {name}", {"kind", "shape", "dtype", "distribution", "role", "description"},
+        _mapping(declaration, f"input {name}",
+                 {"kind", "shape", "dtype", "distribution", "role", "empty_id", "description"},
                  {"kind", "shape", "dtype", "distribution"})
         if declaration["kind"] != "tensor":
             raise TaskConfigError(f"input {name}.kind must be tensor or scalar")
@@ -451,6 +452,18 @@ def _validate_interface(raw: dict, reserved: frozenset[str] = frozenset()) -> tu
             raise TaskConfigError(f"input {name}: unknown dtype {declaration['dtype']!r}")
         if declaration.get("role", "activation") not in ("activation", "weight", "state", "index", "metadata"):
             raise TaskConfigError(f"input {name}.role is invalid")
+        if "empty_id" in declaration:
+            # An id that selects nothing (an expert-parallel rank's off-rank slot); read by tools such as the
+            # roofline, not by the evaluator.
+            if declaration.get("role") != "index" or not declaration["dtype"].startswith("int"):
+                raise TaskConfigError(f"input {name}.empty_id needs an integer index input")
+            entry = declaration["empty_id"]
+            if type(entry) is not int:
+                if not isinstance(entry, str):
+                    raise TaskConfigError(f"input {name}.empty_id must be an integer or an axis expression")
+                unknown = _expression_names(entry, f"input {name}.empty_id") - symbols
+                if unknown:
+                    raise TaskConfigError(f"input {name}.empty_id reads unknown axes {sorted(unknown)}")
         distribution = declaration["distribution"]
         if not isinstance(distribution, dict) or distribution.get("kind") not in DISTRIBUTIONS:
             raise TaskConfigError(f"input {name}: distribution kind must be one of {sorted(DISTRIBUTIONS)}")

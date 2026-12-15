@@ -14,12 +14,28 @@ masked pairs need neither. Counts:
 """
 from __future__ import annotations
 
-from ..bytes_model import generic_bytes
+from ..bytes_model import G2_UNCOUNTED_ROLES, generic_bytes
 from ..interface import CaseShapes
 from . import Estimate, OperatorModel, register
 from .gemm import add_product, mm
 
 CAUSAL_NOTE = "causal_pairs_counted"
+DENSE_WEIGHTS_NOTE = "bytes: dense projection weights counted whole"
+CSA_PROJECTION_WEIGHTS = ("q_a_proj_weight", "q_b_proj_weight", "kv_proj_weight", "o_a_proj_weight", "o_b_proj_weight")
+
+
+def count_dense_weights(shapes: CaseShapes, estimate: Estimate, names: tuple[str, ...]) -> None:
+    """Bytes: the generic rule's count plus the named weights, whole. An index input selects rule G2, which counts
+    no weight because a routed or paged one may be read in part; the calling model's docstring says why every
+    implementation reads each of these whole. Weights absent from the task, or already counted (rule G1), are
+    skipped."""
+    counted = generic_bytes(shapes)
+    extra = 0
+    if counted.rule == "G2":
+        extra = sum(t.nbytes for t in shapes.inputs
+                    if t.name in names and not t.maybe_padded and (t.mutable or t.role in G2_UNCOUNTED_ROLES))
+    estimate.bytes_override = counted.bytes + extra
+    estimate.notes.append(DENSE_WEIGHTS_NOTE)
 
 
 def causal_pairs(length: int) -> int:
@@ -35,6 +51,14 @@ def self_attention_pairs(shapes: CaseShapes, length: int) -> tuple[int, str]:
     if is_non_causal(shapes):
         return length * length, "all_pairs_counted: non-causal scenario"
     return causal_pairs(length), CAUSAL_NOTE
+
+
+def no_sliding_window(shapes: CaseShapes) -> None:
+    """For a model that counts full or causal pairs: a ``sliding_window`` axis would make its floor exceed the true
+    bound, so such a scenario raises until its operator's model counts the window's pairs."""
+    if "sliding_window" in shapes.symbols:
+        raise ValueError(f"{shapes.task_id}: the {shapes.operator} model counts full or causal pairs and does not "
+                         "support a sliding_window axis")
 
 
 def window_pairs(length: int, window_left: int) -> int:
@@ -237,6 +261,7 @@ def gqa_attention_block_qkv_norm_k_eq_v(shapes: CaseShapes) -> Estimate:
     attention_k_eq_v layers) per sequence: the q and k projections (there is no value projection), causal attention
     (QKᵀ and PV for every query head over its causal pairs; key/value heads shared by a group of query heads do not
     reduce that work), and the output projection. The norms and the rotary embedding are vector work."""
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     pairs, note = self_attention_pairs(shapes, length)
@@ -277,6 +302,7 @@ def bert_attention_block(shapes: CaseShapes) -> Estimate:
     the output projection. Merging a head's query and key maps (or value and output maps) would cost hidden_size
     instead of head_dim per pair, so the direct products are counted. The biases, the softmax, the residual add and the
     LayerNorm are vector work."""
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     pairs, note = self_attention_pairs(shapes, length)
@@ -296,6 +322,7 @@ def bert_attention_block_backward(shapes: CaseShapes) -> Estimate:
     dK = dSᵀ Q, for every head; and the output projection again (the post-LayerNorm's gradient needs its input, the
     projection plus the residual) with its input and weight gradients. The bias gradients (sums over the tokens), the
     LayerNorm's gradients and the softmax gradient are vector work."""
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     pairs, note = self_attention_pairs(shapes, length)
@@ -369,7 +396,12 @@ def csa_attention_block(shapes: CaseShapes) -> Estimate:
     indexer lists for the query at position t, as the task description states; the one key/value head shared by every
     query head does not reduce that work), and the grouped and final output projections. The RMS norms between the
     projections prevent merging them; the norms, the rotary embedding, its inverse on the output and the sinks are
-    vector work."""
+    vector work.
+
+    Bytes: the selections are an index input, so rule G2 counts no weight; but every implementation reads the five
+    projection weights whole: every query needs q_a, q_b, o_a (each head group's) and o_b, and the keys of the
+    sliding window, the query's own token at least, need kv. They are counted on top of G2's bytes; the norm
+    weights, the rotary tables and the sinks are not."""
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     rate, top_k = shapes.symbols["compress_rate"], shapes.symbols["index_topk"]
@@ -383,6 +415,7 @@ def csa_attention_block(shapes: CaseShapes) -> Estimate:
     _charge(shapes, estimate, 4 * dim * heads * batch * pairs, "hidden_states", "q_b_proj_weight")
     add_product(shapes, estimate, mm(rows, "o_size", "o_group_size", "hidden_states", "o_a_proj_weight"))
     add_product(shapes, estimate, mm(rows, "hidden_size", "o_size", "hidden_states", "o_b_proj_weight"))
+    count_dense_weights(shapes, estimate, CSA_PROJECTION_WEIGHTS)
     return estimate
 
 
@@ -445,7 +478,10 @@ def csa_attention_block_backward(shapes: CaseShapes) -> Estimate:
     o_b's input, which o_b's weight gradient needs; reassociating that gradient through the attention output costs
     more) with its input and weight gradients; and o_b's input and weight gradients, not its forward. The norms'
     and the rotary embedding's gradients, the softmax gradient and the sink gradient (a sum over the queries) are
-    vector work."""
+    vector work.
+
+    Bytes: as in csa_attention_block, the five projection weights are counted whole on top of G2's bytes: the input
+    gradients need every one of them (their weight gradients are outputs, which G2 counts)."""
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     rate, top_k = shapes.symbols["compress_rate"], shapes.symbols["index_topk"]
@@ -463,6 +499,7 @@ def csa_attention_block_backward(shapes: CaseShapes) -> Estimate:
     _charge(shapes, estimate, 12 * dim * heads * batch * pairs, "hidden_states", "q_b_proj_weight")
     add_product(shapes, estimate, mm(rows, "o_size", "hidden_size", "grad_out", "o_b_proj_weight"))
     add_product(shapes, estimate, mm("hidden_size", "o_size", rows, "grad_out", "hidden_states"))
+    count_dense_weights(shapes, estimate, CSA_PROJECTION_WEIGHTS)
     return estimate
 
 
@@ -672,6 +709,7 @@ def gqa_attention_block_qkv_norm_k_eq_v_backward(shapes: CaseShapes) -> Estimate
     dQ = dS K and dK = dSᵀ Q, for every query head; and the output projection's input and weight gradients, not its
     forward. The key projection's output receives the key's and the value's gradients, which add before its input and
     weight gradients. The norms' and the rotary embedding's gradients and the softmax gradient are vector work."""
+    no_sliding_window(shapes)
     batch, length = shapes.symbols["batch"], shapes.symbols["seq_len"]
     heads, dim = shapes.symbols["num_attention_heads"], shapes.symbols["head_dim"]
     pairs, note = self_attention_pairs(shapes, length)
@@ -765,7 +803,8 @@ def csa_compressor_indexer(shapes: CaseShapes) -> Estimate:
     first_scored = rate * topk + rate - 1
     scored = max(0, length - first_scored)
     estimate = Estimate(notes=["fixed_rows_of_queries_with_at_most_index_topk_entries_not_counted"])
-    pooled_rows = batch * rate * (2 * entries - 1)  # Cb of every pooled token, Ca of those before the last window
+    # Cb of every pooled token, Ca of those before the last window; none when the sequence is shorter than a window.
+    pooled_rows = batch * rate * max(2 * entries - 1, 0)
     for name, half in (("kv_proj_weight", "head_dim"), ("gate_proj_weight", "head_dim")):
         add_product(shapes, estimate, mm("1", half, "hidden_size", "hidden_states", name),
                     2 * pooled_rows * shapes.value(half) * hidden)

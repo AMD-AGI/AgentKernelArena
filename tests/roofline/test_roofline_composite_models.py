@@ -1080,12 +1080,14 @@ def test_csa_attention_block_short_sequence_counts_window_and_selected_entries()
     # 2*128*512*4096 = 536870912, o_a 2*128*8192*4096 = 8589934592, o_b 2*128*4096*8192 = 8589934592. Every causal
     # local pair is inside the window of 128: 128*129/2 = 8256. The query at position t sees (t + 1) // 4 compressed
     # entries (fewer than 512): 0 for t = 0..2, then 4 queries each for 1..31 and 32 for t = 127, 4*496 + 32 = 2016.
-    # QKᵀ and PV for the 10272 pairs of each of the 64 heads: 4*512*64*10272 = 1346371584. Total 28726788096. Bytes
-    # (G2, the selections are an index tensor; weights and the rotary tables count zero): hidden_states and out
-    # 128*4096*2 each, compressed_kv 32*512*2: 2129920.
+    # QKᵀ and PV for the 10272 pairs of each of the 64 heads: 4*512*64*10272 = 1346371584. Total 28726788096. Bytes:
+    # G2's count (the selections are an index tensor), hidden_states and out 128*4096*2 each and compressed_kv
+    # 32*512*2, 2129920, plus the five projection weights every implementation reads whole, 2 * (1024*4096 +
+    # 32768*1024 + 512*4096 + 8192*4096 + 4096*8192) = 213909504; the norm weights, the rotary tables and the sinks
+    # count zero: 216039424.
     f = floor(DSV4_CSA_ATTENTION, batch=1, seq_len=128)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 28726788096}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 2129920)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 216039424)
 
 
 def test_csa_attention_block_long_sequence_caps_the_selected_entries():
@@ -1105,11 +1107,12 @@ def test_csa_attention_block_pro_short_sequence():
     # 1536, 16 head groups projected to 1024 each. q_a 2*128*1536*7168 = 2818572288, q_b 2*128*65536*1536 =
     # 25769803776, kv 2*128*512*7168 = 939524096, o_a 2*128*16384*4096 = 17179869184, o_b 2*128*7168*16384 =
     # 30064771072. The same 8256 window pairs and 2016 compressed entries as DeepSeek-V4-Flash's 128 tokens (fewer
-    # than 1024 per query): 4*512*128*10272 = 2692743168. Total 79465283584. Bytes (G2): hidden_states and out
-    # 128*7168*2 each, compressed_kv 32*512*2: 3702784.
+    # than 1024 per query): 4*512*128*10272 = 2692743168. Total 79465283584. Bytes: G2's count, hidden_states and
+    # out 128*7168*2 each and compressed_kv 32*512*2, 3702784, plus the five projection weights, 2 * (1536*7168 +
+    # 65536*1536 + 512*7168 + 16384*4096 + 7168*16384) = 599785472: 603488256.
     f = floor(DSV4_PRO_CSA_ATTENTION, batch=1, seq_len=128)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 79465283584}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 3702784)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 603488256)
 
 
 def test_csa_attention_block_pro_long_sequence_caps_the_selected_entries_at_1024():
@@ -1213,10 +1216,12 @@ def test_csa_attention_block_backward_counts_gradients_and_needed_forward_produc
     # PV again, dP, dV, dQ, dK): 12*512*64*10272 = 4039114752. Total 77590429696. Bytes (G2, the selections are an
     # index tensor; the weights and the rotary tables count zero, outputs are counted whole): hidden_states, grad_out
     # and grad_hidden_states 128*4096*2 each, compressed_kv and its gradient 32*512*2 each, 3211264; the weight
-    # gradients 1024*4096*2 + 1024*4 + 32768*1024*2 + 512*4096*2 + 512*4 + 2 * 8192*4096*2 + 64*4 = 213915904.
+    # gradients 1024*4096*2 + 1024*4 + 32768*1024*2 + 512*4096*2 + 512*4 + 2 * 8192*4096*2 + 64*4 = 213915904: G2's
+    # count 217127168. Plus the five projection weights, which the input gradients need whole, 213909504 (CSA
+    # forward test above): 431036672.
     f = floor(DSV4_CSA_ATTENTION_BACKWARD, batch=1, seq_len=128)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 77590429696}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 217127168)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 431036672)
 
 
 def test_csa_attention_block_backward_long_sequence():
@@ -1239,10 +1244,11 @@ def test_csa_attention_block_backward_pro_short_sequence():
     # 10272 pairs, six products per pair and each of the 128 heads: 12*512*128*10272 = 8078229504. Total
     # 208331079680. Bytes (G2): hidden_states, grad_out and grad_hidden_states 128*7168*2 each, compressed_kv and its
     # gradient 32*512*2 each, 5570560; the weight gradients 1536*7168*2 + 1536*4 + 65536*1536*2 + 512*7168*2 + 512*4
-    # + 16384*4096*2 + 7168*16384*2 + 128*4 = 599794176.
+    # + 16384*4096*2 + 7168*16384*2 + 128*4 = 599794176: G2's count 605364736. Plus the five projection weights,
+    # 599785472 (Pro CSA forward test above): 1205150208.
     f = floor(DSV4_PRO_CSA_ATTENTION_BACKWARD, batch=1, seq_len=128)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 208331079680}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 605364736)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 1205150208)
 
 
 def test_csa_attention_block_backward_pro_long_sequence():
@@ -1637,11 +1643,13 @@ SPARSE_MLA_ATTENTION_BLOCK = (
 
 def test_sparse_mla_attention_block_short_sequences_attend_every_causal_key():
     # Below index_topk (2048) every query attends all its causal keys: the same count as mla_attention_block at
-    # 2 sequences of 4 tokens, 2995322880. Bytes (G2, topk_indices is an index input): hidden_states and out
-    # 8*7168*2 each, 229376; the weights, the rotary tables and the indices count zero.
+    # 2 sequences of 4 tokens, 2995322880. Bytes: G2's count (topk_indices is an index input), hidden_states and out
+    # 8*7168*2 each, 229376, plus the projection weights every implementation reads whole, 2 * (1536*7168 +
+    # 24576*1536 + 576*7168 + 32768*512 + 7168*16384) = 374210560; the norm weights, the rotary tables and the
+    # indices count zero: 374439936 (mla_attention_block's 374445056 less the norm weights and the rotary tables).
     f = floor(SPARSE_MLA_ATTENTION_BLOCK, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 2995322880}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 229376)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 374439936)
 
 
 def test_sparse_mla_attention_block_counts_selected_keys():
@@ -1697,8 +1705,11 @@ def test_sparse_mla_attention_block_softmax_scaling_projects_the_query_directly(
     # 2*8*6144*8192 = 805306368 (no query LoRA); kv_a for the 8 tokens 2*8*576*6144 = 56623104; keys: the per-token
     # expansion 8*64*64*512 = 16777216 plus 2*10 causal pairs * 64 heads * min(64 + 64, 512 + 64) = 163840; values
     # 8*64*128*512 = 33554432 plus 20*64*min(128, 512) = 163840; 2 FLOPs per MAC: 101318656. Total 1768554496.
+    # Bytes: G2's count, hidden_states and out 8*6144*2 each, 196608, plus q_proj, kv_a, kv_b and o_proj whole,
+    # 2 * (8192*6144 + 576*6144 + 12288*512 + 6144*8192) = 220987392: 221184000.
     f = floor(MISTRAL_LARGE4_ATTENTION, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 1768554496}
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 221184000)
 
 
 def test_sparse_mla_attention_block_softmax_scaling_long_sequence():
@@ -1720,15 +1731,21 @@ MISTRAL_LARGE4_ATTENTION_NOPE_SHARED_KV = (
 def test_sparse_mla_attention_block_softmax_scaling_nope_has_no_rotary_part():
     # 2 sequences of 4 tokens (8 rows): q_proj 2*8*8192*6144 = 805306368 and o_proj the same; kv_a (512 wide, no rotary
     # part) 2*8*512*6144 = 50331648; keys 8*64*128*512 + 20 causal pairs * 64 heads * min(128, 512) = 33718272 and
-    # values the same, 2 FLOPs per MAC: 134873088. Total 1795817472.
+    # values the same, 2 FLOPs per MAC: 134873088. Total 1795817472. Bytes: G2's count, hidden_states and out
+    # 196608, plus q_proj, kv_a, kv_b and o_proj whole, 2 * (8192*6144 + 512*6144 + 16384*512 + 6144*8192) =
+    # 224395264: 224591872.
     f = floor(MISTRAL_LARGE4_ATTENTION_NOPE, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 1795817472}
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 224591872)
 
 
 def test_sparse_mla_attention_block_softmax_scaling_nope_shared_kv_has_no_kv_a_projection():
-    # The same case with the latent an input: no kv_a, 1795817472 - 50331648 = 1745485824.
+    # The same case with the latent an input: no kv_a, 1795817472 - 50331648 = 1745485824. Bytes: G2's count,
+    # hidden_states and out 196608 and kv_latent 8*512*2, 204800, plus q_proj, kv_b and o_proj whole,
+    # 2 * (8192*6144 + 16384*512 + 6144*8192) = 218103808: 218308608.
     f = floor(MISTRAL_LARGE4_ATTENTION_NOPE_SHARED_KV, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 1745485824}
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 218308608)
 
 
 SPARSE_MLA_ATTENTION_BLOCK_BACKWARD = (
@@ -1739,10 +1756,12 @@ def test_sparse_mla_attention_block_backward_short_sequences_attend_every_causal
     # Below index_topk (2048) every query attends all its causal keys and every token is a key some query attends:
     # the same count as mla_attention_block_backward at 2 sequences of 4 tokens, 7106920448. Bytes (G2, topk_indices
     # is an index input): hidden_states, grad_out and grad_hidden_states 8*7168*2 each, 344064, and the seven weight
-    # gradients 374214656 (outputs are counted whole); the weights, the rotary tables and the indices count zero.
+    # gradients 374214656 (outputs are counted whole): G2's count 374558720. Plus the projection weights, which the
+    # input gradients need whole, 374210560 (forward test above); the norm weights, the rotary tables and the indices
+    # count zero: 748769280.
     f = floor(SPARSE_MLA_ATTENTION_BLOCK_BACKWARD, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 7106920448}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 374558720)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 748769280)
 
 
 def test_sparse_mla_attention_block_backward_counts_selected_keys():
@@ -1782,7 +1801,8 @@ def test_sparse_mla_attention_block_softmax_scaling_backward_counts_gradients_an
     # parameters, the rotary tables and the indices count zero.
     f = floor(MISTRAL_LARGE4_ATTENTION_BACKWARD, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 4500357120}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 221284608)
+    # Plus q_proj, kv_a, kv_b and o_proj whole, 220987392 (forward test above): 442272000.
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 442272000)
 
 
 def test_sparse_mla_attention_block_softmax_scaling_backward_counts_selected_keys():
@@ -1812,10 +1832,11 @@ def test_sparse_mla_attention_block_softmax_scaling_nope_backward_has_no_rotary_
     # (512 wide, no rotary part) with its gradients 3 * 2*8*512*6144 = 150994944; the key and value expansion with its
     # gradients 3 * 2*8*64*(128 + 128)*512 = 402653184; 2 * 20 causal pairs * 64 heads * 3*(128 + 128) = 1966080.
     # Total 4582146048. Bytes (G2): hidden_states, grad_out and grad_hidden_states 294912 and the seven parameter
-    # gradients 2 * (8192*6144 + 64 + 64 + 512*6144 + 512 + 16384*512 + 6144*8192) = 224396544.
+    # gradients 2 * (8192*6144 + 64 + 64 + 512*6144 + 512 + 16384*512 + 6144*8192) = 224396544: G2's count 224691456.
+    # Plus q_proj, kv_a, kv_b and o_proj whole, 224395264 (NoPE forward test above): 449086720.
     f = floor(MISTRAL_LARGE4_ATTENTION_NOPE_BACKWARD, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 4582146048}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 224691456)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 449086720)
 
 
 MISTRAL_LARGE4_ATTENTION_NOPE_SHARED_KV_BACKWARD = (
@@ -1827,10 +1848,10 @@ def test_sparse_mla_attention_block_softmax_scaling_nope_shared_kv_backward_has_
     # The same case with the latent an input: no kv_a, 4582146048 - 150994944 = 4431151104; the latent's gradient is
     # the expansion's input gradient. Bytes (G2): hidden_states, grad_out and grad_hidden_states 294912, kv_latent and
     # grad_kv_latent 8*512*2 each, 16384, and the five parameter gradients 2 * (8192*6144 + 64 + 64 + 16384*512 +
-    # 6144*8192) = 218104064.
+    # 6144*8192) = 218104064: G2's count 218415360. Plus q_proj, kv_b and o_proj whole, 218103808: 436519168.
     f = floor(MISTRAL_LARGE4_ATTENTION_NOPE_SHARED_KV_BACKWARD, batch=2, seq_len=4)
     assert f["flops_matrix_by_precision"] == {"matrix_bf16": 4431151104}
-    assert (f["bytes_rule"], f["bytes_min"]) == ("G2", 218415360)
+    assert (f["bytes_rule"], f["bytes_min"]) == ("operator", 436519168)
 
 
 def test_fused_bmm_rope_kv_cache():
