@@ -22,6 +22,7 @@ candidate must implement it:
 | Reference | `reference.py` | High-precision PyTorch (float32/float64) used **only** to judge correctness. |
 | Baseline | `baseline/` | The implementation to beat, in any supported language, vendored into the task. |
 | Workloads | `workloads.json` | The correctness and performance cases, taken from production use. |
+| Roofline | `roofline.json` | How fast each performance case can run on the target GPU; the score measures progress toward it. |
 | Inputs | `inputs.py` (optional) | Task-owned generators and layout transforms for inputs a built-in distribution cannot express. |
 
 **The task never names the candidate's language.** The run configuration selects
@@ -37,6 +38,7 @@ for example `tasks/triton/gemm/gemm_a8w8/n4096_k4096/` and `.../n1280_k8192/`.
 tasks/<baseline_language>/<category>/<operator>/<scenario>/
   task.yaml
   workloads.json
+  roofline.json
   reference.py
   inputs.py            # optional
   baseline/
@@ -471,6 +473,61 @@ The example is abbreviated; a task still needs 4 to 16 performance cases.
   [Derive task workloads from AgentX traces](agentx-workloads.md) produces
   them from a serving capture.
 
+## `roofline.json`
+
+The roofline says how fast each performance case can run on the target GPU.
+A candidate is scored by its progress from the baseline toward it
+([Scoring](../reference/api-reference.md#roofline-progress)), so a task with
+little room and a task with much room are scored on one scale.
+
+```json
+{
+ "schema": "roofline/1",
+ "version": "2026-12-10.2",
+ "arch": "gfx950",
+ "method": "analytical_model",
+ "cases": {
+  "m32": {"estimate_us": 7.87, "bound_us": 4.74},
+  "m16384": {"estimate_us": 222.21, "bound_us": 213.33},
+  "t4096": {"estimate_us": 85.3, "bound_us": 61.9, "data_dependent": true}
+ }
+}
+```
+
+- `schema` is `roofline/1`. Unknown fields are rejected, here and in a case.
+- `version` names the build of the numbers. Changed numbers get a new version;
+  results record it, and scores from different versions are not comparable.
+- `arch` is the GPU architecture the times hold for. It must be one of the
+  task's `platform_support.required_arch`. A task that also runs on another
+  architecture keeps the speedup score there.
+- `method` is a short label of how the numbers were made.
+- `cases` has exactly the task's performance cases. Times are microseconds per
+  timed call, the quantity the performance action reports for the case.
+  - `estimate_us`: the time a well-built kernel should reach: one fused
+    kernel that does only the work the operator needs, at the rates the GPU
+    sustains for that shape.
+  - `bound_us`: a hard lower bound, `0 < bound_us <= estimate_us`. No correct
+    kernel is faster: it is the largest of the launch overhead, the bytes the
+    operator must move at the memory bandwidth, and its useful arithmetic at
+    the best rate.
+  - `data_dependent: true` marks a case whose work depends on the generated
+    input values (routing, lengths, sparsity). Its times describe typical
+    inputs and the evaluation draws its own, so a time under the bound is not
+    reported as an alert.
+
+The file is read-only task material. The workspace gets a copy for the
+candidate to read, and `_aka_eval/CANDIDATE.md` explains the score; scoring
+uses the record resolved from the task package, not the workspace copy.
+
+The numbers of this repository's tasks come from an analytical performance
+model of the target GPU, which is not part of the repository, and are supplied
+by the maintainers. Every task under `tasks/` must have the file
+(`tests/test_task_roofline.py`): when you add a task or change its performance
+cases, ask for its roofline in the pull request. A task package without the
+file still loads and runs, and is scored by plain speedup. The floors of
+[`src.roofline`](roofline-floors.md) are a separate, looser bound at datasheet
+rates and are not used for the score.
+
 ## The candidate interface
 
 Every implementation, in every language, is one call:
@@ -559,8 +616,11 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   `optimized_perf.yaml` record each case's `weight`, and `task_result.yaml`
   records `case_weights`. Any failed correctness case scores 0. The final
   evaluation remeasures the baseline next to the candidate in alternating
-  runs and scores each case's mean; `task_result.yaml` records those runs'
-  case times as `interleaved_rounds`.
+  runs; `task_result.yaml` records those runs' case times as
+  `interleaved_rounds`. The score is the candidate's
+  [progress toward the task's roofline](../reference/api-reference.md#roofline-progress),
+  computed per case from those runs and the task's [`roofline.json`](#rooflinejson);
+  a task without one is scored from the task's speedup.
 - **Sanitizers.** On MI355X the final evaluation also runs the default
   sanitizers between correctness and performance (see
   [Default sanitizers for schema-v3 tasks](use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).

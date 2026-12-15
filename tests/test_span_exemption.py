@@ -50,7 +50,8 @@ def _workloads(cases=None, span=True, evidence="workload_evidence.json"):
 
 def _package(tmp_path: Path, *, workloads=None, evidence=EVIDENCE, name="workload_evidence.json") -> Path:
     root = tmp_path / "tasks" / PILOT_ID
-    shutil.copytree(PILOT, root, ignore=shutil.ignore_patterns("__pycache__"))
+    # The pilot's roofline covers the pilot's performance cases, not the ones written below.
+    shutil.copytree(PILOT, root, ignore=shutil.ignore_patterns("__pycache__", "roofline.json"))
     (root / "workloads.json").write_text(json.dumps(workloads if workloads is not None else _workloads(), indent=1))
     if evidence is not None:
         (root / name).write_text(json.dumps(evidence, indent=1))

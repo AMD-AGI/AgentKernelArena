@@ -7,7 +7,7 @@ import yaml
 
 from src.postprocessing import general_post_processing
 from src.visualization import build_data
-from src.tools.compare_runs import compare_overall
+from src.tools.compare_runs import compare_overall, compare_task_types
 
 
 @pytest.mark.parametrize("recover_from_text", [False, True])
@@ -140,3 +140,59 @@ def test_mixed_measurements_have_separate_performance_statistics(tmp_path):
     assert data['measurement_groups']['kernel']['average_speedup'] == 2.0
     assert data['measurement_groups']['serving']['average_speedup'] == 1.05
     assert 'no combined average' in (run/'reports/overall_report.txt').read_text()
+
+
+def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tmp_path):
+    run = tmp_path / "workspace_MI355X_codex" / "run_20261214_120000"
+    rounds = {role: [[{"id": "c0", "ms": ms}]] for role, ms in (("baseline", 1.0), ("candidate", 0.5))}
+    fixtures = {
+        # Scored before score_method existed: the report keeps its fields and counts as speedup.
+        "earlier": dict(score=1.0 - 1.05 / 2.0),
+        "priced": dict(interleaved_rounds=rounds, candidate_initial_state="implemented", roofline={
+            "schema": "roofline/1", "version": "fixture.1", "arch": "gfx950", "method": "fixture",
+            "cases": {"c0": {"estimate_us": 250.0, "bound_us": 100.0}}}),
+    }
+    workspaces = []
+    for name, extra in fixtures.items():
+        workspace = run / name
+        workspace.mkdir(parents=True)
+        (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
+            task_name=f"{name}/sample", measurement_kind="kernel", pass_compilation=True,
+            pass_correctness=True, base_execution_time=100, best_optimized_execution_time=50,
+            benchmark_method_consistent=True, speedup_ratio=2.0, **extra)))
+        workspaces.append(str(workspace))
+    general_post_processing(workspaces, logger=None)
+    data = json.loads((run / "reports/task_type_breakdown.json").read_text())
+    assert data["measurement_groups"]["kernel"]["score_methods"] == {"roofline_progress": 1, "speedup": 1}
+    assert "score_method" not in yaml.safe_load((run / "earlier/task_result.yaml").read_text())
+    assert yaml.safe_load((run / "priced/task_result.yaml").read_text())["score_method"] == "roofline_progress"
+
+    def notes(run1, run2):
+        return [line for line in compare_overall(run1, run2) if line.startswith("Note:")]
+
+    def marks(run1, run2):
+        return next(line for line in compare_overall(run1, run2) if line.startswith("Average Score")).split()[-1]
+
+    earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}}
+    priced = {"overall": {"average_score": 0.4},
+              "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
+    faster = {"overall": {"average_score": 0.6},
+              "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
+    note, = notes(earlier, priced)
+    assert "run 1: speedup; run 2: roofline_progress" in note and "mixes" not in note
+    assert marks(earlier, priced) != "↑"
+    # One method on both sides: the scores compare, and a higher one is marked as better.
+    assert not notes(priced, faster) and marks(priced, faster) == "↑"
+    assert not notes(earlier, {"overall": {}})
+    # The breakdowns by operator category and by target language follow the same rule.
+    def breakdown_mark(run1, run2):
+        rows = {"gemm": {"count": 2, "average_score": run1["overall"]["average_score"], "average_speedup": 2.0}}
+        later = {"gemm": {"count": 2, "average_score": run2["overall"]["average_score"], "average_speedup": 2.0}}
+        lines = compare_task_types({**run1, "task_types": rows}, {**run2, "task_types": later})
+        return next(line for line in lines if line.strip().startswith("Average Score"))
+
+    assert "improved" not in breakdown_mark(earlier, priced) and "regressed" not in breakdown_mark(priced, earlier)
+    assert "↑ (improved)" in breakdown_mark(priced, faster)
+    # A run that mixes methods within a group does not compare, even with itself.
+    note, = notes(data, data)
+    assert "run 1: roofline_progress, speedup; run 2: roofline_progress, speedup" in note and "mixes methods" in note

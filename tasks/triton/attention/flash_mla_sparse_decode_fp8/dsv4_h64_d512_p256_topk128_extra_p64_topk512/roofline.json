@@ -1,0 +1,24 @@
+{
+ "schema": "roofline/1",
+ "version": "2026-12-10.2",
+ "arch": "gfx950",
+ "method": "analytical_model",
+ "cases": {
+  "batch36_ctx114688": {"estimate_us": 9.2563, "bound_us": 2.427, "data_dependent": true},
+  "batch36_ctx120832": {"estimate_us": 9.2581, "bound_us": 2.4275, "data_dependent": true},
+  "batch36_ctx137728": {"estimate_us": 9.2562, "bound_us": 2.4268, "data_dependent": true},
+  "batch36_ctx145920": {"estimate_us": 9.2583, "bound_us": 2.4276, "data_dependent": true},
+  "batch48_ctx112640": {"estimate_us": 9.3804, "bound_us": 3.2893, "data_dependent": true},
+  "batch48_ctx120832": {"estimate_us": 9.381, "bound_us": 3.2895, "data_dependent": true},
+  "batch48_ctx131072": {"estimate_us": 9.3806, "bound_us": 3.2892, "data_dependent": true},
+  "batch48_ctx141312": {"estimate_us": 9.3799, "bound_us": 3.2884, "data_dependent": true},
+  "batch42_ctx166912": {"estimate_us": 9.326, "bound_us": 2.8575, "data_dependent": true},
+  "batch42_ctx189952": {"estimate_us": 9.3263, "bound_us": 2.8579, "data_dependent": true},
+  "batch42_ctx198656": {"estimate_us": 9.3273, "bound_us": 2.8579, "data_dependent": true},
+  "batch48_ctx202240": {"estimate_us": 9.3812, "bound_us": 3.2895, "data_dependent": true},
+  "batch42_ctx239616": {"estimate_us": 9.328, "bound_us": 2.8584, "data_dependent": true},
+  "batch48_ctx219648": {"estimate_us": 9.3808, "bound_us": 3.2893, "data_dependent": true},
+  "batch48_ctx239616": {"estimate_us": 9.3828, "bound_us": 3.2902, "data_dependent": true},
+  "batch48_ctx271872": {"estimate_us": 9.3808, "bound_us": 3.2894, "data_dependent": true}
+ }
+}

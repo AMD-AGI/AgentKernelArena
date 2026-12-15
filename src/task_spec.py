@@ -366,7 +366,7 @@ def _optional_fields(obj: dict) -> None:
         # one target language; a task author never declares it.
         contract = _mapping(obj["contract"], "contract", {
             "schema_version", "task_file", "target_language", "baseline_language", "operator",
-            "world_size", "case_weights"})
+            "world_size", "case_weights", "roofline"})
         if contract.get("schema_version") != 3 or contract.get("task_file") != "task.yaml":
             raise TaskConfigError("contract identifies a schema-v3 task.yaml")
         if contract.get("target_language") != obj["candidate"]["language"]:
@@ -376,6 +376,8 @@ def _optional_fields(obj: dict) -> None:
             raise TaskConfigError("contract.world_size (a multi-GPU task's GPU count) must be 2 to 8")
         if "case_weights" in contract:
             validate_case_weights(contract["case_weights"])
+        if "roofline" in contract:
+            validate_roofline(contract["roofline"])
 
 
 def validate_case_weights(weights: Any) -> dict[str, float]:
@@ -385,6 +387,41 @@ def validate_case_weights(weights: Any) -> dict[str, float]:
             or not math.isfinite(value) or value <= 0 for key, value in weights.items()):
         raise TaskConfigError("contract.case_weights maps performance case IDs to positive finite weights")
     return {key: float(value) for key, value in weights.items()}
+
+
+ROOFLINE_SCHEMA = "roofline/1"
+
+
+def validate_roofline(record: Any, where: str = "contract.roofline") -> dict:
+    """A task's roofline: per performance case, the estimated best time and a hard lower bound.
+
+    Times are microseconds per timed call on the GPU architecture ``arch``. ``estimate_us`` is what
+    a well-built kernel should take; ``bound_us`` is a time no correct kernel can beat. A case
+    marked ``data_dependent`` does work that varies with the generated inputs, so its bound holds
+    for typical inputs only.
+    """
+    fields = {"schema", "version", "arch", "method", "cases"}
+    obj = _mapping(record, where, fields)
+    if set(obj) != fields:
+        raise TaskConfigError(f"{where}: missing fields {sorted(fields - set(obj))}")
+    if obj["schema"] != ROOFLINE_SCHEMA:
+        raise TaskConfigError(f"{where}.schema must be {ROOFLINE_SCHEMA}")
+    for key in ("version", "arch", "method"):
+        _text(obj[key], f"{where}.{key}")
+    if not isinstance(obj["cases"], dict) or not obj["cases"]:
+        raise TaskConfigError(f"{where}.cases maps every performance case ID to its times")
+    for case_id, entry in obj["cases"].items():
+        label = f"{where}.cases.{case_id}"
+        if not isinstance(case_id, str) or not case_id:
+            raise TaskConfigError(f"{where}.cases has an empty or non-string case ID")
+        entry = _mapping(entry, label, {"estimate_us", "bound_us", "data_dependent"})
+        times = [entry.get("estimate_us"), entry.get("bound_us")]
+        if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0 for value in times) \
+                or times[1] > times[0]:
+            raise TaskConfigError(f"{label} needs finite times with 0 < bound_us <= estimate_us")
+        if type(entry.get("data_dependent", False)) is not bool:
+            raise TaskConfigError(f"{label}.data_dependent must be true or false")
+    return obj
 
 
 @dataclass(frozen=True)
@@ -434,6 +471,12 @@ class TaskSpec:
         """Performance case ID -> weight for a weighted schema-v3 task, else None (equal weights)."""
         weights = (self._config.get("contract") or {}).get("case_weights")
         return None if weights is None else validate_case_weights(weights)
+
+    @property
+    def roofline(self) -> dict | None:
+        """The schema-v3 task's per-case roofline (see ``validate_roofline``), or None without one."""
+        record = (self._config.get("contract") or {}).get("roofline")
+        return None if record is None else validate_roofline(record)
 
     @property
     def target_language(self) -> str | None:
