@@ -876,7 +876,7 @@ def _secondary(monkeypatch, call):
 
     def load(contract, role):
         loaded.append(role)
-        return call if role == "baseline" else None
+        return (call, None) if role == "baseline" else (None, None)
 
     monkeypatch.setattr(evaluate, "_pytorch_baseline_call", load)
     return loaded
@@ -912,7 +912,8 @@ def test_the_pytorch_baseline_is_timed_with_the_baseline_method_on_the_same_draw
     assert len(draws) == 64 and draws[:32] == draws[32:]
 
 
-def test_a_failing_pytorch_baseline_fails_the_baseline_case(helper, draws, monkeypatch):
+def test_a_failing_pytorch_baseline_leaves_the_baseline_case_standing(helper, draws, monkeypatch):
+    """The PyTorch baseline never sets the score: its failure is recorded beside the baseline's time."""
     contract = _contract()
     contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
                                             identity=lambda: {"test_case_id": "c0"})]
@@ -925,16 +926,50 @@ def test_a_failing_pytorch_baseline_fails_the_baseline_case(helper, draws, monke
     _secondary(monkeypatch, wrong)
     report = evaluate.performance_action(contract, "baseline")
     row = report["cases"][0]
-    assert report["status"] == "FAIL" and row["status"] == "FAIL"
-    assert row["failure_kind"] == "numerical_mismatch"
-    assert row["metadata"]["pytorch_baseline"]["measured_output_failures"]
+    assert report["status"] == "PASS" and row["status"] == "PASS"
+    assert row["execution_time_ms"] == pytest.approx(PER_CALL) and "pytorch_baseline" not in row["metadata"]
+    failure = row["metadata"]["pytorch_baseline_failure"]
+    assert failure["failure_kind"] == "numerical_mismatch" and failure["measured_output_failures"]
 
     def raises(x, y, idx):
         raise RuntimeError("not capturable")
 
     _secondary(monkeypatch, raises)
-    row = evaluate.performance_action(contract, "baseline")["cases"][0]
-    assert row["failure_kind"] == "execution_error" and row["metadata"]["implementation"] == "pytorch_baseline"
+    report = evaluate.performance_action(contract, "baseline")
+    row = report["cases"][0]
+    assert report["status"] == "PASS" and row["status"] == "PASS"
+    assert row["metadata"]["pytorch_baseline_failure"]["failure_kind"] == "execution_error"
+    assert "not capturable" in row["metadata"]["pytorch_baseline_failure"]["error"]
+
+    # A PyTorch baseline that does not load is recorded on every case.
+    monkeypatch.setattr(evaluate, "_pytorch_baseline_call",
+                        lambda contract, role: (None, {"failure_kind": "compile_error", "error": "SyntaxError"}))
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS"
+    assert report["cases"][0]["metadata"]["pytorch_baseline_failure"] == {"failure_kind": "compile_error",
+                                                                          "error": "SyntaxError"}
+
+
+def test_a_failed_capture_of_the_pytorch_baseline_leaves_every_baseline_case_measured(helper, draws,
+                                                                                     monkeypatch):
+    """A failed capture leaves the process unable to capture again, so the PyTorch baseline is timed after the
+    baseline's own cases: its failed capture costs only its own later timings."""
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5 + i, 6 + i), case_id=f"c{i}",
+                                            identity=lambda i=i: {"test_case_id": f"c{i}"}) for i in range(2)]
+    _performance(helper, monkeypatch, contract)
+    failed = []
+    monkeypatch.setattr(helper, "failed_captures", lambda: len(failed))
+
+    def capture_fails(x, y, idx):
+        failed.append(1)
+        raise RuntimeError("operation not permitted when stream is capturing")
+
+    _secondary(monkeypatch, capture_fails)
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS" and [row["status"] for row in report["cases"]] == ["PASS", "PASS"]
+    first, second = (row["metadata"]["pytorch_baseline_failure"] for row in report["cases"])
+    assert "stream is capturing" in first["error"] and "not measured" in second["error"]
 
 
 def test_the_candidate_role_does_not_time_the_pytorch_baseline(helper, draws, monkeypatch):

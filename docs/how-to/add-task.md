@@ -308,15 +308,21 @@ so its speedup is the one a model sees. A task carries one in either of two ways
   stays the baseline: it sets the speedup, the score and the
   `baseline_relative` bound. The baseline's correctness and performance actions
   also check `pytorch_baseline/kernel.py` with the baseline sanity rule and time
-  it, case by case, exactly as they time the baseline: amortized cold-cache
-  CUDA-graph timing on the same draws, with the same flush, warm-up and
-  repetitions, single-call samples and consistency bound, and every measured
-  output checked. Its time is recorded under the baseline case's
-  `metadata.pytorch_baseline`; if it fails, the baseline case fails. The final
-  evaluation remeasures it in each baseline round, and `task_result.yaml`
-  reports `pytorch_baseline_speedup`: the candidate's speedup over the PyTorch
-  times, computed like the score (geometric mean, or the serving-weighted
-  speedup of a weighted task). Use this whenever a production kernel exists.
+  it, after the baseline's own cases, exactly as they time the baseline:
+  amortized cold-cache CUDA-graph timing on the same draws, with the same
+  flush, warm-up and repetitions, single-call samples and consistency bound,
+  and every measured output checked. Its time is recorded under the baseline
+  case's `metadata.pytorch_baseline`. The final evaluation remeasures it in
+  each baseline round, and `task_result.yaml` reports
+  `pytorch_baseline_speedup`: the candidate's speedup over the PyTorch times,
+  computed like the score (geometric mean, or the serving-weighted speedup of
+  a weighted task). It never sets the score, so its failure does not fail the
+  baseline: its check's result is recorded under the case's
+  `metrics.pytorch_baseline` and a failed timing under
+  `metadata.pytorch_baseline_failure`; `task_result.yaml` then lists the cases
+  as `pytorch_baseline_failures` and omits `pytorch_baseline_speedup`, and the
+  QA auditor blocks the task (`QA-PYTORCH-BASELINE`). Use this whenever a
+  production kernel exists.
   A multi-GPU task (`distributed`) cannot declare one: its ranks' synchronized
   timing has no secondary implementation.
 - **As the baseline** (`baseline.language: pytorch`, filed under

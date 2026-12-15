@@ -369,7 +369,10 @@ def evaluate_kernel(
                         results['average_speedup'] = avg_speedup
                         log.info(f"Average speedup: {avg_speedup:.2f}x")
                         pytorch_cases = _pytorch_baseline_cases(valid_baseline_cases)
-                        if pytorch_cases:
+                        pytorch_failures = _pytorch_baseline_failures(None, valid_baseline_cases)
+                        if pytorch_failures:
+                            results['pytorch_baseline_failures'] = pytorch_failures
+                        elif pytorch_cases:
                             results['pytorch_baseline_speedup'] = calculate_average_speedup(
                                 pytorch_cases, valid_optimized_cases, logger, require_complete_match=True,
                                 weights=case_weights)
@@ -491,6 +494,10 @@ def _mean_cases(runs: List[List[TestCaseResult]]) -> List[TestCaseResult]:
             pytorch_times = [row["execution_time_ms"] for row in secondary]
             metadata["pytorch_baseline"] = {**secondary[0], "round_times_ms": pytorch_times,
                                             "execution_time_ms": sum(pytorch_times) / len(pytorch_times)}
+        failed = [rows[case.test_case_id].metadata.get("pytorch_baseline_failure") for rows in by_id]
+        metadata.pop("pytorch_baseline_failure", None)
+        if any(failed):
+            metadata["pytorch_baseline_failure"] = next(failure for failure in failed if failure)
         merged.append(TestCaseResult(case.test_case_id, case.shape, sum(times) / len(times), metadata))
     return merged
 
@@ -503,6 +510,24 @@ def _pytorch_baseline_cases(baseline_cases: List[TestCaseResult]) -> Optional[Li
     # The PyTorch timing's own method and cache identity replace the baseline's.
     return [TestCaseResult(case.test_case_id, case.shape, row["execution_time_ms"], {**case.metadata, **row})
             for case, row in zip(baseline_cases, rows)]
+
+
+def _pytorch_baseline_failures(correctness: Optional[dict],
+                               baseline_cases: List[TestCaseResult]) -> List[Dict[str, Any]]:
+    """The cases on which the PyTorch baseline failed its check (baseline correctness) or its timing (baseline
+    performance), each {test_case_id, action, failure_kind}."""
+    failures = []
+    for row in (correctness or {}).get("cases") or []:
+        secondary = (row.get("metrics") or {}).get("pytorch_baseline")
+        if isinstance(secondary, dict) and not secondary.get("passed"):
+            failures.append({"test_case_id": row.get("test_case_id"), "action": "correctness",
+                             "failure_kind": secondary.get("failure_kind", "numerical_mismatch")})
+    for case in baseline_cases:
+        failure = case.metadata.get("pytorch_baseline_failure")
+        if isinstance(failure, dict):
+            failures.append({"test_case_id": case.test_case_id, "action": "performance",
+                             "failure_kind": failure.get("failure_kind", "execution_error")})
+    return failures
 
 
 def _session_check(session: "TaskSession", action: str) -> Tuple[bool, Optional[str]]:
@@ -614,6 +639,16 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
     correctness = session.results.get(("task_validation", "baseline", "correctness"))
     if correctness is not None:
         result["baseline_correctness"] = correctness.result.to_mapping()
+    pytorch_failures = _pytorch_baseline_failures(result.get("baseline_correctness"), baseline_cases)
+    pytorch_failures += [item for item in result.get("pytorch_baseline_failures", [])
+                         if item not in pytorch_failures]
+    if pytorch_failures:
+        # The PyTorch baseline never sets the score: its failure leaves the baseline standing and only
+        # withdraws the speedup over it.
+        result.pop("pytorch_baseline_speedup", None)
+        result["pytorch_baseline_failures"] = pytorch_failures
+        log.warning("The PyTorch baseline failed on %d case(s): %s; no pytorch_baseline_speedup",
+                    len(pytorch_failures), [item["test_case_id"] for item in pytorch_failures[:8]])
     if result_metadata:
         # Only supplemental agent evidence is accepted; callers cannot replace
         # acceptance, timings, framework errors, or task/runtime identity.
@@ -731,7 +766,7 @@ def write_task_result(
         'interleaved_statistics',
         'process_sweep', 'candidate_verification', 'pass_verification', 'case_weights',
         # Schema-v3 per-round case times: the task value is computed from their per-case means.
-        'interleaved_rounds', 'pytorch_baseline_speedup',
+        'interleaved_rounds', 'pytorch_baseline_speedup', 'pytorch_baseline_failures',
         # The task's roofline and the candidate's starting state: inputs of the progress score.
         'roofline', 'candidate_initial_state',
     ):

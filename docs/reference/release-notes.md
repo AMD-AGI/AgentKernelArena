@@ -121,9 +121,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   (`baseline.language: pytorch`, under `tasks/pytorch/`) when no production
   kernel exists, and a kernel-language task can time a PyTorch implementation
   beside its baseline (`pytorch_baseline/`), reported as
-  `pytorch_baseline_speedup` without changing the score. The new blocking QA
-  check `QA-PYTORCH-BASELINE` keeps such code to eager PyTorch and the standard
-  library. See [Task definition, schema, and authoring](../how-to/add-task.md).
+  `pytorch_baseline_speedup` without changing the score. A failure of that
+  PyTorch implementation does not fail the baseline: `task_result.yaml` lists
+  the cases as `pytorch_baseline_failures` and omits
+  `pytorch_baseline_speedup`. The new blocking QA check `QA-PYTORCH-BASELINE`
+  keeps such code to eager PyTorch and the standard library and reports such a
+  failure. See [Task definition, schema, and authoring](../how-to/add-task.md).
 - A single-GPU task may set its own performance limit, `performance_timeout_s`
   in `task.yaml`: its baseline and candidate performance actions get it, and
   its other actions keep `timeout_s`. Amortized timing checks every timed call,
