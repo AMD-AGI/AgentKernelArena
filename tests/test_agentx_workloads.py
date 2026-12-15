@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from src.task_contract import MIN_WEIGHT_COVERAGE, validate_task_contract
+from src.task_contract import MIN_WEIGHT_COVERAGE, load_task_contract, validate_task_contract
 from src.task_spec import TaskConfigError
 import math
 import shutil
@@ -801,6 +801,33 @@ def test_propose_cli_writes_review_files_and_leaves_the_task_alone(tmp_path):
     assert json.loads((tmp_path / "p" / f"{stem}.workloads.json").read_text())["weight_provenance"]["kind"] == "agentx"
     assert json.loads((tmp_path / "p" / f"{stem}.report.json").read_text())["valid"] is True
     assert (TASK / "workloads.json").read_bytes() == before
+
+
+def test_propose_write_leaves_a_task_whose_roofline_names_other_cases(tmp_path, monkeypatch, capsys):
+    # The contract requires roofline.json to name exactly the performance cases, so replacing only
+    # workloads.json would leave a package that no longer loads.
+    task = tmp_path / "tasks" / TASK_ID
+    shutil.copytree(TASK, task)
+    monkeypatch.setattr(propose, "REPO_ROOT", tmp_path)
+    census_path = tmp_path / "kernel_census.json"
+    census_path.write_text(json.dumps(_gemm_census(AGENTX_ROWS)))
+    command = ["propose", str(task), "--census", str(census_path), "--out", str(tmp_path / "p"), "--write"]
+    before = (task / "workloads.json").read_bytes()
+    assert cli(command) == 1
+    assert (task / "workloads.json").read_bytes() == before
+    assert "roofline.json names other performance cases" in capsys.readouterr().out
+    load_task_contract(task / "task.yaml", task_id=TASK_ID)
+    proposal = (tmp_path / "p" / f"{TASK_ID.replace('/', '__')}.workloads.json").read_text()
+    # With a roofline for the proposal's cases, or without one, the proposal is installed.
+    timed = [case["id"] for case in json.loads(proposal)["cases"] if "performance" in case["checks"]]
+    roofline = json.loads((task / "roofline.json").read_text())
+    roofline["cases"] = {case_id: {"estimate_us": 20.0, "bound_us": 10.0} for case_id in timed}
+    (task / "roofline.json").write_text(json.dumps(roofline))
+    assert cli(command) == 0 and (task / "workloads.json").read_text() == proposal
+    assert load_task_contract(task / "task.yaml", task_id=TASK_ID).roofline == roofline
+    (task / "workloads.json").write_bytes(before)
+    (task / "roofline.json").unlink()
+    assert cli(command) == 0 and (task / "workloads.json").read_text() == proposal
 
 
 # --- Shape hooks ----------------------------------------------------------------------------------

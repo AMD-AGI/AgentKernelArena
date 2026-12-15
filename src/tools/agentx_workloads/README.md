@@ -36,7 +36,9 @@ python3 -m src.tools.agentx_workloads propose tasks/<language>/<category>/<opera
 ```
 
 Then review `<capture>/proposals/<task>.report.json` and rerun with `--write`
-to replace the task's `workloads.json` (see "Quality assurance" below).
+to replace the task's `workloads.json` (see "Quality assurance" below). A task
+whose `roofline.json` names other performance cases than the proposal is left
+as it is: it needs new roofline numbers in the same change.
 
 `capture` needs Docker, the GPUs and the serving image on the node; run it
 under your scheduler's exec command and detach it (it runs for hours).

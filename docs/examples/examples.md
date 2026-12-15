@@ -57,11 +57,15 @@ base_execution_time: 0.100
 best_optimized_execution_time: 0.080
 speedup_ratio: 1.25
 score: 0.16
+score_method: roofline_progress
 ```
 
-At `1.25×`, the default score is `1 - 1.05 / 1.25 = 0.16`.
-Compilation and correctness are prerequisites; a correct candidate can still
-score zero. See [Scoring](../reference/api-reference.md#scoring).
+`score` is the candidate's progress from the baseline toward the task's
+roofline: here each case went about a sixth of the way (on a log scale) to its
+estimate. The result also records `score_method`, the task's `roofline` and the
+per-case parts under `roofline_score`. Compilation and correctness are
+prerequisites; a correct candidate can still score zero. See
+[Scoring](../reference/api-reference.md#scoring).
 
 ## Example 2: Run an experiment on a whole task category
 

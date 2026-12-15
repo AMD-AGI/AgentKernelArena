@@ -22,9 +22,10 @@ from typing import Any, Mapping
 
 import yaml
 
-from .task_spec import TaskConfigError, relative_path, required_gpu_arches
+from .task_spec import TaskConfigError, relative_path, required_gpu_arches, validate_roofline
 
 TASK_FILE = "task.yaml"
+ROOFLINE_FILE = "roofline.json"
 SCHEMA_VERSION = 3
 TARGET_LANGUAGES = ("triton", "gluon", "hip", "flydsl", "asm")
 BASELINE_LANGUAGES = TARGET_LANGUAGES + ("tilelang", "pytorch")
@@ -224,11 +225,14 @@ def case_seeds(task_id: str, case_id: str) -> list[int]:
 class TaskContract:
     """A validated v3 task declaration and its workloads."""
 
-    def __init__(self, raw: dict, workloads: dict, task_id: str, performance_span: dict | None = None):
+    def __init__(self, raw: dict, workloads: dict, task_id: str, performance_span: dict | None = None,
+                 roofline: dict | None = None):
         self.raw = raw
         self.workloads = workloads
         self.task_id = task_id
         self.performance_span = performance_span
+        # The task's roofline.json (per performance case: estimate and hard lower bound), or None.
+        self.roofline = roofline
 
     @property
     def baseline_language(self) -> str:
@@ -394,6 +398,9 @@ class TaskContract:
         if self.case_weights is not None:
             # Only weighted tasks carry the key, so unweighted configs and their digests are unchanged.
             config["contract"]["case_weights"] = self.case_weights
+        if self.roofline is not None:
+            # Scoring reads the roofline from this record, never from the workspace copy of the file.
+            config["contract"]["roofline"] = deepcopy(self.roofline)
         if "platform_support" in self.raw:
             config["platform_support"] = deepcopy(self.raw["platform_support"])
         return config
@@ -918,8 +925,30 @@ def _distinct_representatives(groups: dict[str, set[str]]) -> dict | None:
     return search(0, set())
 
 
-def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evidence: Any = None) -> TaskContract:
-    """Validate a task; ``span_evidence`` is the parsed file a ``performance_span`` declaration names."""
+def _validate_roofline(roofline: Any, workloads: dict, platform: dict | None) -> dict:
+    """Check a parsed roofline.json against the task: the same performance cases, a supported architecture."""
+    record = validate_roofline(roofline, ROOFLINE_FILE)
+    timed = [case["id"] for case in workloads["cases"] if "performance" in case["checks"]]
+    missing, extra = sorted(set(timed) - set(record["cases"])), sorted(set(record["cases"]) - set(timed))
+    if missing or extra:
+        raise TaskConfigError(f"{ROOFLINE_FILE}.cases must be exactly the performance cases"
+                              + (f"; missing {missing}" if missing else "")
+                              + (f"; not performance cases {extra}" if extra else ""))
+    arches = required_gpu_arches(platform)
+    if arches and record["arch"] not in arches:
+        raise TaskConfigError(f"{ROOFLINE_FILE}.arch {record['arch']!r} is not in "
+                              f"platform_support.required_arch {list(arches)}")
+    # Keep the task's own case order, so reports list cases the way workloads.json does.
+    record["cases"] = {case_id: record["cases"][case_id] for case_id in timed}
+    return record
+
+
+def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evidence: Any = None,
+                           roofline: Any = None) -> TaskContract:
+    """Validate a task; ``span_evidence`` is the parsed file a ``performance_span`` declaration names.
+
+    ``roofline`` is the parsed ``roofline.json`` of a task that ships one.
+    """
     relative_path(task_id, "task_id")
     obj = _mapping(raw, TASK_FILE, {"schema_version", "description", "operator", "interface", "reference",
                                     "baseline", "pytorch_baseline", "compare", "element_order", "workloads",
@@ -994,7 +1023,9 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
             if not 1 <= nbytes <= MAX_SYMMETRIC_BYTES:
                 raise TaskConfigError(f"case {case['id']}: distributed.symmetric_bytes is {nbytes}; it must be "
                                       f"between 1 and {MAX_SYMMETRIC_BYTES} bytes")
-    return TaskContract(obj, deepcopy(workloads), task_id, span)
+    if roofline is not None:
+        roofline = _validate_roofline(roofline, workloads, obj.get("platform_support"))
+    return TaskContract(obj, deepcopy(workloads), task_id, span, roofline)
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -1122,7 +1153,19 @@ def load_task_contract(task_file: Path, *, task_id: str) -> TaskContract:
             evidence = _read_json(path)
         except (OSError, ValueError) as exc:
             raise TaskConfigError(f"Cannot read {declaration['evidence']}: {exc}") from exc
-    contract = validate_task_contract(raw, workloads, task_id=task_id, span_evidence=evidence)
+    roofline = None
+    path = root / ROOFLINE_FILE
+    if path.is_symlink() or path.exists():
+        if path.is_symlink() or not path.is_file():
+            raise TaskConfigError(f"{ROOFLINE_FILE} must be a regular file in the task package")
+        try:
+            roofline = _read_json(path)
+        except (OSError, ValueError) as exc:
+            raise TaskConfigError(f"Cannot read {ROOFLINE_FILE}: {exc}") from exc
+        if roofline is None:
+            # None means "the task ships no roofline" below; a file that holds null is malformed.
+            raise TaskConfigError(f"{ROOFLINE_FILE} must be a mapping")
+    contract = validate_task_contract(raw, workloads, task_id=task_id, span_evidence=evidence, roofline=roofline)
     for name, declaration in contract.raw["compare"].items():
         if "decode" in declaration:
             _check_task_function(root, declaration["decode"], f"compare.{name}.decode")
@@ -1336,6 +1379,7 @@ def _candidate_document(contract: TaskContract, language: str) -> str:
         "of the kernels you launch. A definite finding the baseline does not share stops performance scoring. "
         "The bounds check reads the Triton source: an out-of-bounds address blocks even on a load whose "
         "value is unused or that the compiler removes.",
+        *_score_lines(contract, language),
         "", "## Commands", "", "```sh",
         f"python3 -m {EVAL_DIR}.evaluate candidate compile",
         f"python3 -m {EVAL_DIR}.evaluate candidate correctness",
@@ -1345,6 +1389,43 @@ def _candidate_document(contract: TaskContract, language: str) -> str:
         f"  python3 -m {EVAL_DIR}.evaluate candidate sanitize page_fault_guard",
         "```", ""]
     return "\n".join(lines)
+
+
+def _score_lines(contract: TaskContract, language: str) -> list[str]:
+    """How a task with a roofline is scored, for the candidate's instructions."""
+    if contract.roofline is None:
+        return []
+    blank = contract.initial_state(language) == "unimplemented"
+    lines = [
+        "", "## Score", "",
+        f"`{ROOFLINE_FILE}` gives, for every performance case on {contract.roofline['arch']}, the time a "
+        "well-built kernel should reach (`estimate_us`) and a time no correct kernel can beat (`bound_us`), "
+        "in microseconds per timed call. A correct candidate is scored by how far it moves each case from "
+        "the baseline measured beside it toward those times, on a log scale: a case earns 0 at the "
+        "baseline's speed, 1 at the estimate and more than 1 only down to the bound. The task's progress is "
+        "the mean over the performance cases (weighted by the case weights, when the task has them), and "
+        + ("the score is 0.10 + 0.90 * that progress, at most 1." if blank
+           else "the score is that progress, kept between 0 and 1."),
+        "",
+        "- A case within 2% of the baseline, faster or slower, has not moved. A slower case subtracts, at "
+        "most 1.",
+        "- The slowest case scales positive progress: it counts in full when that case runs at 0.95x of the "
+        "baseline's speed or faster, and not at all at 0.80x or slower.",
+        "- A case whose baseline is already within 1.3x of the estimate is scored as if it had 1.3x of room.",
+    ]
+    if any(entry.get("data_dependent") for entry in contract.roofline["cases"].values()):
+        lines.append("- A case marked `data_dependent` does an amount of work that depends on the generated "
+                     "inputs, so its `bound_us` holds for typical inputs, not for every input.")
+    if blank:
+        lines.append("- This task starts from an empty template: a correct implementation scores 0.10 at the "
+                     "baseline's speed. With negative progress the score is 0.10 * (1 + progress), at least 0.01.")
+    arch = contract.roofline["arch"]
+    if required_gpu_arches(contract.raw.get("platform_support")) != (arch,):
+        # The evaluator applies a roofline only on the architecture it names (src/score.py).
+        lines.append(f"- These times hold on {arch}. On another GPU architecture the roofline does not apply: "
+                     "the score is the speedup score, by default max(0, 1 - 1.05 / speedup), with no base for "
+                     "an empty template.")
+    return lines
 
 
 def _multi_gpu_lines(contract: TaskContract) -> list[str]:

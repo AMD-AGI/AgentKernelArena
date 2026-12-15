@@ -2,8 +2,8 @@
 
 A repair may make a schema-v3 task's checks stronger; it may never change what
 is scored. The interface, reference declaration, baseline (language, entry,
-provenance and vendored sources), operator, platform, timeout and every
-original workload case stay byte-for-byte equivalent. Repairs may add
+provenance and vendored sources), operator, platform, timeout, roofline and
+every original workload case stay byte-for-byte equivalent. Repairs may add
 correctness-only cases, edit inputs.py, reference.py, README.md or the
 description, add a baseline LICENSE, and tighten an error bound.
 """
@@ -127,6 +127,8 @@ class RepairPolicy:
         locked = {key: raw.get(key) for key in _LOCKED_FIELDS}
         # Case weights and their provenance are scored workload, like the performance cases.
         locked["weight_provenance"] = contract.workloads.get("weight_provenance")
+        # The roofline holds the targets of the score, so a repair may not change, add or remove it.
+        locked["roofline"] = contract.roofline
         return cls(task_id, _json(locked), _json(raw["compare"]),
                    _json(cases), _json(_baseline_sources(task_dir)))
 
@@ -134,7 +136,7 @@ class RepairPolicy:
         proposed = self.capture(task_dir, self.task_id)
         if proposed.locked != self.locked:
             raise RepairRejected("Task repair changed the scored task contract (interface, reference, "
-                                 "baseline, operator, platform, timeout or weight provenance)")
+                                 "baseline, operator, platform, timeout, weight provenance or roofline)")
         if proposed.baseline != self.baseline:
             raise RepairRejected("Task repair changed the vendored baseline sources")
         original_compare, updated_compare = json.loads(self.compare), json.loads(proposed.compare)
