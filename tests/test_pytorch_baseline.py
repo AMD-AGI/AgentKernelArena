@@ -316,10 +316,9 @@ def test_a_multi_gpu_task_cannot_declare_a_pytorch_baseline(tmp_path):
         Contract(resolved)
 
 
-def test_census_and_pytorch_baseline_blocks_validate_beside_the_newer_contract_fields():
+def test_a_pytorch_baseline_block_validates_beside_the_newer_contract_fields():
     raw, workloads = _raw()
     raw["pytorch_baseline"] = {"entry": "pytorch_baseline/kernel.py", "provenance": copy.deepcopy(PROVENANCE)}
-    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "decode"}
     contract = validate_task_contract(raw, workloads, task_id=PILOT_ID)
-    assert contract.raw["census"]["subset"] == "model" and contract.world_size == 1
+    assert contract.world_size == 1
     assert contract.resolved_contract("triton")["pytorch_baseline"]["entry_file"] == "pytorch_baseline/kernel.py"

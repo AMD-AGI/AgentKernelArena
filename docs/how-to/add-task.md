@@ -115,6 +115,8 @@ compare:
   out: {bound: baseline_relative}        # one entry per output and mutable input
 workloads: workloads.json
 platform_support: {required_arch: [gfx950]}
+timeout_s: 3600                          # optional: each action's limit in seconds
+performance_timeout_s: 7200              # optional: the performance actions' limit (see "Evaluation")
 ```
 
 ### Axes and shapes
@@ -241,25 +243,6 @@ Under `baseline_relative`, the baseline itself must pass a sanity check: no
 non-finite or unwritten element, and SQNR against the reference of at least
 `baseline_min_sqnr_db` (default 25 dB). Without it a wrong baseline would loosen
 every candidate's bound.
-
-### Census metadata
-
-Tasks imported by AKA-Census, which records the kernels that open models run in
-serving and training, add a `census` block saying where the task came from. The
-framework validates the block and does not act on it.
-
-```yaml
-census:
-  subset: model                 # serve | model | fi
-  models: [glm_4_7]             # Census model names
-  phase: train                  # prefill | decode | train
-  direction: backward           # forward (default) | backward, train only
-  block: model.layers.3.mlp     # optional: the module the kernel was recorded from
-```
-
-`serve` and `model` tasks need `models` and `phase`. An `fi` task names the
-FlashInfer Trace definition it was imported from (`definition:
-fused_add_rmsnorm_h7168`); `models` and `phase` are optional there.
 
 ## `reference.py`
 
@@ -682,8 +665,13 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   `single_call_cold_ms`. See the
   [benchmark methodology](../reference/benchmark-methodology.md#schema-v3-kernel-tasks).
 - **Deadlines.** Each action must finish within `timeout_s` (a top-level `task.yaml` key, default
-  3600 s). A single-GPU task's performance actions get four times that: they time up to 32 calls per
-  sample and check every call, fully whenever an implementation's outputs are not bitwise reproducible.
+  3600 s). Performance actions time up to 32 calls per sample and check every call, fully whenever an
+  implementation's outputs are not bitwise reproducible, so a slow task's performance actions can take
+  several times as long as its correctness actions. Such a task sets `performance_timeout_s` (an integer,
+  at least 60 s): the limit of its baseline and candidate performance actions, while the other actions
+  keep `timeout_s`. Set it only when the baseline's measured performance action needs it, with some room
+  above that time; a hung candidate holds the GPU until the limit. Multi-GPU tasks cannot set it: their
+  rank launcher keeps `timeout_s` for every action.
 - **Scoring.** The per-case speedup is baseline time over candidate time; the
   task's speedup is their geometric mean. For a weighted task it is the
   serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`; `baseline_perf.yaml` and

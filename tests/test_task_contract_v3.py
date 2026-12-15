@@ -208,24 +208,21 @@ def test_provenance_and_baseline_entry_are_required():
         _validate(bad, workloads)
 
 
-def test_census_block_names_its_subset_models_and_phase():
+def test_performance_timeout_is_a_single_gpu_tasks_own_limit():
     raw, workloads = _raw()
-    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "train", "direction": "backward",
-                     "block": "model.layers.3.mlp"}
-    _validate(raw, workloads)
-    raw["census"] = {"subset": "fi", "definition": "fused_add_rmsnorm_h7168"}
-    _validate(raw, workloads)
-    for census, message in [
-        ({"subset": "bench"}, "census.subset"),
-        ({"subset": "serve", "models": ["kimi_k2_5"]}, "census.phase is required"),
-        ({"subset": "model", "models": [], "phase": "decode"}, "nonempty list"),
-        ({"subset": "model", "models": ["glm_4_7"], "phase": "decode", "direction": "backward"}, "train phase"),
-        ({"subset": "serve", "models": ["glm_5_2"], "phase": "decode", "definition": "x"}, "only the fi subset"),
-        ({"subset": "fi"}, "census.definition"),
-    ]:
-        raw["census"] = census
-        with pytest.raises(TaskConfigError, match=message):
+    raw["performance_timeout_s"] = 7200
+    assert _validate(raw, workloads).raw["performance_timeout_s"] == 7200
+    for value in (59, 7200.0, "7200", True):
+        raw["performance_timeout_s"] = value
+        with pytest.raises(TaskConfigError, match="performance_timeout_s must be an integer >= 60"):
             _validate(raw, workloads)
+
+
+def test_a_census_block_is_not_part_of_the_task_schema():
+    raw, workloads = _raw()
+    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "train"}
+    with pytest.raises(TaskConfigError, match="census"):
+        _validate(raw, workloads)
 
 
 def test_seeds_are_framework_derived_and_distinct():

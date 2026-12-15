@@ -948,23 +948,32 @@ def test_the_candidate_role_does_not_time_the_pytorch_baseline(helper, draws, mo
     assert loaded == ["candidate"] and "pytorch_baseline" not in report["cases"][0]["metadata"]
 
 
-def test_performance_actions_of_single_gpu_tasks_get_a_longer_deadline():
+def test_a_task_can_set_its_own_performance_deadline(tmp_path):
     """Amortized timing makes a performance action several times as long as the single-call method's: a slow,
     nondeterministic eager baseline (1.2 s per call, K = 4, a full check of every call) used 3596 s of the
-    3600 s default. A single-GPU task's performance actions get PERFORMANCE_TIMEOUT_FACTOR x timeout_s; the
-    other actions, and every action of a multi-GPU task, keep timeout_s."""
-    from src.task_contract import PERFORMANCE_TIMEOUT_FACTOR, load_task_contract, package_files
-    from src.task_spec import TaskSpec
+    3600 s default. Such a task sets performance_timeout_s, which becomes its baseline and candidate performance
+    actions' limit; the other actions keep timeout_s, and a task without the key keeps timeout_s for every
+    action."""
+    import yaml
+    from src.task_contract import load_task_contract, package_files
+    from src.task_spec import TaskConfigError, TaskSpec
 
-    def timeouts(task_id: str, language: str) -> dict:
+    def timeouts(task_id: str, language: str, **extra) -> dict:
         root = Path(__file__).resolve().parents[1] / "tasks" / task_id
-        config = load_task_contract(root / "task.yaml", task_id=task_id).execution_config(language,
-                                                                                            package_files(root))
+        path = root / "task.yaml"
+        if extra:
+            path = tmp_path / "task.yaml"
+            path.write_text(yaml.safe_dump({**yaml.safe_load((root / "task.yaml").read_text()), **extra}))
+            (tmp_path / "workloads.json").write_bytes((root / "workloads.json").read_bytes())
+        config = load_task_contract(path, task_id=task_id).execution_config(language, package_files(root))
         return {(a.role, a.action): a.timeout_s for a in TaskSpec.from_mapping(config, task_id=task_id).actions}
 
-    single = timeouts("triton/normalization/rms_norm/bf16_h8192", "triton")
-    assert single[("baseline", "performance")] == single[("candidate", "performance")] \
-        == PERFORMANCE_TIMEOUT_FACTOR * 3600
-    assert {t for (_, action), t in single.items() if action != "performance"} == {3600}
-    multi = timeouts("flydsl/other/deepseek_v41_flash_attention_front/tp4", "flydsl")
-    assert set(multi.values()) == {3600}
+    single = "triton/normalization/rms_norm/bf16_h8192"
+    assert set(timeouts(single, "triton").values()) == {3600}
+    own = timeouts(single, "triton", performance_timeout_s=7200)
+    assert own[("baseline", "performance")] == own[("candidate", "performance")] == 7200
+    assert {t for (_, action), t in own.items() if action != "performance"} == {3600}
+    multi = "flydsl/other/deepseek_v41_flash_attention_front/tp4"
+    assert set(timeouts(multi, "flydsl").values()) == {3600}
+    with pytest.raises(TaskConfigError, match="single-GPU"):
+        timeouts(multi, "flydsl", performance_timeout_s=7200)

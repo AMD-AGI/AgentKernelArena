@@ -76,11 +76,7 @@ SOLUTION_DIR = "solution"
 BASELINE_DIR = "baseline"
 # A PyTorch implementation timed beside a kernel-language baseline; it never sets the score.
 PYTORCH_BASELINE_DIR = "pytorch_baseline"
-# A single-GPU task's performance actions get this multiple of timeout_s (execution_config).
-PERFORMANCE_TIMEOUT_FACTOR = 4
 PROVENANCE_FIELDS = {"source", "revision", "path", "license", "notes", "modifications", "code_objects"}
-CENSUS_SUBSETS = ("serve", "model", "fi")
-CENSUS_PHASES = ("prefill", "decode", "train")
 TEMPLATE_MARKER = "AKA-UNIMPLEMENTED-TEMPLATE"
 FORBIDDEN_PACKAGE_NAMES = ("config.yaml", SOLUTION_DIR, EVAL_DIR)
 # Multi-GPU tasks: the framework appends these keyword inputs to every rank's call.
@@ -384,12 +380,10 @@ class TaskContract:
                          "target_language": target_language, "baseline_language": self.baseline_language,
                          "operator": dict(self.raw["operator"])},
         }
-        if not self.distributed:
-            # Amortized cold-cache timing times K calls per sample and checks every call of every sample
-            # (a full check when its outputs differ bitwise from the draw's first), so a performance action
-            # takes several times as long as the single-call method's did. Multi-GPU tasks keep single-call
-            # timing and timeout_s.
-            limit = PERFORMANCE_TIMEOUT_FACTOR * config["evaluation"]["timeout_s"]
+        if "performance_timeout_s" in self.raw:
+            # A slow single-GPU task's own limit for its baseline and candidate performance actions; the other
+            # actions keep timeout_s.
+            limit = self.raw["performance_timeout_s"]
             for role in ("baseline", "candidate"):
                 config["evaluation"][role] = {"performance": {"timeout_s": limit}}
         if self.distributed:
@@ -952,7 +946,7 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
     relative_path(task_id, "task_id")
     obj = _mapping(raw, TASK_FILE, {"schema_version", "description", "operator", "interface", "reference",
                                     "baseline", "pytorch_baseline", "compare", "element_order", "workloads",
-                                    "platform_support", "timeout_s", "distributed", "census"},
+                                    "platform_support", "timeout_s", "performance_timeout_s", "distributed"},
                    {"schema_version", "description", "operator", "interface", "reference", "baseline",
                     "compare", "workloads"})
     if type(obj["schema_version"]) is not int or obj["schema_version"] != SCHEMA_VERSION:
@@ -1009,8 +1003,11 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
             _text(platform.get("skip_reason"), "platform_support.skip_reason")
     if "timeout_s" in obj:
         _int(obj["timeout_s"], "timeout_s", 60)
-    if "census" in obj:
-        _validate_census(obj["census"])
+    if "performance_timeout_s" in obj:
+        _int(obj["performance_timeout_s"], "performance_timeout_s", 60)
+        if "distributed" in obj:
+            raise TaskConfigError("performance_timeout_s applies to single-GPU tasks; a multi-GPU (distributed) "
+                                  "task's rank launcher keeps timeout_s for every action")
     span = _validate_workloads(workloads, axes, var, interface["inputs"], span_evidence)
     for case in workloads["cases"]:
         symbols_values = case_symbols(interface, case["axes"],
@@ -1069,36 +1066,6 @@ def _provenance(value: Any, where: str, allowed: set[str]) -> dict:
     for path in paths:
         _text(path, f"{where}.path")
     return provenance
-
-
-def _validate_census(value: Any) -> None:
-    census = _mapping(value, "census", {"subset", "models", "phase", "direction", "block", "definition"},
-                      {"subset"})
-    subset = census["subset"]
-    if subset not in CENSUS_SUBSETS:
-        raise TaskConfigError(f"census.subset must be one of {CENSUS_SUBSETS}")
-    if subset == "fi":
-        _text(census.get("definition"), "census.definition")
-    elif "definition" in census:
-        raise TaskConfigError("census.definition names a FlashInfer Trace definition; only the fi subset has one")
-    else:
-        for key in ("models", "phase"):
-            if key not in census:
-                raise TaskConfigError(f"census.{key} is required in the {subset} subset")
-    models = census.get("models", [])
-    if not isinstance(models, list) or ("models" in census and not models) or len(set(models)) != len(models):
-        raise TaskConfigError("census.models must be a nonempty list of distinct model names")
-    for index, name in enumerate(models):
-        _identifier(name, f"census.models[{index}]")
-    if "phase" in census and census["phase"] not in CENSUS_PHASES:
-        raise TaskConfigError(f"census.phase must be one of {CENSUS_PHASES}")
-    direction = census.get("direction", "forward")
-    if direction not in ("forward", "backward"):
-        raise TaskConfigError("census.direction must be forward or backward")
-    if direction == "backward" and census.get("phase") != "train":
-        raise TaskConfigError("census.direction: backward belongs to the train phase")
-    if "block" in census:
-        _text(census["block"], "census.block")
 
 
 def _validate_code_objects(declared, language: str) -> None:

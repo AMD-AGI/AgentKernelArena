@@ -124,13 +124,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   `pytorch_baseline_speedup` without changing the score. The new blocking QA
   check `QA-PYTORCH-BASELINE` keeps such code to eager PyTorch and the standard
   library. See [Task definition, schema, and authoring](../how-to/add-task.md).
-- A task may carry a `census` block recording the model and module an
-  AKA-Census task was taken from; the framework validates it and does not act
-  on it.
-- A single-GPU task's performance actions get four times its `timeout_s`
-  (default 3600 s). Amortized timing checks every timed call, fully whenever an
-  implementation's outputs are not bitwise reproducible; a slow eager backward
-  baseline used 3596 s of the 3600 s deadline.
+- A single-GPU task may set its own performance limit, `performance_timeout_s`
+  in `task.yaml`: its baseline and candidate performance actions get it, and
+  its other actions keep `timeout_s`. Amortized timing checks every timed call,
+  fully whenever an implementation's outputs are not bitwise reproducible; a
+  slow eager backward baseline used 3596 s of the 3600 s default. Tasks without
+  the key are unchanged.
 - The QA review asks for counterexamples in the candidate's language. For a
   PyTorch or TileLang baseline it asked for that language, which the candidate
   rules reject, so `QA-COUNTEREXAMPLE` could never fire on such tasks.
