@@ -23,8 +23,8 @@ interface:
     tokens: {kind: var, min: 1, max: 16384, description: Tokens of all packed sequences.}
     sequences: {kind: var, min: 1, max: 64, description: Sequences in the batch.}
     first_tokens: {kind: var, min: 1, max: 16384, description: "Tokens of the first sequence; the others share the rest evenly."}
-    num_k_heads: {kind: const, value: 4, description: Query/key heads per GPU (16 at tensor parallel 4).}
-    num_heads: {kind: const, value: 16, description: Value heads per GPU (64 at tensor parallel 4).}
+    num_k_heads: {kind: const, value: 4, description: "Query/key heads per GPU (the model's 16, split over tensor parallel 4)."}
+    num_heads: {kind: const, value: 16, description: "Value heads per GPU (the model's 64, split over tensor parallel 4)."}
     head_dim: {kind: const, value: 128, description: "Query, key and value head dimension."}
     conv_width: {kind: const, value: 4}
   derived_axes:
@@ -146,12 +146,10 @@ baseline:
       recompute_w_u, the chunked state recurrence, which updates the pool in place, and the output
       kernel); the layer's norm, layernorm_gated.RMSNorm (python/sglang/srt/models/qwen3_5.py), runs
       _layer_norm_fwd_1pass_kernel. The model's config gives the swish gate, rms_norm_eps 1e-6, no
-      convolution bias and a float32 SSM state. The stock benchmark this task was traced from instead
-      normalized with python/sglang/kernels/ops/attention/fla/fused_norm_gate.py (Qwen3-Next's
-      FusedRMSNormGated) and quantized the result with
-      python/sglang/kernels/ops/quantization/fp8_kernel.py; neither runs in this deployment, whose
-      output projection quantizes its input with AITER's HIP per-1x128 quantization, so the task ends
-      at the bfloat16 norm output.
+      convolution bias and a float32 SSM state. The task ends at the bfloat16 norm output: this
+      deployment's output projection quantizes its own input with AITER's HIP per-1x128
+      quantization, so SGLang's Triton FP8 quantization kernel
+      (python/sglang/kernels/ops/quantization/fp8_kernel.py) does not run here.
     modifications: >-
       The kernels are copied unchanged except as listed here. The convolution takes its grid from
       max_seq_len, the host-side value SGLang derives from extend_seq_lens_cpu. FLA's prepare_chunk_indices and prepare_chunk_offsets build their tables

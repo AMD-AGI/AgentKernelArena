@@ -1,5 +1,5 @@
 {
- "description": "Decode batches of DeepSeek-R1 at tensor parallel 8 (16 query heads per GPU). The decode CUDA-graph batches DeepSeek-R1 serving ran, 1-256 tokens (the powers of two), are all timed. Batches of 3, 17, 77, 255, 1000 and 4099 tokens are correctness-only.",
+ "description": "Decode batches of DeepSeek-R1 at tensor parallel 8 (16 query heads per GPU). The decode CUDA-graph batches DeepSeek-R1 serving ran, 1-256 tokens (the powers of two), are all timed. Batches of 3, 17, 77, 255, 1000 and 4099 tokens are correctness-only, as are 16385 and 32768 tokens and the declared maximum of 65536, which go past any served batch.",
  "cases": [
   {
    "id": "t3",
@@ -60,6 +60,36 @@
     "correctness"
    ],
    "source": "unaligned large batch, past the GEMM's tuned range"
+  },
+  {
+   "id": "t16385",
+   "axes": {
+    "tokens": 16385
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned batch above 16384, past any served batch (at most 256); the interface allows up to 65536"
+  },
+  {
+   "id": "t32768",
+   "axes": {
+    "tokens": 32768
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "32768 tokens, past any served batch (at most 256); the interface allows up to 65536"
+  },
+  {
+   "id": "t65536",
+   "axes": {
+    "tokens": 65536
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "the interface maximum, past any served batch (at most 256)"
   },
   {
    "id": "t256",

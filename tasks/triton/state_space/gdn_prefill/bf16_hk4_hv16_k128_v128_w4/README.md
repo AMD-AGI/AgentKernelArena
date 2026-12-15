@@ -31,22 +31,34 @@ history and the state live in per-sequence pool slots and are updated in place.
 - **Scenario:**
   - Standard normal projections and convolution history, convolution taps N(0, 0.5), and norm
     weights N(1, 0.1). `A_log` in [0, 2.7) and standard normal `dt_bias`, as in the decode task.
-    Some heads therefore decay almost completely.
+    This gate draw is not calibrated to trained weights: the median per-token decay `exp(g)` is
+    about 0.08, so a state decays by many orders of magnitude within one 64-token chunk. What a
+    state held more than about a chunk earlier, including a continuing sequence's cached state,
+    hardly affects the outputs, so carrying the state across chunks is only weakly tested.
+    Trained layers keep their state much longer.
   - The first sequence has `first_tokens` tokens and the others share the rest evenly. Every other
     sequence, from the first, continues a cached prefix: it starts from its convolution history
     and from a state drawn N(0, 0.1). The rest start from zeros, as freshly allocated slots do.
+    This alternation is fixed rather than drawn, because the boundary cases below depend on which
+    sequences are fresh; the cases therefore do not tell an implementation that reads
+    `has_initial_state` from one that assumes the alternation.
   - Each sequence gets a distinct slot in a pool of `2 * sequences + 1` slots. The unused slots
     must come back unchanged.
 - **Workloads:**
   - The prefills Qwen3.5 serving ran most, all timed: single prompts of 1024-8192 tokens, and
     packed batches of 2-15 sequences totalling 7168-16384 tokens (the deployment's
     chunked-prefill size).
-  - Seven correctness cases cover the boundaries: one token, a continuing prompt shorter than the
-    convolution history, unaligned sequences shorter than one chunk, unaligned multi-chunk
+  - Seven correctness cases cover the boundaries: one token, a continuing 3-token prompt (as long
+    as the convolution history), unaligned sequences shorter than one chunk, unaligned multi-chunk
     sequences, a short sequence packed before a long one, and two packs whose fresh sequences have
     1-2 tokens, so a fresh history is zero-filled rather than taken from the slot.
-  - The smallest performance case, one 1024-token prompt, runs about a dozen launches. The GPU
-    audit has to confirm that it clears the 10 us floor.
+  - Four more correctness cases pack 17, 32, 40 and 64 sequences. Served batches had at most 15,
+    but the interface allows up to 64, so these check the per-sequence tables and launch grids
+    beyond 16 sequences.
+  - One more correctness case is a single 16384-token prompt, the longest sequence the interface
+    allows; the timed single prompts stop at 8192 tokens.
+  - The smallest performance case, one 1024-token prompt, runs about a dozen launches and clears
+    the 4 us timing floor.
 - **Comparison:**
   - `conv_state` is exact. The new history is made of the old history's and the projection's own
     bfloat16 values, with no arithmetic.
@@ -58,4 +70,5 @@ history and the state live in per-sequence pool slots and are updated in place.
     near-total cancellation before the norm.
   - The chunked recurrence adds bfloat16 rounding of its own (`w`, `u`, the per-chunk states and
     the new values are stored in bfloat16), so these fractions are carried over, not re-measured
-    for this chain. The GPU audit should repeat the controls with them.
+    for this chain. The QA audit's wrong-implementation controls are all rejected with them, and
+    its float32 calibration probe passes.

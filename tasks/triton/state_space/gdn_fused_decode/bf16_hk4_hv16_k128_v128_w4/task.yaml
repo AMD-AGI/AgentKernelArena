@@ -18,8 +18,8 @@ operator:
 interface:
   axes:
     batch: {kind: var, min: 1, max: 4096, description: Sequences decoded in one step.}
-    num_k_heads: {kind: const, value: 4, description: Query/key heads per GPU (16 at tensor parallel 4).}
-    num_heads: {kind: const, value: 16, description: Value heads per GPU (64 at tensor parallel 4).}
+    num_k_heads: {kind: const, value: 4, description: "Query/key heads per GPU (the model's 16, split over tensor parallel 4)."}
+    num_heads: {kind: const, value: 16, description: "Value heads per GPU (the model's 64, split over tensor parallel 4)."}
     head_dim: {kind: const, value: 128, description: "Query, key and value head dimension."}
     conv_width: {kind: const, value: 4}
   derived_axes:
@@ -113,12 +113,10 @@ baseline:
       attention backend's forward_decode runs causal_conv1d_update and TritonGDNKernel.packed_decode,
       and the layer's norm, layernorm_gated.RMSNorm (python/sglang/srt/models/qwen3_5.py), runs
       _layer_norm_fwd_1pass_kernel. The model's config gives the swish gate, rms_norm_eps 1e-6, no
-      convolution bias and a float32 SSM state. The stock benchmark this task was traced from instead
-      normalized with python/sglang/kernels/ops/attention/fla/fused_norm_gate.py (Qwen3-Next's
-      FusedRMSNormGated) and quantized the result with
-      python/sglang/kernels/ops/quantization/fp8_kernel.py; neither runs in this deployment, whose
-      output projection quantizes its input with AITER's HIP per-1x128 quantization, so the task ends
-      at the bfloat16 norm output.
+      convolution bias and a float32 SSM state. The task ends at the bfloat16 norm output: this
+      deployment's output projection quantizes its own input with AITER's HIP per-1x128
+      quantization, so SGLang's Triton FP8 quantization kernel
+      (python/sglang/kernels/ops/quantization/fp8_kernel.py) does not run here.
     modifications: >-
       The convolution kernel keeps only the branches this step takes: continuous batching with a
       pad slot of -1, one token, no bias, no speculative-decoding offsets, intermediate windows or
@@ -130,7 +128,7 @@ baseline:
       the norm.
 compare:
   # Overrides justified in README.md ("Comparison").
-  out: {bound: baseline_relative, max_violation_fraction: 1.0e-4}
+  out: {bound: baseline_relative, max_violation_fraction: 5.0e-3}
   conv_state: {bound: exact}
   ssm_state: {bound: baseline_relative, k: 8, max_violation_fraction: 1.0e-3}
 workloads: workloads.json

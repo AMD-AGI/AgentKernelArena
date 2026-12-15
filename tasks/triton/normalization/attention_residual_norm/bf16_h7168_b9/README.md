@@ -16,14 +16,27 @@ into the next bank row (`write_bank`).
 - **Scenario:** prefix, addend and bank rows are standard normal bfloat16; the score weight (the
   score RMSNorm weight times the score projection) is N(0, 0.02) float32, so the row scores have a
   standard deviation near 1.7 and the softmax is neither uniform nor one-hot; the output weight is
-  N(1, 0.1) bfloat16. The deployment never combines a pending add with a bank write; two
-  correctness-only cases do, so the bank row is checked to hold the prefix after the add. Cases only
-  write the bank with at most 7 valid rows, as in the deployment.
-- **Workloads:** the decode shapes Kimi-K3 serving ran (1-256 tokens with 1-8 valid rows, in the
-  read, add and write modes) are correctness-only, as are 3, 77, 333, 1000 and 4099 tokens; the
-  performance cases are prefill chunks of 640-8192 tokens across row counts and modes. The decode
-  shapes have not yet been validated as timed cases, so this version only checks them; timing them
-  is planned for a later revision of the task.
+  N(1, 0.1) bfloat16. The scores stay within a few units in every case (no workload axis can
+  raise them), so the softmax's stability at large scores is not exercised. All rows are unit
+  scale and independent, while a served bank holds correlated snapshots of one growing residual
+  stream. The scores and both norms are scale-invariant, so a sum of squares that overflows or
+  loses precision at larger magnitudes is not exercised either.
+  The deployment never combines a pending add with a bank write; two
+  correctness-only cases do, so the bank row is checked to hold the prefix after the add. The traced
+  serving run wrote the bank with at most 7 valid rows; the interface also allows a write with 8
+  (into bank row 8, the last of the 9), so four correctness-only cases do that, one together with a
+  pending add.
+- **Workloads:** the decode shapes Kimi-K3 serving ran are correctness-only: 1-256 tokens with 1 or
+  4-8 valid rows and 32-256 tokens with 2 or 3 valid rows, in the read, add and write modes (the
+  trace has no write with 8 valid rows). Those token counts are all powers of two, so 23 more
+  correctness-only cases of 37, 99 or 255 tokens give every row count an odd token count in each
+  mode; they check the last tokens of a batch that no tile size divides. Also correctness-only
+  are 3, 77, 333, 1000 and 4099 tokens,
+  the four writes into bank row 8 above, and three cases with `eps = 0.01`, one per mode: at the
+  default `1e-5`, `eps` is below bfloat16 resolution for these inputs, so those three cases are the
+  ones that check it. The performance cases are prefill chunks of 640-8192 tokens across row counts
+  and modes. The decode shapes have not yet been validated as timed cases, so this version only
+  checks them; timing them is planned for a later revision of the task.
 - **Bounds:** `out` uses the default `baseline_relative` bound. `prefix_sum` and `bank` are
   compared exactly: the materialized prefix is the float32 sum of two bfloat16 values rounded once,
   and the snapshot is a copy of it, so any correct implementation reproduces them bit for bit, and

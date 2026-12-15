@@ -17,9 +17,12 @@ divided by `kv_scale`.
   distinct random cache slot; queries, latents and k_rope standard normal bfloat16; `w_kc` standard
   normal FP8 with a per-tensor scale in [0.04, 0.08); `kv_scale` in [0.5, 1) so that the division
   is exercised (the server runs 1.0). The cos/sin tables are DeepSeek-R1's YaRN tables (factor 40
-  over 4096 original positions, beta 32/1, no magnitude scaling), rounded to bfloat16.
+  over 4096 original positions, beta 32/1, no magnitude scaling), rounded to bfloat16. They are
+  the same in every case and draw, so the cases do not tell a kernel that reads the tables from
+  one that recomputes this particular YaRN table.
 - **Workloads:** the decode CUDA-graph batches serving ran, 1-256 tokens (the powers of two), all
-  timed. Batches of 3, 17, 77, 255, 1000 and 4099 tokens are correctness-only.
+  timed. Batches of 3, 17, 77, 255, 1000 and 4099 tokens are correctness-only, as are 16385 and
+  32768 tokens and the declared maximum of 65536, which go past any served batch.
 - **Bounds:** default `baseline_relative` for both outputs. The float64 reference does not round
   the query to FP8 before the GEMM; the baseline's per-row FP8 quantization of the query and the
   FP8 outputs are its error budget.

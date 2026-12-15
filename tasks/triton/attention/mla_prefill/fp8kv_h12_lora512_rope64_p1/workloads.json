@@ -1,5 +1,5 @@
 {
- "description": "Kimi-K3 TP8 chunked-prefill MLA steps over a cached prefix, read from scattered rows of the 655360-token FP8 cache. The timed cases are the served prefix chunks that carried the most work: 8192 fresh tokens in one request over prefixes of 33000-94000 tokens and in two requests over 98000, 4096 tokens over 98000 and 2048 over 49000, plus one 1024-token chunk over an 8192-token prefix so the timed sizes span 100x. Small and odd shapes (1-8000 tokens in 1-7 requests over prefixes of 1-4097 tokens) are correctness-only, as is one chunk at a YaRN-scaled softmax_scale (1/sqrt(192) * mscale(32, 1)^2), so the scale is read rather than assumed.",
+ "description": "Kimi-K3 TP8 chunked-prefill MLA steps over a cached prefix, read from scattered rows of the 655360-token FP8 cache. The timed cases are the served prefix chunks that carried the most work: 8192 fresh tokens in one request over prefixes of 33000-94000 tokens and in two requests over 98000, 4096 tokens over 98000 and 2048 over 49000, plus one 1024-token chunk over an 8192-token prefix so the timed sizes span 100x. Small and odd shapes (1-8000 tokens in 1-7 requests over prefixes of 1-4097 tokens) are correctness-only, as are three that pair few fresh tokens or many requests with long prefixes (8 requests over 65536, 6 over 20000, and 2 tokens over 50000), as are one chunk at a YaRN-scaled softmax_scale (1/sqrt(192) * mscale(32, 1)^2) and two chunks of timed shapes at a softmax_scale below the default (1024 tokens over 8192 at 0.0625 and 8192 over 33000 at 0.05), so the scale is read rather than assumed on short and on long chunks.",
  "cases": [
   {
    "id": "t1_r1_p1",
@@ -87,6 +87,72 @@
     "correctness"
    ],
    "source": "YaRN-scaled softmax_scale (factor 32, mscale_all_dim 1)"
+  },
+  {
+   "id": "t8_r8_p65536",
+   "axes": {
+    "tokens": 8,
+    "requests": 8,
+    "prefix": 65536
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "eight one-token chunks over long prefixes: the most requests, over a long prefix"
+  },
+  {
+   "id": "t600_r6_p20000",
+   "axes": {
+    "tokens": 600,
+    "requests": 6,
+    "prefix": 20000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "six requests over prefixes above 16k tokens"
+  },
+  {
+   "id": "t2_r1_p50000",
+   "axes": {
+    "tokens": 2,
+    "requests": 1,
+    "prefix": 50000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a final two-token chunk over a long prefix"
+  },
+  {
+   "id": "t1024_r1_p8192_scale0p0625",
+   "axes": {
+    "tokens": 1024,
+    "requests": 1,
+    "prefix": 8192
+   },
+   "scalars": {
+    "softmax_scale": 0.0625
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "the smallest timed shape at a softmax_scale below the default, so the scale is read on the long-chunk path too"
+  },
+  {
+   "id": "t8192_r1_p33000_scale0p05",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 33000
+   },
+   "scalars": {
+    "softmax_scale": 0.05
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a full 8192-token chunk at a softmax_scale below the default, so the scale is read on the long-chunk path too"
   },
   {
    "id": "t1024_r1_p8192",

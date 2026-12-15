@@ -1,5 +1,5 @@
 {
- "description": "Kimi-K3 TP8 MLA decode steps over the 655360-token FP8 cache at the decode CUDA-graph batches Kimi-K3 serving ran (1-256): each sequence's length is ragged in [ctx/2, ctx], ctx = min(longest served context, 655360 // batch) (the cache shared by the batch), and its cache rows are scattered. The timed contexts are 100000 tokens at batches 1-4, 9000-81920 at batches 8-72 and 2000 at 128 and 256, plus batch 1 at ctx 1100, a single 1024-token request's decode, so the timed sizes span 100x. Batch 1 at ctx 1, 3 at 77, 5 at 1000, 17 at 2050, 48 at 333 and 200 at 3001 are correctness-only, as are the cache-filling extremes: batches 1 and 5 at the declared maximum context 131072 and batch 256 at 2560, whose KV splits are longer than any served shape's, and one step at a YaRN-scaled softmax_scale (1/sqrt(192) * mscale(32, 1)^2).",
+ "description": "Kimi-K3 TP8 MLA decode steps over the 655360-token FP8 cache at the decode CUDA-graph batches Kimi-K3 serving ran (1-256): each sequence's length is ragged in [ctx/2, ctx], ctx = min(longest served context, 655360 // batch) (the cache shared by the batch), and its cache rows are scattered. The timed contexts are 100000 tokens at batches 1-4, 9000-81920 at batches 8-72 and 2000 at 128 and 256, plus batch 1 at ctx 1100, a single 1024-token request's decode, so the timed sizes span 100x. Batch 1 at ctx 1, 3 at 77, 5 at 1000, 17 at 2050, 48 at 333 and 200 at 3001 are correctness-only, as are the cache-filling extremes: batches 1 and 5 at the declared maximum context 131072 and batch 256 at 2560, whose KV splits are longer than any served shape's, and one step at a YaRN-scaled softmax_scale (1/sqrt(192) * mscale(32, 1)^2). Four more correctness-only steps have logits past the float32 exp range (about +-125 and +-500), which no served step reached. Two have one-token contexts, batch 256 at softmax_scale 1.5 and batch 4 at 8: the softmax and the split merge must subtract a maximum. The other two, batch 16 at ctx 64 and batch 8 at ctx 1000, both at 8, have multi-token contexts in which the generator chooses the tokens so that for every head one token leads by more than 100 logits, at a random place in the sequence, so the softmax and the split merge must follow the running maximum across tiles and splits.",
  "cases": [
   {
    "id": "b1_c1",
@@ -113,6 +113,62 @@
     "correctness"
    ],
    "source": "YaRN-scaled softmax_scale (factor 32, mscale_all_dim 1)"
+  },
+  {
+   "id": "b256_c1_scale1p5",
+   "axes": {
+    "batch": 256,
+    "ctx": 1
+   },
+   "scalars": {
+    "softmax_scale": 1.5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "logits of about +-125 (softmax_scale 1.5), not a served scale: with one cached token per sequence the result is that token's latent row exactly, while the logits pass the float32 exp range, so a softmax or split merge without max subtraction returns inf or NaN"
+  },
+  {
+   "id": "b4_c1_scale8",
+   "axes": {
+    "batch": 4,
+    "ctx": 1
+   },
+   "scalars": {
+    "softmax_scale": 8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "logits of about +-500 (softmax_scale 8) at a small batch, not a served scale: with one cached token per sequence the result is that token's latent row exactly, while the logits pass the float32 exp range, so a softmax or split merge without max subtraction returns inf or NaN"
+  },
+  {
+   "id": "b16_c64_scale8",
+   "axes": {
+    "batch": 16,
+    "ctx": 64
+   },
+   "scalars": {
+    "softmax_scale": 8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "logits of about +-500 (softmax_scale 8), not a served scale: contexts of 32-64 tokens in up to two KV splits, where the generator chooses the tokens so that for every head one token leads by more than 100 logits. The result is the leading token's latent row exactly, while a split merge that keeps a stale maximum returns inf or NaN"
+  },
+  {
+   "id": "b8_c1000_scale8",
+   "axes": {
+    "batch": 8,
+    "ctx": 1000
+   },
+   "scalars": {
+    "softmax_scale": 8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "logits of about +-500 (softmax_scale 8), not a served scale: contexts of 500-1000 tokens chosen the same way, so that the leading token lies many tiles into its sequence. A softmax that keeps the maximum of an earlier tile instead of the running one returns inf or NaN"
   },
   {
    "id": "b1_c1100",

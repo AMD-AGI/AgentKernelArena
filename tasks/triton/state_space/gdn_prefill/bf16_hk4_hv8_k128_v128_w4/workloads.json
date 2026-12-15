@@ -1,5 +1,5 @@
 {
- "description": "Prefill (extend) passes of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 16 prefill passes Qwen3-Next serving ran most: single prompts of 1024-16384 tokens and one of 6 tokens, and packed batches of 2-15 ragged sequences totalling 7168-16384 tokens. The 16384-token passes carried 46.5% (one prompt) and 29.0% (two sequences) of the served work. Seven boundary cases (1 and 3 tokens; 77, 1000 and 2049 tokens in 3, 5 and 2 sequences; and 16 and 32 tokens in 6 sequences, whose fresh sequences have 1-2 tokens) are correctness-only.",
+ "description": "Prefill (extend) passes of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 16 prefill passes Qwen3-Next serving ran most: single prompts of 1024-16384 tokens and one of 6 tokens, and packed batches of 2-15 ragged sequences totalling 7168-16384 tokens. The 16384-token passes carried 46.5% (one prompt) and 29.0% (two sequences) of the served work. Seven boundary cases (1 and 3 tokens; 77, 1000 and 2049 tokens in 3, 5 and 2 sequences; and 16 and 32 tokens in 6 sequences, whose fresh sequences have 1-2 tokens) are correctness-only, as are four packs of 17, 20, 33 and 64 ragged sequences: served batches had at most 15, and the interface allows up to 64.",
  "cases": [
   {
    "id": "t1_s1",
@@ -27,7 +27,7 @@
    "checks": [
     "correctness"
    ],
-   "source": "prompt shorter than the convolution history"
+   "source": "3-token prompt, as long as the convolution history"
   },
   {
    "id": "t77_s3",
@@ -98,6 +98,62 @@
     "correctness"
    ],
    "source": "packed short prompts, a fresh 2-token sequence"
+  },
+  {
+   "id": "t1000_s17",
+   "axes": {
+    "tokens": 1000,
+    "sequences": 17
+   },
+   "scalars": {
+    "max_seq_len": 102
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "17 ragged sequences, one more than 16: packs more sequences than served batches had (at most 15); the interface allows up to 64"
+  },
+  {
+   "id": "t3000_s20",
+   "axes": {
+    "tokens": 3000,
+    "sequences": 20
+   },
+   "scalars": {
+    "max_seq_len": 250
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "20 ragged sequences: packs more sequences than served batches had (at most 15); the interface allows up to 64"
+  },
+  {
+   "id": "t2048_s33",
+   "axes": {
+    "tokens": 2048,
+    "sequences": 33
+   },
+   "scalars": {
+    "max_seq_len": 118
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "33 ragged sequences: packs more sequences than served batches had (at most 15); the interface allows up to 64"
+  },
+  {
+   "id": "t8192_s64",
+   "axes": {
+    "tokens": 8192,
+    "sequences": 64
+   },
+   "scalars": {
+    "max_seq_len": 214
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "64 ragged sequences, the interface maximum: packs more sequences than served batches had (at most 15); the interface allows up to 64"
   },
   {
    "id": "t16384_s1",

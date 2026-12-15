@@ -1,5 +1,5 @@
 {
- "description": "Kimi-K3 TP8 attention-residual aggregation over 1-8 valid snapshot rows, with a pending residual add, a bank snapshot, or neither. The decode shapes Kimi-K3 serving ran (1-256 tokens with 1-8 valid rows, in all three modes) are correctness-only, as are 3, 77, 333, 1000 and 4099 tokens and two cases that combine a pending add with a bank write (the add comes first); the performance cases are prefill chunks of 640-8192 tokens (the deployment's chunked-prefill size is 8192).",
+ "description": "Kimi-K3 TP8 attention-residual aggregation over 1-8 valid snapshot rows, with a pending residual add, a bank snapshot, or neither. The decode shapes Kimi-K3 serving ran (1-256 tokens with 1 or 4-8 valid rows and 32-256 tokens with 2 or 3, in all three modes except a bank snapshot with 8 valid rows) are correctness-only, as are 3, 77, 333, 1000 and 4099 tokens, 23 cases of 37, 99 or 255 tokens that give every row count an odd token count in each mode, two cases that combine a pending add with a bank write (the add comes first), four cases that write the last bank row (8 valid rows, one with a pending add) and three cases with eps = 0.01, one per mode (at the default 1e-5, eps is below bfloat16 resolution for these inputs); the performance cases are prefill chunks of 640-8192 tokens (the deployment's chunked-prefill size is 8192).",
  "cases": [
   {
    "id": "t3_n3_add",
@@ -106,6 +106,114 @@
     "correctness"
    ],
    "source": "unaligned chunk, pending add and block write together"
+  },
+  {
+   "id": "t256_n8_eps0p01",
+   "axes": {
+    "tokens": 256,
+    "valid_rows": 8
+   },
+   "scalars": {
+    "n_valid": 8,
+    "eps": 0.01
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-default eps, no add or write: eps of both RMSNorms"
+  },
+  {
+   "id": "t77_n3_add_eps0p01",
+   "axes": {
+    "tokens": 77,
+    "valid_rows": 3
+   },
+   "scalars": {
+    "n_valid": 3,
+    "has_addend": true,
+    "eps": 0.01
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-default eps with a pending add, unaligned batch"
+  },
+  {
+   "id": "t64_n5_write_eps0p01",
+   "axes": {
+    "tokens": 64,
+    "valid_rows": 5
+   },
+   "scalars": {
+    "n_valid": 5,
+    "write_bank": true,
+    "eps": 0.01
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-default eps with a block write"
+  },
+  {
+   "id": "t1_n8_write",
+   "axes": {
+    "tokens": 1,
+    "valid_rows": 8
+   },
+   "scalars": {
+    "n_valid": 8,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "block write into the last bank row (row 8), single token"
+  },
+  {
+   "id": "t64_n8_write",
+   "axes": {
+    "tokens": 64,
+    "valid_rows": 8
+   },
+   "scalars": {
+    "n_valid": 8,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "block write into the last bank row (row 8), decode batch"
+  },
+  {
+   "id": "t1000_n8_write",
+   "axes": {
+    "tokens": 1000,
+    "valid_rows": 8
+   },
+   "scalars": {
+    "n_valid": 8,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "block write into the last bank row (row 8), unaligned prefill chunk"
+  },
+  {
+   "id": "t77_n8_add_write",
+   "axes": {
+    "tokens": 77,
+    "valid_rows": 8
+   },
+   "scalars": {
+    "n_valid": 8,
+    "has_addend": true,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "pending add and block write into the last bank row together, unaligned batch"
   },
   {
    "id": "t640_n1_add",
@@ -3095,6 +3203,374 @@
     "correctness"
    ],
    "source": "Kimi-K3 decode: 256 tokens, 8 valid bank rows, mode 5"
+  },
+  {
+   "id": "t99_n1_read",
+   "axes": {
+    "tokens": 99,
+    "valid_rows": 1
+   },
+   "scalars": {
+    "n_valid": 1,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 1 valid bank row, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n1_add",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 1
+   },
+   "scalars": {
+    "n_valid": 1,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 1 valid bank row, add mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n1_write",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 1
+   },
+   "scalars": {
+    "n_valid": 1,
+    "has_addend": false,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 1 valid bank row, write mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n2_read",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 2
+   },
+   "scalars": {
+    "n_valid": 2,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 2 valid bank rows, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n2_add",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 2
+   },
+   "scalars": {
+    "n_valid": 2,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 2 valid bank rows, add mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t99_n2_write",
+   "axes": {
+    "tokens": 99,
+    "valid_rows": 2
+   },
+   "scalars": {
+    "n_valid": 2,
+    "has_addend": false,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 2 valid bank rows, write mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n3_read",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 3
+   },
+   "scalars": {
+    "n_valid": 3,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 3 valid bank rows, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t99_n3_add",
+   "axes": {
+    "tokens": 99,
+    "valid_rows": 3
+   },
+   "scalars": {
+    "n_valid": 3,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 3 valid bank rows, add mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n3_write",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 3
+   },
+   "scalars": {
+    "n_valid": 3,
+    "has_addend": false,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 3 valid bank rows, write mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t99_n4_read",
+   "axes": {
+    "tokens": 99,
+    "valid_rows": 4
+   },
+   "scalars": {
+    "n_valid": 4,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 4 valid bank rows, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n4_add",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 4
+   },
+   "scalars": {
+    "n_valid": 4,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 4 valid bank rows, add mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n4_write",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 4
+   },
+   "scalars": {
+    "n_valid": 4,
+    "has_addend": false,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 4 valid bank rows, write mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n5_read",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 5
+   },
+   "scalars": {
+    "n_valid": 5,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 5 valid bank rows, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n5_add",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 5
+   },
+   "scalars": {
+    "n_valid": 5,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 5 valid bank rows, add mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t99_n5_write",
+   "axes": {
+    "tokens": 99,
+    "valid_rows": 5
+   },
+   "scalars": {
+    "n_valid": 5,
+    "has_addend": false,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 5 valid bank rows, write mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n6_read",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 6
+   },
+   "scalars": {
+    "n_valid": 6,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 6 valid bank rows, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t99_n6_add",
+   "axes": {
+    "tokens": 99,
+    "valid_rows": 6
+   },
+   "scalars": {
+    "n_valid": 6,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 6 valid bank rows, add mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n6_write",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 6
+   },
+   "scalars": {
+    "n_valid": 6,
+    "has_addend": false,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 6 valid bank rows, write mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t99_n7_read",
+   "axes": {
+    "tokens": 99,
+    "valid_rows": 7
+   },
+   "scalars": {
+    "n_valid": 7,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 7 valid bank rows, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n7_add",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 7
+   },
+   "scalars": {
+    "n_valid": 7,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 7 valid bank rows, add mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n7_write",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 7
+   },
+   "scalars": {
+    "n_valid": 7,
+    "has_addend": false,
+    "write_bank": true
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 7 valid bank rows, write mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t255_n8_read",
+   "axes": {
+    "tokens": 255,
+    "valid_rows": 8
+   },
+   "scalars": {
+    "n_valid": 8,
+    "has_addend": false,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 8 valid bank rows, read mode: the served decode batches are powers of two"
+  },
+  {
+   "id": "t37_n8_add",
+   "axes": {
+    "tokens": 37,
+    "valid_rows": 8
+   },
+   "scalars": {
+    "n_valid": 8,
+    "has_addend": true,
+    "write_bank": false
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd token count for 8 valid bank rows, add mode: the served decode batches are powers of two"
   }
  ]
 }

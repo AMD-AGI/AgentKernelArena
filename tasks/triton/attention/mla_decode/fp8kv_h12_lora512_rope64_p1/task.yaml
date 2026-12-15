@@ -54,7 +54,7 @@ interface:
       dtype: int32
       role: metadata
       distribution: {kind: generator}
-    softmax_scale: {kind: scalar, dtype: float32, default: 0.07216878364870323}
+    softmax_scale: {kind: scalar, dtype: float32, default: 0.07216878364870323, description: "Logit scale; Kimi-K3's is 1/sqrt(192). Four correctness cases raise it to 1.5 and 8, where the logits pass the float32 exp range; at 1 and above the generator makes every multi-token context decisive and accepts contexts of at most 1024 tokens (inputs.py). Between about 0.14 and 1 the baseline is below its accuracy floor, so no case uses those values."}
   outputs:
     out: {shape: [batch, num_heads, kv_lora_rank], dtype: bfloat16}
   generator: {file: inputs.py, symbol: make_inputs}

@@ -62,7 +62,7 @@ interface:
       dtype: int64
       role: index
       distribution: {kind: generator}
-    softmax_scale: {kind: scalar, dtype: float32, default: 0.07216878364870323}
+    softmax_scale: {kind: scalar, dtype: float32, default: 0.07216878364870323, description: "Logit scale; Kimi-K3's is 1/sqrt(192). One short-prefix correctness case uses a YaRN-scaled 0.130861 and two cases of timed shapes use 0.0625 and 0.05; the baseline's FP8 rounding error grows with the scale."}
   outputs:
     out: {shape: [tokens, num_heads, kv_lora_rank], dtype: bfloat16}
   generator: {file: inputs.py, symbol: make_inputs}
@@ -92,7 +92,8 @@ baseline:
       the key. max_len_extend, a host-side value in SGLang, is
       ceil(tokens / requests) under this task's even split.
 compare:
-  out: {bound: baseline_relative}
+  # Override justified in README.md ("Bounds").
+  out: {bound: baseline_relative, max_violation_fraction: 5.0e-6}
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]

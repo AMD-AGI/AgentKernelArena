@@ -21,10 +21,10 @@ operator:
   category: state_space
 interface:
   axes:
-    tokens: {kind: var, min: 1, max: 32768, description: Tokens of all packed sequences.}
+    tokens: {kind: var, min: 1, max: 16384, description: "Tokens of all packed sequences (the deployment's chunked-prefill size is 16384)."}
     sequences: {kind: var, min: 1, max: 64, description: "Sequences in the batch; sequence i's length weighs 1 + (7 i) % 5."}
-    num_k_heads: {kind: const, value: 4, description: Query/key heads per GPU (16 at tensor parallel 4).}
-    num_heads: {kind: const, value: 8, description: Value heads per GPU (32 at tensor parallel 4).}
+    num_k_heads: {kind: const, value: 4, description: "Query/key heads per GPU (the model's 16, split over tensor parallel 4)."}
+    num_heads: {kind: const, value: 8, description: "Value heads per GPU (the model's 32, split over tensor parallel 4)."}
     head_dim: {kind: const, value: 128, description: "Query, key and value head dimension."}
     conv_width: {kind: const, value: 4}
   derived_axes:
@@ -149,10 +149,10 @@ baseline:
       FusedRMSNormGated over layernorm_gated.RMSNorm unless prefill uses tc_piecewise CUDA graphs,
       which ServerArgs disables on ROCm. The model's config gives the silu gate, rms_norm_eps 1e-6
       and no convolution bias; the SSM state is float32, SGLang's default when the config sets no
-      mamba_ssm_dtype. The stock benchmark this task was traced from also quantized the normalized
-      output with python/sglang/kernels/ops/quantization/fp8_kernel.py; that kernel does not run in
-      this deployment, whose output projection quantizes its input with AITER's HIP per-1x128
-      quantization, so the task ends at the bfloat16 norm output.
+      mamba_ssm_dtype. The task ends at the bfloat16 norm output: this deployment's output
+      projection quantizes its own input with AITER's HIP per-1x128 quantization, so SGLang's Triton
+      FP8 quantization kernel (python/sglang/kernels/ops/quantization/fp8_kernel.py) does not run
+      here.
     modifications: >-
       The kernels are copied unchanged except as listed here. The convolution takes its grid from
       max_seq_len, the host-side value SGLang derives from extend_seq_lens_cpu. FLA's prepare_chunk_indices and prepare_chunk_offsets build their tables
