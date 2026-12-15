@@ -61,6 +61,29 @@ def test_a_lane_refuses_to_run_without_its_environment(monkeypatch):
     assert error.value.kind == "environment"
 
 
+def test_a_lane_failure_keeps_its_kind_when_the_runner_runs_as_main(tmp_path):
+    """The sidecar runs ``python -m _aka_eval.evaluate ROLE sanitize LANE``: an ActionFailure a lane raises keeps
+    its kind instead of falling through to execution_error (a second import of the evaluator had its own class)."""
+    import os
+    import shutil
+
+    from src.task_contract import render_workspace
+
+    task_id = "triton/normalization/rms_norm/bf16_h8192"
+    root = Path(__file__).resolve().parents[1] / "tasks" / task_id
+    workspace = tmp_path / "ws"
+    shutil.copytree(root, workspace, ignore=shutil.ignore_patterns("__pycache__"))
+    render_workspace(root, workspace, task_id=task_id, target_language="triton")
+    env = {key: value for key, value in os.environ.items() if key not in sanitize.NO_CACHING}
+    env.update(PYTHONDONTWRITEBYTECODE="1", PYTHONPATH="")
+    process = subprocess.run([sys.executable, "-m", "_aka_eval.evaluate", "candidate", "sanitize", "page_fault_guard"],
+                             cwd=workspace, env=env, capture_output=True, text=True, timeout=300)
+    line = [item for item in process.stdout.splitlines() if item.startswith("ARENA_EVAL_RESULT=")][-1]
+    report = json.loads(line.split("=", 1)[1])
+    assert report["status"] == "FAIL" and report["failure_kind"] == "environment"
+    assert report["reason"].startswith("The sanitizer environment is not set")
+
+
 def _contract() -> Contract:
     return Contract({
         "version": 1, "task_id": "t", "axes": {"n": {"kind": "var"}}, "derived_axes": {},

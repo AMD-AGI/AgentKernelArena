@@ -208,6 +208,23 @@ def test_provenance_and_baseline_entry_are_required():
         _validate(bad, workloads)
 
 
+def test_performance_timeout_is_a_single_gpu_tasks_own_limit():
+    raw, workloads = _raw()
+    raw["performance_timeout_s"] = 7200
+    assert _validate(raw, workloads).raw["performance_timeout_s"] == 7200
+    for value in (59, 7200.0, "7200", True):
+        raw["performance_timeout_s"] = value
+        with pytest.raises(TaskConfigError, match="performance_timeout_s must be an integer >= 60"):
+            _validate(raw, workloads)
+
+
+def test_a_census_block_is_not_part_of_the_task_schema():
+    raw, workloads = _raw()
+    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "train"}
+    with pytest.raises(TaskConfigError, match="census"):
+        _validate(raw, workloads)
+
+
 def test_seeds_are_framework_derived_and_distinct():
     seeds = case_seeds(PILOT_ID, "t1")
     assert seeds == case_seeds(PILOT_ID, "t1")

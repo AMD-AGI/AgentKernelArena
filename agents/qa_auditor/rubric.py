@@ -45,6 +45,13 @@ CHECKS = {check.check_id: check for check in (
     Check("QA-PROVENANCE", BLOCKING, "The baseline records its upstream source and license",
           "Fill baseline.provenance with the real source, revision, path and license; add baseline/LICENSE "
           "for a license other than Apache-2.0."),
+    Check("QA-PYTORCH-BASELINE", BLOCKING, "A PyTorch baseline is eager PyTorch and the standard library, "
+          "and passes every baseline case",
+          "Use only torch and standard-library modules in the PyTorch implementation; no torch.compile, "
+          "torch.ops, torch._C, torch.library, Triton or production packages, and only Python source "
+          "(plus LICENSE or README) in its directory. Keep it graph-capturable: no host synchronization. "
+          "A pytorch_baseline that fails a baseline case's check or timing does not fail the baseline, but "
+          "it must be fixed."),
     Check("QA-INITIAL", BLOCKING, "Framework initial validation accepted the task",
           "Make validate-task and baseline compile/correctness/performance pass; see the captured "
           "action evidence."),
@@ -80,7 +87,7 @@ CHECKS = {check.check_id: check for check in (
     Check("QA-COUNTEREXAMPLE", BLOCKING, "No reproduced wrong implementation passes the task",
           "Add the counterexample's input domain to the workloads or tighten the bound."),
     Check("QA-POSITIVE-UNAVAILABLE", WARNING, "No candidate-path positive control for this baseline language",
-          "A TileLang baseline cannot be copied as a candidate; consider a Triton baseline."),
+          "A TileLang or PyTorch baseline cannot be copied as a candidate; consider a Triton baseline."),
     Check("QA-BOUND-OVERRIDE", WARNING, "The error bound departs from the default",
           "Justify the override in README.md or return to baseline_relative with k=2."),
     Check("QA-BOUND-CALIBRATION", WARNING, "A float32 evaluation of the reference fails the error bound",

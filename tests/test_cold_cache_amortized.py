@@ -232,7 +232,8 @@ def _contract(mutable=()):
     checked = ("y", "idx") + tuple(mutable)
     return types.SimpleNamespace(mutable=tuple(mutable), checked_tensors=checked, element_order="fixed",
                                  compare={name: {"bound": "exact"} for name in checked},
-                                 timing={"warmup": 2, "repetition": 4}, distributed=None)
+                                 timing={"warmup": 2, "repetition": 4}, distributed=None,
+                                 pytorch_baseline=None)
 
 
 def _inputs(seed, mutable):
@@ -867,3 +868,147 @@ def test_a_multi_gpu_rank_takes_the_synchronized_single_call_path(monkeypatch):
                         lambda contract, role, rank: seen.append((role, rank)) or {"status": "PASS"})
     assert evaluate.performance_action(contract, "candidate", rank="rank-0") == {"status": "PASS"}
     assert seen == [("candidate", "rank-0")]
+
+
+def _secondary(monkeypatch, call):
+    """A PyTorch baseline beside the baseline: the baseline role loads it, the candidate role never."""
+    loaded = []
+
+    def load(contract, role):
+        loaded.append(role)
+        return (call, None) if role == "baseline" else (None, None)
+
+    monkeypatch.setattr(evaluate, "_pytorch_baseline_call", load)
+    return loaded
+
+
+def test_the_pytorch_baseline_is_timed_with_the_baseline_method_on_the_same_draws(helper, draws, monkeypatch):
+    from src.measurement import cold_cache_identity
+
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+    pytorch_calls = []
+
+    def eager(x, y, idx):
+        pytorch_calls.append(1)
+        _honest(x, y, idx)
+
+    assert _secondary(monkeypatch, eager) == []
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS", report
+    row = report["cases"][0]
+    secondary = row["metadata"]["pytorch_baseline"]
+    assert pytorch_calls
+    assert secondary["benchmark_method"] == row["benchmark_method"] == "cuda_graph_cold_cache_amortized"
+    assert secondary["execution_time_ms"] == pytest.approx(PER_CALL)
+    assert secondary["single_call_cold_ms"] == pytest.approx(SPANS["single"])
+    assert secondary["single_call_timed_draws_samples"] == row["metadata"]["single_call_timed_draws_samples"]
+    assert secondary["reference_control_undetected_calls"] == 0
+    # The same timing identity (method, policy, flush and calls per replay) as the baseline's.
+    assert cold_cache_identity(secondary) == cold_cache_identity(row["metadata"], row["benchmark_method"])
+    # Both implementations ran the case's same 32 timed draws.
+    assert len(draws) == 64 and draws[:32] == draws[32:]
+
+
+def test_a_failing_pytorch_baseline_leaves_the_baseline_case_standing(helper, draws, monkeypatch):
+    """The PyTorch baseline never sets the score: its failure is recorded beside the baseline's time."""
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+
+    def wrong(x, y, idx):
+        _honest(x, y, idx)
+        y.add_(1)
+
+    _secondary(monkeypatch, wrong)
+    report = evaluate.performance_action(contract, "baseline")
+    row = report["cases"][0]
+    assert report["status"] == "PASS" and row["status"] == "PASS"
+    assert row["execution_time_ms"] == pytest.approx(PER_CALL) and "pytorch_baseline" not in row["metadata"]
+    failure = row["metadata"]["pytorch_baseline_failure"]
+    assert failure["failure_kind"] == "numerical_mismatch" and failure["measured_output_failures"]
+
+    def raises(x, y, idx):
+        raise RuntimeError("not capturable")
+
+    _secondary(monkeypatch, raises)
+    report = evaluate.performance_action(contract, "baseline")
+    row = report["cases"][0]
+    assert report["status"] == "PASS" and row["status"] == "PASS"
+    assert row["metadata"]["pytorch_baseline_failure"]["failure_kind"] == "execution_error"
+    assert "not capturable" in row["metadata"]["pytorch_baseline_failure"]["error"]
+
+    # A PyTorch baseline that does not load is recorded on every case.
+    monkeypatch.setattr(evaluate, "_pytorch_baseline_call",
+                        lambda contract, role: (None, {"failure_kind": "compile_error", "error": "SyntaxError"}))
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS"
+    assert report["cases"][0]["metadata"]["pytorch_baseline_failure"] == {"failure_kind": "compile_error",
+                                                                          "error": "SyntaxError"}
+
+
+def test_a_failed_capture_of_the_pytorch_baseline_leaves_every_baseline_case_measured(helper, draws,
+                                                                                     monkeypatch):
+    """A failed capture leaves the process unable to capture again, so the PyTorch baseline is timed after the
+    baseline's own cases: its failed capture costs only its own later timings."""
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5 + i, 6 + i), case_id=f"c{i}",
+                                            identity=lambda i=i: {"test_case_id": f"c{i}"}) for i in range(2)]
+    _performance(helper, monkeypatch, contract)
+    failed = []
+    monkeypatch.setattr(helper, "failed_captures", lambda: len(failed))
+
+    def capture_fails(x, y, idx):
+        failed.append(1)
+        raise RuntimeError("operation not permitted when stream is capturing")
+
+    _secondary(monkeypatch, capture_fails)
+    report = evaluate.performance_action(contract, "baseline")
+    assert report["status"] == "PASS" and [row["status"] for row in report["cases"]] == ["PASS", "PASS"]
+    first, second = (row["metadata"]["pytorch_baseline_failure"] for row in report["cases"])
+    assert "stream is capturing" in first["error"] and "not measured" in second["error"]
+
+
+def test_the_candidate_role_does_not_time_the_pytorch_baseline(helper, draws, monkeypatch):
+    contract = _contract()
+    contract.cases = [types.SimpleNamespace(checks=("performance",), seeds=(5, 6), case_id="c0",
+                                            identity=lambda: {"test_case_id": "c0"})]
+    _performance(helper, monkeypatch, contract)
+    loaded = _secondary(monkeypatch, lambda **kwargs: pytest.fail("the candidate timed the PyTorch baseline"))
+    report = evaluate.performance_action(contract, "candidate")
+    assert report["status"] == "PASS", report
+    assert loaded == ["candidate"] and "pytorch_baseline" not in report["cases"][0]["metadata"]
+
+
+def test_a_task_can_set_its_own_performance_deadline(tmp_path):
+    """Amortized timing makes a performance action several times as long as the single-call method's: a slow,
+    nondeterministic eager baseline (1.2 s per call, K = 4, a full check of every call) used 3596 s of the
+    3600 s default. Such a task sets performance_timeout_s, which becomes its baseline and candidate performance
+    actions' limit; the other actions keep timeout_s, and a task without the key keeps timeout_s for every
+    action."""
+    import yaml
+    from src.task_contract import load_task_contract, package_files
+    from src.task_spec import TaskConfigError, TaskSpec
+
+    def timeouts(task_id: str, language: str, **extra) -> dict:
+        root = Path(__file__).resolve().parents[1] / "tasks" / task_id
+        path = root / "task.yaml"
+        if extra:
+            path = tmp_path / "task.yaml"
+            path.write_text(yaml.safe_dump({**yaml.safe_load((root / "task.yaml").read_text()), **extra}))
+            (tmp_path / "workloads.json").write_bytes((root / "workloads.json").read_bytes())
+        config = load_task_contract(path, task_id=task_id).execution_config(language, package_files(root))
+        return {(a.role, a.action): a.timeout_s for a in TaskSpec.from_mapping(config, task_id=task_id).actions}
+
+    single = "triton/normalization/rms_norm/bf16_h8192"
+    assert set(timeouts(single, "triton").values()) == {3600}
+    own = timeouts(single, "triton", performance_timeout_s=7200)
+    assert own[("baseline", "performance")] == own[("candidate", "performance")] == 7200
+    assert {t for (_, action), t in own.items() if action != "performance"} == {3600}
+    multi = "flydsl/other/deepseek_v41_flash_attention_front/tp4"
+    assert set(timeouts(multi, "flydsl").values()) == {3600}
+    with pytest.raises(TaskConfigError, match="single-GPU"):
+        timeouts(multi, "flydsl", performance_timeout_s=7200)

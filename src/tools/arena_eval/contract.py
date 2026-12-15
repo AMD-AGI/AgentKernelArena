@@ -20,7 +20,9 @@ WORKSPACE = EVAL_ROOT.parent
 CONTRACT_PATH = EVAL_ROOT / "contract.json"
 CONTRACT_VERSION = 1
 
-PYTHON_LANGUAGES = frozenset({"triton", "gluon", "flydsl", "tilelang", "python", "asm"})
+PYTHON_LANGUAGES = frozenset({"triton", "gluon", "flydsl", "tilelang", "python", "asm", "pytorch"})
+# Trusted, task-provided implementations: checked by the baseline sanity rule, never policed.
+BASELINE_ROLES = ("baseline", "pytorch_baseline")
 TARGET_LANGUAGES = frozenset({"triton", "gluon", "hip", "flydsl", "asm"})
 # Keyword inputs the evaluator appends to every rank's call of a multi-GPU task.
 RESERVED_INPUTS = ("rank", "world_size", "peers", "symmetric")
@@ -112,6 +114,8 @@ class Contract:
         # SHA256 -> baseline path of the asm baseline's vendored code objects.
         self.code_objects = dict(raw.get("code_objects", {}))
         self.candidate = Implementation("candidate", **raw["candidate"])
+        secondary = raw.get("pytorch_baseline")
+        self.pytorch_baseline = Implementation("pytorch_baseline", **secondary) if secondary else None
         self.cases = tuple(Case(c["id"], dict(c["axes"]), dict(c.get("scalars", {})),
                                 tuple(c["checks"]), tuple(c["seeds"])) for c in raw["cases"])
         self.distributed = raw.get("distributed")
@@ -134,6 +138,10 @@ class Contract:
                 raise ContractError(f"Reserved multi-GPU inputs {RESERVED_INPUTS} cannot be task names")
             if any(n not in self.checked_tensors for n in self.ranks_agree):
                 raise ContractError("distributed.ranks_agree names a tensor the operator does not write")
+            if self.pytorch_baseline is not None:
+                # The ranks' synchronized timing has no secondary implementation; never skip it silently.
+                raise ContractError("A multi-GPU (distributed) task cannot declare a pytorch_baseline: "
+                                    "it is checked and timed on one GPU only")
 
     @property
     def world_size(self) -> int:
@@ -170,6 +178,8 @@ class Contract:
             return self.baseline
         if role == "candidate":
             return self.candidate
+        if role == "pytorch_baseline" and self.pytorch_baseline is not None:
+            return self.pytorch_baseline
         raise ContractError(f"Unknown role {role!r}")
 
     def symbols(self, case: Case) -> dict[str, int]:

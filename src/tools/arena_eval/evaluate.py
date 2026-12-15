@@ -27,7 +27,7 @@ import traceback
 import types
 from pathlib import Path
 
-from .contract import WORKSPACE, Case, Contract, ContractError, load_contract
+from .contract import BASELINE_ROLES, WORKSPACE, Case, Contract, ContractError, load_contract
 from .integrity import TamperError, snapshot
 
 PREFIX = "ARENA_EVAL_RESULT="
@@ -82,6 +82,8 @@ def validate_task(contract: Contract) -> dict:
         if entry is not None:
             values.workspace_path(entry["file"])
     values.workspace_path(contract.baseline.entry_file)
+    if contract.pytorch_baseline is not None:
+        values.workspace_path(contract.pytorch_baseline.entry_file)
     for name in contract.checked_tensors:
         values.decode_function(contract, name)  # a declared decode hook resolves in the task and is callable
     rows = []
@@ -174,11 +176,15 @@ def compile_action(contract: Contract, role: str) -> dict:
         if contract.implementation(role).language == "hip" or role == "candidate":
             _device()
         _, evidence = _load(contract, role, audit=_policy_enforced(role), integrity=_integrity(role))
+        metadata = {"implementation": evidence}
+        if role == "baseline" and contract.pytorch_baseline is not None:
+            _, secondary, failure = _load_pytorch_baseline(contract)
+            metadata["pytorch_baseline"] = secondary if failure is None else {"failure": failure}
     except PolicyError as exc:
         raise ActionFailure(str(exc), "policy_violation")
     except BuildError as exc:
         raise ActionFailure(str(exc), "compile_error")
-    return _report(role, "compile", "PASS", [], metadata={"implementation": evidence})
+    return _report(role, "compile", "PASS", [], metadata=metadata)
 
 
 def _bound(contract: Contract, name: str) -> dict:
@@ -211,7 +217,7 @@ def _compared(contract: Contract, name: str, actual, reference, baseline=None):
 
 
 def _check(contract: Contract, role: str, written: dict, expected: dict, baseline: dict | None) -> tuple[bool, dict]:
-    """Compare every written tensor; the baseline role applies its sanity rule."""
+    """Compare every written tensor; the baseline roles apply the baseline sanity rule."""
     from .compare import compare_tensor, sqnr_db
 
     metrics, passed = {}, True
@@ -219,7 +225,7 @@ def _check(contract: Contract, role: str, written: dict, expected: dict, baselin
         declaration = _bound(contract, name)
         actual, reference, base, rounding = _compared(contract, name, written[name], expected[name],
                                                       None if baseline is None else baseline.get(name))
-        if role == "baseline" and declaration.get("bound", "baseline_relative") == "baseline_relative":
+        if role in BASELINE_ROLES and declaration.get("bound", "baseline_relative") == "baseline_relative":
             result = compare_tensor({"bound": "output_rounding", "max_violation_fraction": 1.0},
                                     actual, reference, **rounding)
             sqnr = sqnr_db(actual, reference.to(actual.dtype)) if actual.dtype.is_floating_point else math.inf
@@ -341,9 +347,42 @@ def _role_calls(contract: Contract, role: str):
     return call, baseline_call, need_baseline, check
 
 
+def _load_pytorch_baseline(contract: Contract) -> tuple:
+    """(call, evidence, failure) of the PyTorch baseline. It never sets the score, so a load failure is
+    recorded as ``failure`` ({failure_kind, error}) instead of failing the baseline's action."""
+    from .audit import PolicyError
+    from .loader import BuildError
+
+    try:
+        call, evidence = _load(contract, "pytorch_baseline", audit=False)
+        return call, evidence, None
+    except PolicyError as exc:
+        kind, error = "policy_violation", str(exc)
+    except BuildError as exc:
+        kind, error = "compile_error", str(exc)
+    except Exception as exc:  # noqa: BLE001 - recorded; the baseline's own result stands
+        kind, error = "execution_error", f"{type(exc).__name__}: {exc}"
+    return None, None, {"failure_kind": kind, "error": error[:2000]}
+
+
+def _pytorch_baseline_call(contract: Contract, role: str):
+    """(call, failure): the PyTorch baseline's call, which the baseline role's correctness and performance
+    actions check and time beside the baseline (single-GPU tasks only; see Contract), or the record of why
+    it could not load; (None, None) for every other role and task."""
+    if role != "baseline" or contract.pytorch_baseline is None:
+        return None, None
+    call, _, failure = _load_pytorch_baseline(contract)
+    return call, failure
+
+
 def check_cases(contract: Contract, role: str, call, baseline_call, need_baseline: bool, device,
-                cases=None, rank=None) -> tuple[list, list, set]:
-    """Run and check each case; a crash in one case is that case's failure (on one GPU)."""
+                cases=None, rank=None, secondary=None) -> tuple[list, list, set]:
+    """Run and check each case; a crash in one case is that case's failure (on one GPU).
+
+    ``secondary`` is the PyTorch baseline's call, or its load failure ({failure_kind, error}): the baseline
+    role also checks it on each case's inputs, with the baseline sanity rule, and records the result under
+    ``metrics.pytorch_baseline``. It never sets the score, so its failure leaves the case's status alone.
+    """
     rows, failures, kinds = [], [], set()
     for case in contract.cases if cases is None else cases:
         row = case.identity()
@@ -351,6 +390,9 @@ def check_cases(contract: Contract, role: str, call, baseline_call, need_baselin
             data = _CaseData(contract, case, device, baseline_call, need_baseline, rank)
             result = _invoke_and_check(contract, role, call, case, data, device, rank)
             row["metrics"] = {"calls": result["calls"]}
+            if secondary is not None:
+                row["metrics"]["pytorch_baseline"] = _check_pytorch_baseline(contract, secondary, case, data,
+                                                                             device)
             if result["passed"]:
                 row["status"] = "PASS"
             else:
@@ -371,10 +413,27 @@ def check_cases(contract: Contract, role: str, call, baseline_call, need_baselin
     return rows, failures, kinds
 
 
+def _check_pytorch_baseline(contract: Contract, secondary, case, data, device) -> dict:
+    """The PyTorch baseline's check on one case: {passed, calls} or {passed: False, failure_kind, error}."""
+    if isinstance(secondary, dict):
+        return {"passed": False, **secondary}
+    try:
+        extra = _invoke_and_check(contract, "pytorch_baseline", secondary, case, data, device)
+    except Exception as exc:  # noqa: BLE001 - recorded; the baseline's own result stands
+        return {"passed": False, "failure_kind": "execution_error", "error": f"{type(exc).__name__}: {exc}"[:2000]}
+    record = {"passed": extra["passed"], "calls": extra["calls"]}
+    if not extra["passed"]:
+        modified = any(c.get("modified_inputs") for c in extra["calls"])
+        record["failure_kind"] = "input_mutation" if modified else "numerical_mismatch"
+    return record
+
+
 def correctness_action(contract: Contract, role: str, rank=None) -> dict:
     device = _device() if rank is None else rank.device
     call, baseline_call, need_baseline, check = _role_calls(contract, role)
-    rows, failures, _kinds = check_cases(contract, role, call, baseline_call, need_baseline, device, rank=rank)
+    secondary, failure = _pytorch_baseline_call(contract, role)
+    rows, failures, _kinds = check_cases(contract, role, call, baseline_call, need_baseline, device, rank=rank,
+                                         secondary=failure or secondary)
     if check is not None and not failures:
         check("correctness")
     return correctness_report(role, rows)
@@ -811,17 +870,69 @@ def _rank_performance_action(contract: Contract, role: str, rank) -> dict:
 
 
 
+def _timed_case(contract: Contract, role: str, call, case: Case, device, flush, check, baseline_call,
+                need_baseline: bool) -> dict:
+    """One implementation's single-GPU timing of one case: the row's status, time and metadata.
+
+    Single-call cold-cache samples on the correctness draws, then amortized cold-cache samples on
+    the case's timed draws and the consistency bound between them; every measured output is checked.
+    """
+    from . import values
+
+    data = _CaseData(contract, case, device, baseline_call, need_baseline)
+    working = values.clone_inputs(data.inputs[0].kernel)
+    outputs = values.allocate_outputs(contract, case, device)
+    single, single_metadata, failed = _single_call_cold(
+        contract, role, call, [item.kernel for item in data.inputs], data.references, data.baselines,
+        working, outputs, flush, check)
+    if not failed:
+        # The correctness draws' references and baseline outputs are done with; the
+        # amortized stage warms up on their kernel inputs only.
+        draw_baselines = data.baselines is not None
+        data.references = data.baselines = None
+        data.inputs = [types.SimpleNamespace(kernel=item.kernel) for item in data.inputs]
+        _release_device_memory()
+        samples, metadata, failed = _amortized_cold(contract, role, call, case, data, working, outputs,
+                                                    flush, check, device, baseline_call,
+                                                    draw_baselines=draw_baselines)
+    if not failed:
+        same_ms = metadata["single_call_timed_draws_ms"]
+        if not _consistent(statistics.median(samples), same_ms):
+            # Both references stay with the failed case: its metadata is replaced below.
+            times = {key: metadata[key] for key in (
+                "single_call_timed_draws_ms", "single_call_timed_draws_first_ms",
+                "single_call_timed_draws_retry_ms") if key in metadata}
+            measured = (f" (first {times['single_call_timed_draws_first_ms'] * 1e3:.2f} us, re-measured "
+                        f"{times['single_call_timed_draws_retry_ms'] * 1e3:.2f} us)"
+                        if "single_call_timed_draws_retry_ms" in times else "")
+            failed = [{"consistency": f"amortized median {statistics.median(samples) * 1e3:.2f} us is below "
+                                      f"{CONSISTENCY_RATIO} x the single-call time on the same draws "
+                                      f"{same_ms * 1e3:.2f} us{measured} - "
+                                      f"{CONSISTENCY_SLACK_MS * 1e3:.0f} us",
+                       "amortized_median_ms": statistics.median(samples), **times}]
+    if failed:
+        control = any("control" in failure or "consistency" in failure for failure in failed)
+        return {"status": "FAIL", "failure_kind": "unverifiable_measurement" if control else "numerical_mismatch",
+                "metadata": {"measured_output_failures": failed}}
+    metadata.update(samples_min_ms=min(samples), samples_max_ms=max(samples),
+                    samples_count=len(samples),
+                    single_call_cold_ms=statistics.median(single),
+                    single_call_cold_method=single_metadata["benchmark_method"],
+                    single_call_cold_samples=len(single))
+    return {"status": "PASS", "execution_time_ms": statistics.median(samples),
+            "benchmark_method": metadata["benchmark_method"], "metadata": metadata}
+
+
 def performance_action(contract: Contract, role: str, rank=None) -> dict:
     if rank is not None:
         return _rank_performance_action(contract, role, rank)
-    from . import values
-
     from ._aka_benchmark import failed_captures
 
     device = _device()
     call, baseline_call, need_baseline, check = _role_calls(contract, role)
+    secondary, failure = _pytorch_baseline_call(contract, role)
     flush = _cache_flush(int(contract.timing.get("cache_flush_bytes", 1 << 30)))
-    rows, failures = [], []
+    rows, failures, timed = [], [], []
     for case in contract.cases:
         if "performance" not in case.checks:
             continue
@@ -835,62 +946,51 @@ def performance_action(contract: Contract, role: str, rank=None) -> dict:
             failures.append(row["test_case_id"])
             rows.append(row)
             continue
-        data = working = outputs = None
         try:
-            data = _CaseData(contract, case, device, baseline_call, need_baseline)
-            working = values.clone_inputs(data.inputs[0].kernel)
-            outputs = values.allocate_outputs(contract, case, device)
-            single, single_metadata, failed = _single_call_cold(
-                contract, role, call, [item.kernel for item in data.inputs], data.references, data.baselines,
-                working, outputs, flush, check)
-            if not failed:
-                # The correctness draws' references and baseline outputs are done with; the
-                # amortized stage warms up on their kernel inputs only.
-                draw_baselines = data.baselines is not None
-                data.references = data.baselines = None
-                data.inputs = [types.SimpleNamespace(kernel=item.kernel) for item in data.inputs]
-                _release_device_memory()
-                samples, metadata, failed = _amortized_cold(contract, role, call, case, data, working, outputs,
-                                                            flush, check, device, baseline_call,
-                                                            draw_baselines=draw_baselines)
-            if not failed:
-                same_ms = metadata["single_call_timed_draws_ms"]
-                if not _consistent(statistics.median(samples), same_ms):
-                    # Both references stay with the failed case: its metadata is replaced below.
-                    times = {key: metadata[key] for key in (
-                        "single_call_timed_draws_ms", "single_call_timed_draws_first_ms",
-                        "single_call_timed_draws_retry_ms") if key in metadata}
-                    measured = (f" (first {times['single_call_timed_draws_first_ms'] * 1e3:.2f} us, re-measured "
-                                f"{times['single_call_timed_draws_retry_ms'] * 1e3:.2f} us)"
-                                if "single_call_timed_draws_retry_ms" in times else "")
-                    failed = [{"consistency": f"amortized median {statistics.median(samples) * 1e3:.2f} us is below "
-                                              f"{CONSISTENCY_RATIO} x the single-call time on the same draws "
-                                              f"{same_ms * 1e3:.2f} us{measured} - "
-                                              f"{CONSISTENCY_SLACK_MS * 1e3:.0f} us",
-                               "amortized_median_ms": statistics.median(samples), **times}]
-            if failed:
-                control = any("control" in failure or "consistency" in failure for failure in failed)
-                row.update(status="FAIL",
-                           failure_kind="unverifiable_measurement" if control else "numerical_mismatch",
-                           metadata={"measured_output_failures": failed})
-            else:
-                metadata.update(samples_min_ms=min(samples), samples_max_ms=max(samples),
-                                samples_count=len(samples),
-                                single_call_cold_ms=statistics.median(single),
-                                single_call_cold_method=single_metadata["benchmark_method"],
-                                single_call_cold_samples=len(single))
-                row.update(status="PASS", execution_time_ms=statistics.median(samples),
-                           benchmark_method=metadata["benchmark_method"], metadata=metadata)
+            row.update(_timed_case(contract, role, call, case, device, flush, check, baseline_call, need_baseline))
         except Exception as exc:
             row.update(status="FAIL", failure_kind="execution_error",
                        metadata={"error": f"{type(exc).__name__}: {exc}"[:2000]})
         # This case's tensors and graphs go before the next case allocates its own.
-        data = working = outputs = None
         _release_device_memory()
         if row["status"] == "FAIL":
             failures.append(row["test_case_id"])
         rows.append(row)
+        timed.append((case, row))
+    if (secondary is not None or failure is not None) and not failures:
+        _time_pytorch_baseline(contract, secondary, failure, timed, device, flush)
     return performance_report(role, rows)
+
+
+def _time_pytorch_baseline(contract: Contract, call, failure, timed: list, device, flush) -> None:
+    """Time the PyTorch baseline on every timed baseline case, with the same method, draws, flush, warm-up
+    and repetitions, after the baseline's own cases: a failed capture of it then leaves the baseline's
+    timings intact. It is reported (``metadata.pytorch_baseline``), never scored, so a failure is recorded
+    (``metadata.pytorch_baseline_failure``) and leaves the case's status alone."""
+    from ._aka_benchmark import failed_captures
+
+    captures = failed_captures()
+    for case, row in timed:
+        if failure is not None:
+            row["metadata"]["pytorch_baseline_failure"] = dict(failure)
+            continue
+        if failed_captures() > captures:
+            row["metadata"]["pytorch_baseline_failure"] = {
+                "failure_kind": "execution_error",
+                "error": "not measured: a CUDA-graph capture of the PyTorch baseline failed in this process"}
+            continue
+        try:
+            extra = _timed_case(contract, "pytorch_baseline", call, case, device, flush, None, None, False)
+            if extra["status"] == "PASS":
+                row["metadata"]["pytorch_baseline"] = {"execution_time_ms": extra["execution_time_ms"],
+                                                       **extra["metadata"]}
+            else:
+                row["metadata"]["pytorch_baseline_failure"] = {"failure_kind": extra["failure_kind"],
+                                                               **extra["metadata"]}
+        except Exception as exc:  # noqa: BLE001 - recorded; the baseline's own result stands
+            row["metadata"]["pytorch_baseline_failure"] = {"failure_kind": "execution_error",
+                                                           "error": f"{type(exc).__name__}: {exc}"[:2000]}
+        _release_device_memory()
 
 
 def performance_report(role: str, rows: list) -> dict:

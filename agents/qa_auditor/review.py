@@ -32,6 +32,10 @@ def build_prompt(*, task_id: str, workspace: Path, context: dict, deterministic:
                  controls: dict | None) -> str:
     config = context.get("task_config") or {}
     language = (config.get("contract") or {}).get("baseline_language")
+    # A counterexample runs as the candidate (verify_counterexample), so it is written in the candidate's
+    # language: the baseline's when that is a target language, else the audit's target language (a
+    # PyTorch or TileLang baseline is never a candidate).
+    candidate_language = (config.get("contract") or {}).get("target_language") or language
     rubric = "\n".join(f"- {c.check_id} ({c.severity}): {c.title}" for c in CHECKS.values())
     summary = {"task_id": task_id, "contract": config.get("contract"),
                "initial_validation": {k: v for k, v in (context.get("initial_validation") or {}).items()
@@ -59,7 +63,7 @@ RUBRIC (version {RUBRIC_VERSION})
 {rubric}
 
 Your findings are warnings by default. To make a finding blocking you must supply a counterexample:
-a complete candidate solution in {language} that the current task ACCEPTS although it is wrong, and
+a complete candidate solution in {candidate_language} that the current task ACCEPTS although it is wrong, and
 one additional workload case inside the declared interface domain on which the framework's own
 correctness check REJECTS it. The framework runs both twice in a fresh workspace copy; an
 unreproduced counterexample stays a warning. Do not edit any task file.

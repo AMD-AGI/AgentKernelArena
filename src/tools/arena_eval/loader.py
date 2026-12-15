@@ -309,7 +309,7 @@ def load_implementation(contract: Contract, role: str) -> Loaded:
 def language_available(language: str) -> tuple[bool, str]:
     """Whether this runtime can build ``language``; the reason when not."""
     modules = {"triton": "triton", "gluon": "triton.experimental.gluon", "flydsl": "flydsl",
-               "tilelang": "tilelang"}
+               "tilelang": "tilelang", "pytorch": "torch"}
     if language == "hip":
         return (True, "") if hip_available() else (False, "hipcc/ninja/ROCm PyTorch not found")
     if language == "asm":

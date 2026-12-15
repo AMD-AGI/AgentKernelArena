@@ -173,17 +173,62 @@ def check_reference(workspace: Path, contract_raw: dict, findings: list[Finding]
 
 
 def check_provenance(workspace: Path, contract_raw: dict, findings: list[Finding]) -> None:
-    provenance = contract_raw["baseline"]["provenance"]
-    revision = str(provenance["revision"]).strip()
-    if revision.lower() in MOVING_REVISIONS:
-        findings.append(Finding("QA-PROVENANCE", f"revision {revision!r} is not a fixed commit or release"))
-    for key in ("source", "license"):
-        if str(provenance[key]).strip().lower() in MOVING_REVISIONS:
-            findings.append(Finding("QA-PROVENANCE", f"provenance.{key} is a placeholder"))
-    license_name = str(provenance["license"]).strip()
-    has_license = any((workspace / "baseline").glob("LICENSE*"))
-    if license_name not in ("Apache-2.0", "task-original") and not has_license:
-        findings.append(Finding("QA-PROVENANCE", f"{license_name} baseline code needs baseline/LICENSE"))
+    from src.task_contract import PYTORCH_BASELINE_DIR
+
+    for block, root in (("baseline", "baseline"), ("pytorch_baseline", PYTORCH_BASELINE_DIR)):
+        if block not in contract_raw:
+            continue
+        prefix = "" if block == "baseline" else f"{block} "
+        provenance = contract_raw[block]["provenance"]
+        revision = str(provenance["revision"]).strip()
+        if revision.lower() in MOVING_REVISIONS:
+            findings.append(Finding("QA-PROVENANCE", f"{prefix}revision {revision!r} is not a fixed commit or release"))
+        for key in ("source", "license"):
+            if str(provenance[key]).strip().lower() in MOVING_REVISIONS:
+                findings.append(Finding("QA-PROVENANCE", f"{prefix}provenance.{key} is a placeholder"))
+        license_name = str(provenance["license"]).strip()
+        has_license = any((workspace / root).glob("LICENSE*"))
+        if license_name not in ("Apache-2.0", "task-original") and not has_license:
+            findings.append(Finding("QA-PROVENANCE", f"{license_name} {block} code needs {root}/LICENSE"))
+
+
+# Eager PyTorch only: these compile, register or build kernels outside PyTorch's own operators.
+NON_EAGER_TORCH = ("torch.compile", "torch._dynamo", "torch._inductor", "torch.library",
+                   "torch.utils.cpp_extension", "torch.ops", "torch._C")
+
+
+def check_pytorch_baselines(workspace: Path, contract_raw: dict, findings: list[Finding]) -> None:
+    """A PyTorch implementation, as the baseline or timed beside it, uses eager PyTorch and the standard library."""
+    from src.task_contract import BASELINE_DIR, PYTORCH_BASELINE_DIR
+
+    roots = [PYTORCH_BASELINE_DIR] if "pytorch_baseline" in contract_raw else []
+    if contract_raw["baseline"]["language"] == "pytorch":
+        roots.append(BASELINE_DIR)
+    for root in roots:
+        for path in sorted((workspace / root).rglob("*")):
+            relative = path.relative_to(workspace).as_posix()
+            if not path.is_file() or "__pycache__" in path.parts or _is_os_junk(path):
+                continue
+            if path.suffix != ".py":
+                if path.suffix != ".md" and not path.name.startswith("LICENSE"):
+                    findings.append(Finding("QA-PYTORCH-BASELINE", f"{relative} is not Python source",
+                                            {"path": relative}))
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                imports = _python_imports(path)
+            except (SyntaxError, UnicodeDecodeError) as exc:
+                findings.append(Finding("QA-PYTORCH-BASELINE", f"{relative} does not parse: {exc}"))
+                continue
+            used = [(module, line) for module, line in imports
+                    if module.split(".")[0] not in REFERENCE_MODULES or module.startswith(("<",) + NON_EAGER_TORCH)]
+            used += [(f"torch.{node.attr}", node.lineno) for node in ast.walk(tree)
+                     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+                     and node.value.id == "torch" and f"torch.{node.attr}" in NON_EAGER_TORCH
+                     and node.attr not in ("ops", "_C")]
+            for module, line in used:
+                findings.append(Finding("QA-PYTORCH-BASELINE", f"{relative}:{line} uses {module}",
+                                        {"path": relative, "line": line}))
 
 
 def _actions(context: dict, role: str, action: str) -> list[dict]:
@@ -362,6 +407,23 @@ def _failure_note(row: dict) -> str:
     if not note and metadata.get("failed_ranks"):
         note = f"ranks {metadata['failed_ranks']} failed"
     return note
+
+
+def _pytorch_baseline_failures(context: dict) -> list[str]:
+    """The baseline cases on which the PyTorch baseline failed its check (``metrics.pytorch_baseline``) or its
+    timing (``metadata.pytorch_baseline_failure``), with why. Neither fails the baseline's case."""
+    notes = []
+    for action, source, key in (("correctness", "metrics", "pytorch_baseline"),
+                                ("performance", "metadata", "pytorch_baseline_failure")):
+        for record in _actions(context, "baseline", action):
+            for row in _records(record["result"].get("cases")):
+                secondary = (row.get(source) if isinstance(row.get(source), dict) else {}).get(key)
+                if not isinstance(secondary, dict) or secondary.get("passed"):
+                    continue
+                kind = secondary.get("failure_kind") or "numerical_mismatch"
+                detail = _failure_note({"failure_kind": kind, source: secondary})
+                notes.append(f"{action} {row.get('test_case_id')}: {kind}" + (f" ({detail})" if detail else ""))
+    return notes
 
 
 def _failure_category(result: dict) -> str | None:
@@ -548,6 +610,9 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
     else:
         findings.append(Finding("QA-POSITIVE-UNAVAILABLE",
                                 f"baseline language {contract_raw['baseline']['language']}"))
+    if "pytorch_baseline" in contract_raw and (failed := _pytorch_baseline_failures(context)):
+        findings.append(Finding("QA-PYTORCH-BASELINE", f"the PyTorch baseline failed {len(failed)} baseline "
+                                f"case(s): {'; '.join(failed[:4])}"[:2000], {"failed": failed[:INITIAL_EVIDENCE_LIMIT]}))
     expected_method, floor_ms = timing_rule(contract_raw)
     for role in ("baseline", "candidate"):
         for record in _actions(context, role, "performance"):
@@ -555,6 +620,14 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
                 method = case.get("benchmark_method")
                 if method != expected_method:
                     findings.append(Finding("QA-TIMING-METHOD", f"{role} {case.get('test_case_id')}: {method}"))
+                if (role == "baseline" and "pytorch_baseline" in contract_raw
+                        and "pytorch_baseline_failure" not in (case.get("metadata") or {})):
+                    # The PyTorch baseline is timed beside the baseline with the same method (a failed timing
+                    # is QA-PYTORCH-BASELINE's).
+                    secondary = (case.get("metadata") or {}).get("pytorch_baseline") or {}
+                    if secondary.get("benchmark_method") != expected_method:
+                        findings.append(Finding("QA-TIMING-METHOD", f"pytorch_baseline {case.get('test_case_id')}: "
+                                                f"{secondary.get('benchmark_method')}"))
                 if role == "baseline" and (case.get("metadata") or {}).get("reference_control_undetected_calls"):
                     findings.append(Finding(
                         "QA-TIMING-CONTROL", f"{case.get('test_case_id')}: "
@@ -802,6 +875,7 @@ def run_deterministic(workspace: Path, context: dict, state: Path, *, controls_t
         check_package(workspace, findings)
         check_reference(workspace, contract_raw, findings)
         check_provenance(workspace, contract_raw, findings)
+        check_pytorch_baselines(workspace, contract_raw, findings)
         if (context.get("initial_validation") or {}).get("accepted"):
             evidence["controls"] = run_controls(workspace, state / "qa_controls.json", controls_timeout_s, findings)
             probes = None if contract is None else run_span_probes(

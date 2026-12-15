@@ -256,6 +256,8 @@ def apply_review(result, review):
     result['pass_verification'] = allowed
     if not allowed:
         result['average_speedup'] = 0.0
+        if 'pytorch_baseline_speedup' in result:
+            result['pytorch_baseline_speedup'] = 0.0
     elif review['required'] and review['implementation_changed'] is False:
         result['average_speedup'] = min(result.get('average_speedup', 0.0), 1.0)
     if review['required'] and (not allowed or review.get('implementation_changed') is False):

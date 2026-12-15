@@ -1,8 +1,8 @@
 """Schema-v3 kernel tasks: a language-neutral operator contract.
 
 A v3 task package declares the operator interface, a high-precision PyTorch
-reference, a baseline implementation in any supported language and its
-workloads. It never names the language a candidate must use: the run
+reference, a baseline implementation in any supported language (optionally
+with a PyTorch implementation timed beside it) and its workloads. It never names the language a candidate must use: the run
 configuration selects that target. This module validates ``task.yaml`` and
 resolves it, for one target language, into the framework's execution
 configuration, the evaluator's ``contract.json`` and the candidate's starting
@@ -28,8 +28,8 @@ TASK_FILE = "task.yaml"
 ROOFLINE_FILE = "roofline.json"
 SCHEMA_VERSION = 3
 TARGET_LANGUAGES = ("triton", "gluon", "hip", "flydsl", "asm")
-BASELINE_LANGUAGES = TARGET_LANGUAGES + ("tilelang",)
-PYTHON_LANGUAGES = ("triton", "gluon", "flydsl", "tilelang", "asm")
+BASELINE_LANGUAGES = TARGET_LANGUAGES + ("tilelang", "pytorch")
+PYTHON_LANGUAGES = ("triton", "gluon", "flydsl", "tilelang", "asm", "pytorch")
 CATEGORIES = (
     "activation", "attention", "convolution", "elementwise", "embedding", "gemm", "kv_cache",
     "moe", "normalization", "positional", "quantization", "reduction", "sampling", "sorting",
@@ -74,6 +74,9 @@ TIMING = {"warmup": 10, "repetition": 100, "cache_flush_bytes": 1 << 30}
 EVAL_DIR = "_aka_eval"
 SOLUTION_DIR = "solution"
 BASELINE_DIR = "baseline"
+# A PyTorch implementation timed beside a kernel-language baseline; it never sets the score.
+PYTORCH_BASELINE_DIR = "pytorch_baseline"
+PROVENANCE_FIELDS = {"source", "revision", "path", "license", "notes", "modifications", "code_objects"}
 TEMPLATE_MARKER = "AKA-UNIMPLEMENTED-TEMPLATE"
 FORBIDDEN_PACKAGE_NAMES = ("config.yaml", SOLUTION_DIR, EVAL_DIR)
 # Multi-GPU tasks: the framework appends these keyword inputs to every rank's call.
@@ -236,6 +239,11 @@ class TaskContract:
         return self.raw["baseline"]["entry"]
 
     @property
+    def pytorch_baseline_entry(self) -> str | None:
+        secondary = self.raw.get("pytorch_baseline")
+        return secondary["entry"] if secondary else None
+
+    @property
     def task_directory(self) -> str:
         """Where a curated task lives under tasks/, without its scenario directory."""
         operator = self.raw["operator"]
@@ -321,6 +329,9 @@ class TaskContract:
                           "entry_file": self.candidate_entry(target_language), "symbol": "run"},
             "cases": cases,
         }
+        if self.pytorch_baseline_entry:
+            resolved["pytorch_baseline"] = {"language": "pytorch", "root": PYTORCH_BASELINE_DIR,
+                                            "entry_file": self.pytorch_baseline_entry, "symbol": "run"}
         if self.distributed:
             distributed = deepcopy(self.distributed)
             distributed.setdefault("ranks_agree", [])
@@ -369,6 +380,12 @@ class TaskContract:
                          "target_language": target_language, "baseline_language": self.baseline_language,
                          "operator": dict(self.raw["operator"])},
         }
+        if "performance_timeout_s" in self.raw:
+            # A slow single-GPU task's own limit for its baseline and candidate performance actions; the other
+            # actions keep timeout_s.
+            limit = self.raw["performance_timeout_s"]
+            for role in ("baseline", "candidate"):
+                config["evaluation"][role] = {"performance": {"timeout_s": limit}}
         if self.distributed:
             # The scheduler places a multi-GPU task only on a worker whose GPU group has this size.
             config["contract"]["world_size"] = self.world_size
@@ -928,8 +945,8 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
     """
     relative_path(task_id, "task_id")
     obj = _mapping(raw, TASK_FILE, {"schema_version", "description", "operator", "interface", "reference",
-                                    "baseline", "compare", "element_order", "workloads", "platform_support",
-                                    "timeout_s", "distributed"},
+                                    "baseline", "pytorch_baseline", "compare", "element_order", "workloads",
+                                    "platform_support", "timeout_s", "performance_timeout_s", "distributed"},
                    {"schema_version", "description", "operator", "interface", "reference", "baseline",
                     "compare", "workloads"})
     if type(obj["schema_version"]) is not int or obj["schema_version"] != SCHEMA_VERSION:
@@ -953,20 +970,23 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
     expected = f"{BASELINE_DIR}/kernel.hip" if baseline["language"] == "hip" else f"{BASELINE_DIR}/kernel.py"
     if baseline["entry"] != expected:
         raise TaskConfigError(f"baseline.entry must be {expected}")
-    provenance = _mapping(baseline["provenance"], "baseline.provenance",
-                          {"source", "revision", "path", "license", "notes", "modifications", "code_objects"},
-                          {"source", "revision", "path", "license"})
+    provenance = _provenance(baseline["provenance"], "baseline.provenance", PROVENANCE_FIELDS)
     if "code_objects" in provenance:
         _validate_code_objects(provenance["code_objects"], baseline["language"])
-    for key in ("source", "revision", "license"):
-        _text(provenance[key], f"baseline.provenance.{key}")
-    paths = provenance["path"] if isinstance(provenance["path"], list) else [provenance["path"]]
-    if not paths:
-        raise TaskConfigError("baseline.provenance.path must name the upstream source")
-    for path in paths:
-        _text(path, "baseline.provenance.path")
+    if "pytorch_baseline" in obj:
+        if baseline["language"] == "pytorch":
+            raise TaskConfigError("pytorch_baseline accompanies a kernel-language baseline; this baseline is PyTorch")
+        if "distributed" in obj:
+            raise TaskConfigError("pytorch_baseline is timed on one GPU beside the baseline; a multi-GPU "
+                                  "(distributed) task cannot declare one")
+        secondary = _mapping(obj["pytorch_baseline"], "pytorch_baseline", {"entry", "provenance"},
+                             {"entry", "provenance"})
+        if secondary["entry"] != f"{PYTORCH_BASELINE_DIR}/kernel.py":
+            raise TaskConfigError(f"pytorch_baseline.entry must be {PYTORCH_BASELINE_DIR}/kernel.py")
+        _provenance(secondary["provenance"], "pytorch_baseline.provenance", PROVENANCE_FIELDS - {"code_objects"})
     for entry in (obj["reference"], interface.get("generator"), interface.get("layout")):
-        if entry is not None and entry["file"].startswith((BASELINE_DIR + "/", SOLUTION_DIR + "/")):
+        if entry is not None and entry["file"].startswith(
+                (BASELINE_DIR + "/", PYTORCH_BASELINE_DIR + "/", SOLUTION_DIR + "/")):
             raise TaskConfigError("reference, generator and layout live at the task root")
     checked = list(interface["outputs"]) + list(interface.get("mutable", []))
     _validate_compare(obj["compare"], checked, interface["outputs"], interface["inputs"])
@@ -983,6 +1003,11 @@ def validate_task_contract(raw: Any, workloads: Any, *, task_id: str, span_evide
             _text(platform.get("skip_reason"), "platform_support.skip_reason")
     if "timeout_s" in obj:
         _int(obj["timeout_s"], "timeout_s", 60)
+    if "performance_timeout_s" in obj:
+        _int(obj["performance_timeout_s"], "performance_timeout_s", 60)
+        if "distributed" in obj:
+            raise TaskConfigError("performance_timeout_s applies to single-GPU tasks; a multi-GPU (distributed) "
+                                  "task's rank launcher keeps timeout_s for every action")
     span = _validate_workloads(workloads, axes, var, interface["inputs"], span_evidence)
     for case in workloads["cases"]:
         symbols_values = case_symbols(interface, case["axes"],
@@ -1029,6 +1054,18 @@ def _unique_json(pairs):
 
 CODE_OBJECT_SUFFIX = ".co"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _provenance(value: Any, where: str, allowed: set[str]) -> dict:
+    provenance = _mapping(value, where, allowed, {"source", "revision", "path", "license"})
+    for key in ("source", "revision", "license"):
+        _text(provenance[key], f"{where}.{key}")
+    paths = provenance["path"] if isinstance(provenance["path"], list) else [provenance["path"]]
+    if not paths:
+        raise TaskConfigError(f"{where}.path must name the upstream source")
+    for path in paths:
+        _text(path, f"{where}.path")
+    return provenance
 
 
 def _validate_code_objects(declared, language: str) -> None:
@@ -1142,6 +1179,8 @@ def execution_config(task_file: Path, *, task_id: str, target_language: str) -> 
     contract = load_task_contract(task_file, task_id=task_id)
     files = package_files(Path(task_file).parent)
     required_files = [contract.baseline_entry, contract.raw["reference"]["file"], "workloads.json"]
+    if contract.pytorch_baseline_entry:
+        required_files.append(contract.pytorch_baseline_entry)
     if contract.performance_span:
         required_files.append(contract.performance_span["evidence"])
     for required in required_files:
@@ -1231,8 +1270,11 @@ def _candidate_document(contract: TaskContract, language: str) -> str:
              f"Write the implementation in `{SOLUTION_DIR}/`, the only editable directory. "
              f"The required implementation language is **{language}**. "
              f"The baseline to beat is `{contract.baseline_entry}` ({contract.baseline_language}); "
-             "it, the reference, the inputs and every other task file are read-only.", "",
-             "## Entry point", ""]
+             "it, the reference, the inputs and every other task file are read-only.", ""]
+    if contract.pytorch_baseline_entry:
+        lines += [f"`{contract.pytorch_baseline_entry}` is a PyTorch implementation of the same operator. It is "
+                  "timed beside the baseline for a second, reported speedup; the score uses the baseline.", ""]
+    lines += ["## Entry point", ""]
     if language == "hip":
         lines += [f"`{SOLUTION_DIR}/kernel.hip` registers exactly one op with this schema:", "",
                   "```cpp", "#define TORCH_LIBRARY_EXPAND(ns, m) TORCH_LIBRARY(ns, m)",

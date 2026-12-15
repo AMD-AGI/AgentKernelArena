@@ -51,11 +51,23 @@ As of 2026-11-27, no ROCm (TheRock) release up to and including 10.2 contains th
   and float16 (6144, 1536, 3072), to these kernels. At the first three, with two alternating input sets,
   `torch.matmul` returned wrong results in 13,818 of 13,824 calls in this image; the other three sizes were not run in
   this image. Other sizes use other kernels; PyTorch TunableOp can also select the affected kernels at other sizes.
-- **Kernel tasks are not affected.** For the 384 schema-v3 kernel tasks, a GPU scan of every reference at every
-  case found only float64 matrix products, which PyTorch sends to rocBLAS, not hipBLASLt. The QA calibration
-  probe evaluates references in float32, which selects none of the affected kernels. No task case has an affected
-  size. Candidates cannot call library GEMMs, baselines are vendored kernels, and AgentKernelArena does not enable
-  TunableOp.
+- **Kernel tasks with kernel baselines are not affected.** For the 384 schema-v3 kernel tasks, a GPU scan of every
+  reference at every case found only float64 matrix products, which PyTorch sends to rocBLAS, not hipBLASLt. The QA
+  calibration probe evaluates references in float32, which selects none of the affected kernels. No task case has
+  an affected size. Candidates cannot call library GEMMs, kernel-language baselines are vendored kernels, and
+  AgentKernelArena does not enable TunableOp.
+- **PyTorch baselines can be affected.** A PyTorch baseline (`baseline.language: pytorch`, or `pytorch_baseline/`
+  beside a kernel baseline) runs its bfloat16/float16 matrix products eagerly, through hipBLASLt, so a product of
+  one of the sizes above reaches the affected kernels. No check looks at GEMM sizes. What catches a wrong result
+  is the output check of the baseline roles: every call of the baseline's correctness action, and every timed call
+  of its performance action, is compared with the task's float64 reference. For an output with a
+  `baseline_relative` bound that comparison is only the baseline sanity rule: finite values and an SQNR of at
+  least `baseline_min_sqnr_db` (default 25 dB). For an output with any other bound it is that bound. A wrong
+  result inside the bound passes: stale values in a few rows of the output can keep the SQNR above 25 dB, and
+  under `baseline_relative` a baseline with a larger error also loosens every candidate's bound. When you write a
+  PyTorch baseline, check its matrix products' (M, N, K) at every case against the sizes above. A caught failure
+  fails a `baseline.language: pytorch` baseline's case; a `pytorch_baseline` failure only withdraws
+  `pytorch_baseline_speedup` (see [PyTorch baselines](../how-to/add-task.md#pytorch-baselines)).
 - **End-to-end serving tasks are not affected.** `qwen3_0_6b_sglang` and `qwen3_next_80b_sglang` run in their own
   locked ROCm 7.2.0 images (hipBLASLt `1.2.1.70200`), whose hipBLASLt library contains no kernel of the affected
   schedule. A Magpie catalog workload runs in the image its run config binds; a binding to an image with this
