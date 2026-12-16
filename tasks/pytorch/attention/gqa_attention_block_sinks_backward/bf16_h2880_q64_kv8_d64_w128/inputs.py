@@ -29,8 +29,11 @@ means over the output channels. Structure, through rotary pairs
 - edge heads: in 3 random key/value heads, pair 9 (period 198 positions) of the key reads u along a random angle and
   pair 9 of each of their 8 query heads reads u with a strength uniform on [1, 2] along an angle that makes the term
   A cos((128 - d) theta) of the distance d (A from 4 to 8) largest just past the window's far end;
-- marker heads: in one other key/value head, pair 27 of the key reads the massive channels (4 along the marker), and
-  the biases of 3 of its query heads read it with a strength that puts the marker's logit at 100 to 120.
+- marker heads: in one other key/value head, pair 27 of the key reads the massive channels (1 along the marker), and
+  the biases of 3 of its query heads read it with a strength that puts the marker's logit at 100 to 120. At this key
+  strength the marker pair's rows hold a few percent of the query projection's weight gradient and of the key
+  projection's; a larger key puts much of the former into those rows of the marker heads' group, where the other five
+  query heads' softmax rows saturate at a marker, and a smaller one does the same to the latter.
 """
 import math
 
@@ -65,7 +68,7 @@ EDGE_KEY = 2.0
 EDGE_QUERY = (1.0, 2.0)
 EDGE_PEAK = 128  # distance at which the edge term peaks
 MARKER_HEADS = 3
-MARKER_KEY = 4.0
+MARKER_KEY = 1.0
 MARKER_LOGIT = (100.0, 120.0)
 MARKER_CHANNELS = 3
 MARKER_NOISE = 0.01
@@ -125,9 +128,7 @@ def make_inputs(case, inputs, generator, device):
     group = heads // kv_heads
     scaling = ATTENTION_SCALING ** 2 * dim ** -0.5  # logit per unit of q.k before the rotation
 
-    # grad_out first, normal with standard deviation 2^-20 in float32 and rounded to bfloat16: the draw the evaluator's
-    # built-in normal distribution made before the 2026-12-10 recalibration fix-up moved it here, so that every other
-    # input is drawn from the same random stream as before.
+    # grad_out first, normal with standard deviation 2^-20 in float32 and rounded to bfloat16.
     grad_out = torch.randn((batch, length, hidden), generator=generator, device=device, dtype=torch.float32)
     grad_out.mul_(GRAD_OUT_STD)
     if case["id"].endswith("_hardtail"):

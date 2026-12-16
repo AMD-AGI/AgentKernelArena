@@ -155,13 +155,13 @@ baseline:
       leading batch axis of 1 that GptOssModel passes.
 compare:
   grad_hidden_states: {bound: sqnr, min_db: 30}
-  grad_q_proj_weight: {bound: sqnr, min_db: 26}
-  grad_q_proj_bias: {bound: sqnr, min_db: 22}
-  grad_k_proj_weight: {bound: sqnr, min_db: 26}
+  grad_q_proj_weight: {bound: sqnr, min_db: 30.5}
+  grad_q_proj_bias: {bound: sqnr, min_db: 29}
+  grad_k_proj_weight: {bound: sqnr, min_db: 29.5}
   grad_k_proj_bias: {bound: sqnr, min_db: 28}
   grad_v_proj_weight: {bound: sqnr, min_db: 33}
   grad_v_proj_bias: {bound: baseline_relative, k: 7}
-  grad_o_proj_weight: {bound: sqnr, min_db: 30}
+  grad_o_proj_weight: {bound: sqnr, min_db: 31}
   grad_o_proj_bias: {bound: baseline_relative}
   grad_sinks: {bound: baseline_relative, k: 8}
 workloads: workloads.json
