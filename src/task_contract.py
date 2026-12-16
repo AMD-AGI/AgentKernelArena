@@ -26,6 +26,8 @@ from .task_spec import TaskConfigError, relative_path, required_gpu_arches, vali
 
 TASK_FILE = "task.yaml"
 ROOFLINE_FILE = "roofline.json"
+# Files of a task package that no workspace holds: an agent is never given the roofline's times.
+WORKSPACE_EXCLUDED = (ROOFLINE_FILE,)
 SCHEMA_VERSION = 3
 TARGET_LANGUAGES = ("triton", "gluon", "hip", "flydsl", "asm")
 BASELINE_LANGUAGES = TARGET_LANGUAGES + ("tilelang", "pytorch")
@@ -228,6 +230,7 @@ class TaskContract:
         self.task_id = task_id
         self.performance_span = performance_span
         # The task's roofline.json (per performance case: estimate and hard lower bound), or None.
+        # Evaluator-side data: it is scored against, and no file of a workspace carries its times.
         self.roofline = roofline
 
     @property
@@ -370,8 +373,9 @@ class TaskContract:
                                 "source_owner": provenance["source"]},
             "candidate": candidate,
             "baseline": {"kind": "provided", "language": self.baseline_language,
+                         # roofline.json is not copied into a workspace (WORKSPACE_EXCLUDED).
                          "source_files": sorted(f for f in task_files
-                                                if f not in ("README.md", TASK_FILE)),
+                                                if f not in ("README.md", TASK_FILE, *WORKSPACE_EXCLUDED)),
                          "correctness_policy": "required"},
             "evaluation": {"runner": ["python3", "-m", f"{EVAL_DIR}.evaluate"],
                            "workloads": self.raw["workloads"],
@@ -393,8 +397,10 @@ class TaskContract:
             # Only weighted tasks carry the key, so unweighted configs and their digests are unchanged.
             config["contract"]["case_weights"] = self.case_weights
         if self.roofline is not None:
-            # Scoring reads the roofline from this record, never from the workspace copy of the file.
-            config["contract"]["roofline"] = deepcopy(self.roofline)
+            # Only that the task has a roofline, and which build of it. This record is written into
+            # the workspace; the times stay with the evaluator, which reads them from the task
+            # package (TaskSpec.roofline).
+            config["contract"]["roofline_version"] = self.roofline["version"]
         if "platform_support" in self.raw:
             config["platform_support"] = deepcopy(self.raw["platform_support"])
         return config
@@ -1189,6 +1195,11 @@ def package_files(root: Path) -> list[str]:
 
 
 def execution_config(task_file: Path, *, task_id: str, target_language: str) -> dict:
+    return resolve_execution(task_file, task_id=task_id, target_language=target_language)[1]
+
+
+def resolve_execution(task_file: Path, *, task_id: str, target_language: str) -> tuple[TaskContract, dict]:
+    """The validated contract of a task package and its execution configuration for one target language."""
     contract = load_task_contract(task_file, task_id=task_id)
     files = package_files(Path(task_file).parent)
     required_files = [contract.baseline_entry, contract.raw["reference"]["file"], "workloads.json"]
@@ -1199,7 +1210,7 @@ def execution_config(task_file: Path, *, task_id: str, target_language: str) -> 
     for required in required_files:
         if required not in files:
             raise TaskConfigError(f"Task package lacks {required}")
-    return contract.execution_config(target_language, files)
+    return contract, contract.execution_config(target_language, files)
 
 
 def _hip_type(declaration: dict, name: str, writes: dict) -> str:
@@ -1372,18 +1383,25 @@ def _candidate_document(contract: TaskContract, language: str) -> str:
 
 
 def _score_lines(contract: TaskContract, language: str) -> list[str]:
-    """How a task with a roofline is scored, for the candidate's instructions."""
+    """How a task with a roofline is scored, for the candidate's instructions.
+
+    The text states the objective and the rules that are the same for every task. It never states a
+    roofline time, or anything one could be computed from: those stay with the evaluator.
+    """
     if contract.roofline is None:
         return []
     blank = contract.initial_state(language) == "unimplemented"
+    arch = contract.roofline["arch"]
     lines = [
         "", "## Score", "",
-        f"`{ROOFLINE_FILE}` gives, for every performance case on {contract.roofline['arch']}, the time a "
-        "well-built kernel should reach (`estimate_us`) and a time no correct kernel can beat (`bound_us`), "
-        "in microseconds per timed call. A correct candidate is scored by how far it moves each case from "
-        "the baseline measured beside it toward those times, on a log scale: a case earns 0 at the "
-        "baseline's speed, 1 at the estimate and more than 1 only down to the bound. The task's progress is "
-        "the mean over the performance cases (weighted by the case weights, when the task has them), and "
+        "A candidate that fails compilation or correctness scores 0. A correct candidate is scored on speed "
+        "alone: the lower the time of each performance case, the higher the score. The final evaluation "
+        "times every performance case beside the baseline on the same GPU. A case earns 0 at the baseline's "
+        f"speed and 1 at an estimate of the time a well-built kernel can reach for that case on {arch}; the "
+        "scale is logarithmic in time, a faster case never earns less, and a case earns more than 1 only "
+        "down to a time no correct kernel can beat. These estimates are the evaluator's and are not given "
+        "to you: how much room a case has is for you to judge. The task's progress is the mean over the "
+        "performance cases (weighted by the case weights, when the task has them), and "
         + ("the score is 0.10 + 0.90 * that progress, at most 1." if blank
            else "the score is that progress, kept between 0 and 1."),
         "",
@@ -1391,18 +1409,14 @@ def _score_lines(contract: TaskContract, language: str) -> list[str]:
         "most 1.",
         "- The slowest case scales positive progress: it counts in full when that case runs at 0.95x of the "
         "baseline's speed or faster, and not at all at 0.80x or slower.",
-        "- A case whose baseline is already within 1.3x of the estimate is scored as if it had 1.3x of room.",
+        "- A case whose baseline is already within 1.3x of its estimate is scored as if it had 1.3x of room.",
     ]
-    if any(entry.get("data_dependent") for entry in contract.roofline["cases"].values()):
-        lines.append("- A case marked `data_dependent` does an amount of work that depends on the generated "
-                     "inputs, so its `bound_us` holds for typical inputs, not for every input.")
     if blank:
         lines.append("- This task starts from an empty template: a correct implementation scores 0.10 at the "
                      "baseline's speed. With negative progress the score is 0.10 * (1 + progress), at least 0.01.")
-    arch = contract.roofline["arch"]
     if required_gpu_arches(contract.raw.get("platform_support")) != (arch,):
         # The evaluator applies a roofline only on the architecture it names (src/score.py).
-        lines.append(f"- These times hold on {arch}. On another GPU architecture the roofline does not apply: "
+        lines.append(f"- The estimates hold on {arch}. On another GPU architecture they do not apply: "
                      "the score is the speedup score, by default max(0, 1 - 1.05 / speedup), with no base for "
                      "an empty template.")
     return lines
@@ -1445,9 +1459,20 @@ def render_workspace(task_root: Path, workspace: Path, *, task_id: str, target_l
 
     Returns the generated workspace-relative files. ``workspace`` already holds
     a verified copy of the task package; existing files are never overwritten.
+    The package's roofline is the one exception: no workspace holds it
+    (``WORKSPACE_EXCLUDED``), so a copy that came along with the package is
+    removed here, whoever made the copy.
     """
     task_root, workspace = Path(task_root), Path(workspace)
+    if workspace.resolve() == task_root.resolve():
+        raise TaskConfigError("A workspace is a copy of the task package, not the package itself")
     contract = load_task_contract(task_root / TASK_FILE, task_id=task_id)
+    for name in WORKSPACE_EXCLUDED:
+        stray = workspace / name
+        if stray.is_symlink() or stray.is_file():
+            stray.unlink()
+        elif stray.exists():
+            raise TaskConfigError(f"{name} in a workspace must be a file")
     files = package_files(task_root)
     config = contract.execution_config(target_language, files)
     generated = []

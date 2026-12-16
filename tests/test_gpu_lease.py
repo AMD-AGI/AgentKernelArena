@@ -783,7 +783,7 @@ def test_a_shared_run_leases_the_gpu_around_its_checks_and_tells_the_agent(lease
     def launcher(**kwargs):
         seen.update(rules=kwargs["eval_config"]["_gpu_sharing"], phase=lease.stats()["phase"],
                     lock_held=lease.stats()["lock_held"], credit=agent_time_budget.wait_credit(),
-                    credit_source=agent_time_budget._wait_seconds is not None)
+                    credit_source=bool(agent_time_budget._wait_sources))
         (Path(kwargs["workspace"]) / "kernel.py").write_text("def compute(): return 1 + 2\n")
 
     complete, workspace = run(tmp_path, package(tmp_path), launcher)
@@ -796,9 +796,12 @@ def test_a_shared_run_leases_the_gpu_around_its_checks_and_tells_the_agent(lease
     assert set(record["evaluations"]) == {"initial_validation", task.FINAL_EVALUATION}
     assert all(entry["audit"]["status"] == audit.CLEAN for entry in record["evaluations"].values())
     assert record["agent"]["audit"]["status"] == audit.CLEAN and record["agent"]["agent_leases"] == 0
+    # The agent queued for nothing; how its queue time would be split is part of the budget record.
+    assert report["agent_execution"]["budget"]["time"]["gpu_queue"] == {
+        "queued_s": 0.0, "credited_s": 0.0, "counted_s": 0.0, "signals": []}
     stats = lease.stats()
     assert stats["phase"] == FRAMEWORK and not stats["lock_held"] and stats["exclusive_acquisitions"] == 2
-    assert agent_time_budget._wait_seconds is None
+    assert agent_time_budget._wait_sources == ()
     assert (tmp_path / "run" / "gpu_lease" / "worker-0.jsonl").exists()
 
 

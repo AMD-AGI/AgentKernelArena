@@ -1,5 +1,10 @@
 # Copyright(C) [2026] Advanced Micro Devices, Inc. All rights reserved.
+import contextlib
+import logging
 import math
+import os
+import stat
+import uuid
 import yaml
 from pathlib import Path
 from statistics import median
@@ -127,6 +132,49 @@ def _clip(value: float, low: float, high: float) -> float:
     return min(high, max(low, value))
 
 
+class RooflineCaseMismatch(ValueError):
+    """The timing rounds and the roofline do not cover the same performance cases, each once."""
+
+
+def _paired_times(rounds: dict, roofline_cases: dict) -> dict:
+    """Per role, the case times of each paired performance process: the k-th baseline with the k-th candidate.
+
+    The progress score is a sum over the roofline's cases, so a case the roofline does not name
+    is not scored at all. A record that lost a case while the rounds still time it would therefore
+    be scored without that case, which raises the score when it was the slow one; and a process
+    that lists a case twice would be scored on the later of its two times. Both are refused.
+
+    Raises:
+        ValueError: a role has no performance process.
+        RooflineCaseMismatch: a process lists a case more than once, or the cases the paired
+            processes timed are not exactly the roofline's cases.
+    """
+    arms = {}
+    for role in ("baseline", "candidate"):
+        runs = rounds.get(role)
+        if not isinstance(runs, list) or not runs or any(not isinstance(run, list) for run in runs):
+            raise ValueError(f"Roofline scoring needs at least one {role} performance process")
+        arms[role] = []
+        for run in runs:
+            entries = [entry for entry in run if isinstance(entry, dict)]
+            times = {entry.get("id"): entry.get("ms") for entry in entries}
+            if len(times) != len(entries):
+                raise RooflineCaseMismatch(f"a {role} performance process lists a case more than once")
+            arms[role].append(times)
+    pairs = min(len(arms["baseline"]), len(arms["candidate"]))
+    arms = {role: runs[:pairs] for role, runs in arms.items()}
+    timed = {case_id for runs in arms.values() for run in runs for case_id in run}
+    if timed != set(roofline_cases):
+        # str(): a damaged report may hold IDs of several types, which do not sort.
+        only_timed, only_roofline = (sorted(str(case_id) for case_id in difference)
+                                     for difference in (timed - set(roofline_cases), set(roofline_cases) - timed))
+        raise RooflineCaseMismatch(
+            "the timing rounds and the roofline name different performance cases"
+            + (f"; timed without a roofline entry: {only_timed}" if only_timed else "")
+            + (f"; in the roofline and never timed: {only_roofline}" if only_roofline else ""))
+    return arms
+
+
 def roofline_progress(
     rounds: dict,
     roofline: dict,
@@ -168,18 +216,13 @@ def roofline_progress(
         roofline to be checked.
 
     Raises:
-        ValueError: The rounds do not cover the roofline's cases with valid paired times.
+        ValueError: The rounds do not cover the roofline's cases with valid paired times, or time
+            a case more than once in a process or a case the roofline does not name.
     """
     if not isinstance(rounds, dict) or not isinstance(roofline, dict):
         raise ValueError("Roofline scoring needs the interleaved rounds and the task's roofline")
-    arms = {}
-    for role in ("baseline", "candidate"):
-        runs = rounds.get(role)
-        if not isinstance(runs, list) or not runs or any(not isinstance(run, list) for run in runs):
-            raise ValueError(f"Roofline scoring needs at least one {role} performance process")
-        arms[role] = [{entry.get("id"): entry.get("ms") for entry in run if isinstance(entry, dict)}
-                      for run in runs]
-    pairs = min(len(arms["baseline"]), len(arms["candidate"]))
+    arms = _paired_times(rounds, roofline["cases"])
+    pairs = len(arms["baseline"])
     case_ids = list(roofline["cases"])
     if weights is not None and set(weights) != set(case_ids):
         raise ValueError("Case weights and the roofline name different performance cases")
@@ -233,9 +276,129 @@ def roofline_for_arch(roofline: dict | None, gpu_arch: str | None) -> dict | Non
     return roofline
 
 
+# The score_method of a report scored by progress toward the task's roofline.
+ROOFLINE_PROGRESS = "roofline_progress"
+
+
+def publish_report(path: Path, text: str | bytes) -> None:
+    """Put a final report at ``path`` as a new file of the framework's own, never through what is there.
+
+    A workspace is the agent's to write, and the report holds the task's roofline and the score.
+    Opening the path for writing writes through whatever was left at it: a symlink sends the text
+    to the file it names, and a hard link goes on showing it under its other name after the report
+    has been taken out of the workspace for a resumed agent. The text therefore goes into a new
+    file beside the path, which is then renamed over it: a symlink at the path is replaced, not
+    followed, and another name of the earlier file keeps the earlier content only. A reader sees
+    the earlier report or the new one, never a part of one.
+
+    Every file the final evaluation leaves in a workspace is put there this way (the performance
+    records and the plots too, the latter as ``bytes``): opening a pipe left at such a path would
+    also hold the worker until something read from it.
+    """
+    path = Path(path)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    # The mode an ordinary open() gives; O_EXCL and O_NOFOLLOW refuse anything already at the name.
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o666)
+    try:
+        binary = isinstance(text, bytes)
+        with os.fdopen(descriptor, "wb" if binary else "w", encoding=None if binary else "utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        # The text holds the roofline: it does not stay in the workspace under another name.
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+# No report the framework writes comes near this size: a larger file at a report's path is not one.
+REPORT_SIZE_LIMIT = 64 * 1024 * 1024
+
+
+def read_report(path: Path) -> tuple[dict | None, str | None]:
+    """The mapping in the YAML file at ``path``, read as a file the agent may have put there.
+
+    A workspace is the agent's to write. Opening a path in it the ordinary way follows a symlink
+    to any file the framework can read, waits on a pipe until something writes to it, and reads a
+    file of any size. The path is therefore opened without following a link and without waiting,
+    and only a regular file of at most REPORT_SIZE_LIMIT bytes is read.
+
+    Returns:
+        ``(report, None)`` for a usable report; ``(None, None)`` where nothing is at the path; and
+        ``(None, problem)`` for anything else there, with why it is not a usable report.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        # A symbolic link among them: O_NOFOLLOW refuses it (ELOOP).
+        return None, f"it cannot be opened ({exc.strerror or type(exc).__name__})"
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode):
+            return None, "it is not a regular file"
+        if status.st_size > REPORT_SIZE_LIMIT:
+            return None, f"it is larger than {REPORT_SIZE_LIMIT} bytes"
+        # One byte more than the limit, whatever size the file had a moment ago: it may still grow.
+        chunks, wanted = [], REPORT_SIZE_LIMIT + 1
+        while wanted > 0:
+            chunk = os.read(descriptor, min(wanted, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            wanted -= len(chunk)
+    except OSError as exc:
+        return None, f"it cannot be read ({exc.strerror or type(exc).__name__})"
+    finally:
+        os.close(descriptor)
+    if wanted <= 0:
+        return None, f"it is larger than {REPORT_SIZE_LIMIT} bytes"
+    try:
+        report = yaml.safe_load(b"".join(chunks))
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        # RecursionError: nested deeper than the parser goes, which no report of the framework is.
+        return None, f"it is not YAML ({type(exc).__name__})"
+    if not isinstance(report, dict):
+        return None, "it does not hold a mapping"
+    return report, None
+
+
+def _roofline_problem(roofline, rounds=None) -> str | None:
+    """Why a report's roofline record cannot be scored against; None for a usable record.
+
+    A usable record is a valid one that names exactly the cases the report's timing rounds timed
+    (``_paired_times``). A report without rounds measured nothing, and rounds the evaluator would
+    not write are refused by ``roofline_progress``: neither is judged here.
+    """
+    if roofline is None:
+        return "the report holds no roofline"
+    from .task_spec import validate_roofline
+    try:
+        validate_roofline(roofline, "roofline")
+    except ValueError as exc:
+        return str(exc)
+    if isinstance(rounds, dict):
+        try:
+            _paired_times(rounds, roofline["cases"])
+        except RooflineCaseMismatch as exc:
+            return str(exc)
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
 def task_result_scoring(workspace_path: str) -> float:
     """
     Read task_result.yaml from workspace, calculate score, and append it to the file.
+
+    The method follows what the report records, not what it still holds: a report that names
+    ``roofline_progress`` as its ``score_method``, or holds a roofline, is scored by progress or
+    not at all. Without a usable roofline record it scores 0 with a ``framework_error`` and keeps
+    the method, so a report that lost or damaged its roofline never gets the speedup score instead.
+    A roofline that no longer names exactly the cases the report's rounds timed is such a record.
 
     Args:
         workspace_path: Path to the workspace directory containing task_result.yaml
@@ -244,19 +407,21 @@ def task_result_scoring(workspace_path: str) -> float:
         float: Calculated score
 
     Raises:
-        FileNotFoundError: If task_result.yaml doesn't exist
+        FileNotFoundError: If task_result.yaml doesn't exist, or what is at its path is not a
+            usable report (``read_report``): a link, a pipe, an oversized file, no YAML mapping.
+            Nothing is scored or written then.
         KeyError: If required fields are missing from the YAML
     """
     workspace = Path(workspace_path)
     result_file = workspace / "task_result.yaml"
 
-    # Check if file exists
-    if not result_file.exists():
-        raise FileNotFoundError(f"task_result.yaml not found in {workspace_path}")
-
-    # Read the YAML file
-    with open(result_file, 'r') as f:
-        result_data = yaml.safe_load(f)
+    # Read the YAML file as one the agent may have left: never through a link, never waiting on a pipe.
+    result_data, unusable = read_report(result_file)
+    if result_data is None:
+        if unusable is None:
+            raise FileNotFoundError(f"task_result.yaml not found in {workspace_path}")
+        logging.getLogger(__name__).warning("No usable task_result.yaml in %s: %s", workspace_path, unusable)
+        raise FileNotFoundError(f"No usable task_result.yaml in {workspace_path}: {unusable}")
 
     # Extract required fields
     pass_compilation = result_data.get('pass_compilation', False)
@@ -280,9 +445,9 @@ def task_result_scoring(workspace_path: str) -> float:
     # holds a digest of the whole report, so a new field would make a finished task look unfinished.
     scored_before_score_method = 'score' in result_data and 'score_method' not in result_data
     roofline = result_data.get('roofline')
-    if roofline is None:
-        # No roofline (a serving task, a kernel task that ships none, another GPU architecture, or a
-        # report from before tasks had rooflines): the speedup score.
+    if roofline is None and result_data.get('score_method') != ROOFLINE_PROGRESS:
+        # No roofline and no record of one (a serving task, a kernel task that ships none, another
+        # GPU architecture, or a report from before tasks had rooflines): the speedup score.
         calculated_score = score(
             pass_compilation=pass_compilation,
             pass_correctness=pass_correctness,
@@ -299,7 +464,16 @@ def task_result_scoring(workspace_path: str) -> float:
         # (the evaluator then reports no positive speedup) scores zero.
         calculated_score = 0.0
         detail = None
-        if pass_compilation and pass_correctness and resolve_speedup_ratio(
+        problem = _roofline_problem(roofline, result_data.get('interleaved_rounds'))
+        if problem is not None:
+            # Fail closed. The report is scored against a roofline it does not hold in a usable
+            # form (the evaluator could not read it, or the report was cut or changed since): the
+            # speedup formula is not a substitute, whatever speedup the report states. Nor is a
+            # progress score over the cases that a cut record still names.
+            result_data['framework_error'] = result_data.get('framework_error') or (
+                f"The report is scored by roofline progress and holds no usable roofline ({problem}); "
+                "it scores 0 and is not scored by speedup instead")
+        elif pass_compilation and pass_correctness and resolve_speedup_ratio(
                 speedup_ratio=speedup_ratio, benchmark_method_consistent=benchmark_method_consistent) > 0:
             try:
                 detail = roofline_progress(
@@ -308,7 +482,10 @@ def task_result_scoring(workspace_path: str) -> float:
                 calculated_score = detail.pop('score')
             except ValueError as exc:
                 detail = {'error': str(exc)}
-        result_data['score_method'] = 'roofline_progress'
+            except (ArithmeticError, KeyError, TypeError) as exc:
+                # Rounds or case weights that are not what the evaluator writes: no score from them.
+                calculated_score, detail = 0.0, {'error': f"{type(exc).__name__}: {exc}"}
+        result_data['score_method'] = ROOFLINE_PROGRESS
         if detail is None:
             result_data.pop('roofline_score', None)
         else:
@@ -317,8 +494,7 @@ def task_result_scoring(workspace_path: str) -> float:
     # Add score to the data
     result_data['score'] = calculated_score
 
-    # Write back to the YAML file
-    with open(result_file, 'w') as f:
-        yaml.dump(result_data, f, default_flow_style=False, sort_keys=False)
+    # Write back as a new file: never through a link at the report's path (publish_report).
+    publish_report(result_file, yaml.dump(result_data, default_flow_style=False, sort_keys=False))
 
     return calculated_score

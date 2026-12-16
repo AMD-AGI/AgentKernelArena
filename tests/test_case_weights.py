@@ -209,8 +209,9 @@ def test_unweighted_tasks_serialize_as_before():
             assert config["contract"]["case_weights"] == contract.case_weights, task_id
             continue
         config = contract.execution_config(language, package_files(task_file.parent))
-        # A multi-GPU task also records its world size, for the scheduler; every task its roofline.
-        expected = CONTRACT_KEYS | {"roofline"} | ({"world_size"} if contract.distributed else set())
+        # A multi-GPU task also records its world size, for the scheduler; every task the version of
+        # its roofline (never the roofline's times).
+        expected = CONTRACT_KEYS | {"roofline_version"} | ({"world_size"} if contract.distributed else set())
         assert set(config["contract"]) == expected, task_id
         assert all(set(case) == CASE_KEYS for case in contract.resolved_contract(language)["cases"]), task_id
         assert TaskSpec.from_mapping(config, task_id=task_id).case_weights is None

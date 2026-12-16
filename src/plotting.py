@@ -2,6 +2,7 @@
 """
 Plotting utilities for visualizing baseline vs optimized performance.
 """
+import io
 import logging
 import math
 from pathlib import Path
@@ -11,6 +12,7 @@ matplotlib.use('Agg')  # Use non-interactive backend
 import matplotlib.pyplot as plt
 import numpy as np
 
+from .score import publish_report
 from .testcases import (
     TestCaseResult,
     analyze_benchmark_method_consistency,
@@ -103,6 +105,18 @@ def create_test_case_details(case: TestCaseResult) -> str:
         return ", ".join(param_names)
     else:
         return "No parameters"
+
+
+def _save_figure(plot_file: Path, save_format: str) -> None:
+    """Put the current figure at ``plot_file`` as a new file, never through what is at that path.
+
+    The plots go into the workspace, which is the agent's to write. Saving to the path would
+    write through a link left there and wait on a pipe: the image is rendered in memory and put
+    in place like the reports (publish_report).
+    """
+    image = io.BytesIO()
+    plt.savefig(image, format=save_format, dpi=150, bbox_inches='tight')
+    publish_report(plot_file, image.getvalue())
 
 
 def plot_performance_comparison(
@@ -263,7 +277,7 @@ def plot_performance_comparison(
     
     plt.tight_layout(rect=[0, bottom_margin, 1, 0.98])
     plot_file1 = workspace / f'performance_execution_time.{save_format}'
-    plt.savefig(plot_file1, dpi=150, bbox_inches='tight')
+    _save_figure(plot_file1, save_format)
     plt.close()
     log.info(f"Saved execution time plot to {plot_file1}")
     
@@ -296,7 +310,7 @@ def plot_performance_comparison(
     
     plt.tight_layout(rect=[0, bottom_margin, 1, 0.98])
     plot_file2 = workspace / f'performance_speedup.{save_format}'
-    plt.savefig(plot_file2, dpi=150, bbox_inches='tight')
+    _save_figure(plot_file2, save_format)
     plt.close()
     log.info(f"Saved speedup plot to {plot_file2}")
     

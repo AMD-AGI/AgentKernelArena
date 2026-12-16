@@ -6,7 +6,13 @@ reasoning_effort: max
 protocol: chat-completions
 # null uses DEEPSEEK_BASE_URL, then the protocol's official endpoint.
 base_url: null
-max_tokens: 32768
+# The header an endpoint takes the API key in, when it is not the one the CLI sends: an
+# API-management front end that accepts only its own key header. null sends the CLI's header.
+api_key_header: null
+# Output limit of one response, reasoning included; not a run budget. A response that reaches it
+# ends the turn without a tool call and the session in an error, so keep it above what the model
+# reasons for at the chosen reasoning_effort and within the endpoint's own output limit.
+max_tokens: 163840
 max_iterations: 9
 timeout_seconds: 3600
 python_path: null

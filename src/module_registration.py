@@ -15,6 +15,7 @@ class AgentType(Enum):
     CLAUDE_CODE = "claude_code"
     CODEX = "codex"
     DEEPSEEK_HARNESS = "deepseek_harness"
+    QWEN_CODE = "qwen_code"
     QA_AUDITOR = "qa_auditor"
     GEAK = "geak"
     FORGE = "forge"
@@ -72,6 +73,8 @@ def load_agent_launcher(agent_type: AgentType, logger: logging.Logger) -> Callab
             from agents.codex import launch_agent  # noqa: F401
         elif agent_type == AgentType.DEEPSEEK_HARNESS:
             from agents.deepseek_harness import launch_agent  # noqa: F401
+        elif agent_type == AgentType.QWEN_CODE:
+            from agents.qwen_code import launch_agent  # noqa: F401
         elif agent_type == AgentType.QA_AUDITOR:
             from agents.qa_auditor import launch_agent  # noqa: F401
         elif agent_type == AgentType.GEAK:
@@ -116,7 +119,8 @@ def load_post_processing_handler(agent_type: AgentType, logger: logging.Logger) 
         logger.info(f"Using audit_post_processing for agent: {agent_name}")
         return audit_post_processing
     elif agent_type in [AgentType.CURSOR, AgentType.GROK_BUILD, AgentType.CLAUDE_CODE, AgentType.CODEX,
-                        AgentType.DEEPSEEK_HARNESS, AgentType.GEAK, AgentType.FORGE, AgentType.EVAL_ONLY]:
+                        AgentType.DEEPSEEK_HARNESS, AgentType.QWEN_CODE, AgentType.GEAK, AgentType.FORGE,
+                        AgentType.EVAL_ONLY]:
         logger.info(f"Using general_post_processing for agent: {agent_name}")
         return general_post_processing
     else:
@@ -143,7 +147,7 @@ def load_prompt_builder(agent_type: AgentType, logger: logging.Logger) -> Callab
 
     # Map agents to their prompt builder functions
     if agent_type in [AgentType.CURSOR, AgentType.GROK_BUILD, AgentType.CLAUDE_CODE, AgentType.CODEX,
-                      AgentType.DEEPSEEK_HARNESS]:
+                      AgentType.DEEPSEEK_HARNESS, AgentType.QWEN_CODE]:
         logger.info(f"Using standard prompt_builder for agent: {agent_name}")
         return prompt_builder
     else:

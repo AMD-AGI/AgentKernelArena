@@ -38,13 +38,28 @@ def open_budget(path: Path, policy: dict | None) -> dict | None:
     return record
 
 
+def search_seconds_left(record: dict | None) -> int | None:
+    """Wall-clock seconds left for the agent's search before the final evaluation reserve.
+
+    ``None`` for a run without a wall-time budget; raises ``TimeoutError`` when nothing is left.
+    """
+    if record is None:
+        return None
+    remaining = int(record["deadline_epoch"] - time.time() - record.get("effective_reserve_s", record["policy"]["final_evaluation_reserve_s"]))
+    if remaining <= 0:
+        raise TimeoutError("Search budget exhausted; final evaluation reserve reached")
+    return remaining
+
+
 def agent_budget(config: dict, record: dict | None) -> dict:
-    """Run-level explicit timeout can tighten the budget; template defaults cannot."""
+    """Run-level explicit timeout can tighten the budget; template defaults cannot.
+
+    The session timeout of an ``iterations`` agent. A ``limits`` agent keeps its agent-time limit
+    apart from the wall-time budget (``src/tools/agent_time_budget.py``).
+    """
     result = {**config, "agent": dict(config.get("agent", {}))}
-    if record is not None:
-        remaining = int(record["deadline_epoch"] - time.time() - record.get("effective_reserve_s", record["policy"]["final_evaluation_reserve_s"]))
-        if remaining <= 0:
-            raise TimeoutError("Search budget exhausted; final evaluation reserve reached")
+    remaining = search_seconds_left(record)
+    if remaining is not None:
         explicit = result["agent"].get("timeout_seconds")
         if explicit is not None and (type(explicit) is not int or explicit <= 0):
             raise ValueError("agent.timeout_seconds must be a positive integer")

@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple, Dict, Any, Mapping
 from dataclasses import dataclass
 
+from .score import publish_report, read_report
+
 
 @dataclass
 class TestCaseResult:
@@ -377,8 +379,9 @@ def save_performance_results(
         results['test_cases'].append(case_dict)
     
     output_file = workspace / filename
-    with open(output_file, 'w') as f:
-        yaml.dump(results, f, default_flow_style=False, sort_keys=False)
+    # A new file renamed into place: the workspace is the agent's to write, and a link left at this
+    # path would send the text elsewhere, a pipe would hold the worker (publish_report).
+    publish_report(output_file, yaml.dump(results, default_flow_style=False, sort_keys=False))
     
     log.info(f"Saved {len(test_cases)} test case(s) to {output_file}")
 
@@ -402,14 +405,14 @@ def load_performance_results(
     log = logger or logging.getLogger(__name__)
     input_file = workspace / filename
     
-    if not input_file.exists():
-        log.warning(f"Performance results file not found: {input_file}")
+    # Read as a file the agent may have left: never through a link, never waiting on a pipe.
+    data, unusable = read_report(input_file)
+    if data is None:
+        log.warning(f"Performance results file not found: {input_file}" if unusable is None
+                    else f"Performance results file {input_file} is not usable: {unusable}")
         return []
     
     try:
-        with open(input_file, 'r') as f:
-            data = yaml.safe_load(f)
-        
         test_cases = []
         for case_dict in data.get('test_cases', []):
             test_cases.append(TestCaseResult(

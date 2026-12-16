@@ -1,0 +1,10 @@
+# Qwen Code on MI355X (gfx950). See agents/qwen_code/README.md.
+# The model's endpoint is read from QWEN_BASE_URL unless agent.base_url names it here.
+agent:
+  template: qwen_code
+target_language: triton   # triton | gluon | hip | flydsl
+tasks:
+  - triton/normalization/rms_norm/bf16_h8192
+target_gpu_model: MI355X
+log_directory: logs
+workspace_directory_prefix: workspace

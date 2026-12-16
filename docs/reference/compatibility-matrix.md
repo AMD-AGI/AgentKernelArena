@@ -57,7 +57,7 @@ The following software versions are required or verified.
 | RDNA4 runtime image | [Versioned `rocm/vllm` base and layout adapter](https://github.com/AMD-AGI/AgentKernelArena/blob/main/docker/rdna4/Dockerfile) | Used for `gfx1201` and the Radeon PRO W7900 (`gfx1100`). Default image builds on first use if missing; `make docker-build-rdna4` prebuilds or rebuilds it. Image overrides, including `AKA_DOCKER_IMAGE_GFX1100`, disable automatic builds; see the [runtime guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/docker/rdna4/README.md). |
 | Python for GPU experiments | Provided by the qualified task runtime image | Task-specific qualification applies; older images do not support every retained task. |
 | Python for the full repository CPU/source audit | CPython 3.12 | The complete source set requires 3.12 syntax, and migration AST fingerprints are pinned to this minor version. Use full Git history; see [contributor verification](https://github.com/AMD-AGI/AgentKernelArena/blob/main/CONTRIBUTING.md#testing-and-verification). |
-| Node.js and npm | Node.js 22+ for Claude Code's npm installation; Node.js 24 for DeepSeek Harness | Required on the host for npm-installed agent CLIs; DeepSeek uses a dedicated prefix. |
+| Node.js and npm | Node.js 22+ for Claude Code's npm installation and for Qwen Code; Node.js 24 for DeepSeek Harness | Required on the host for npm-installed agent CLIs; DeepSeek uses a dedicated prefix. |
 | PyTorch | ROCm build bundled in the image | Provided by the selected runtime image. |
 | Triton | Bundled with the image's ROCm PyTorch | Required for `target_language: triton` and `gluon` and for Triton baselines. |
 | AITER | Source installation bundled in the pinned `gfx950` image | Required by AITER-backed task oracles and kernels. Distribution metadata alone may not identify a source installation; retain the image identity and materialized source hashes. |
@@ -109,6 +109,7 @@ The following templates are selectable in the current `AgentType` registry. See
 | `claude_code` | Native/local or npm-installed Claude Code CLI and host login state. |
 | `codex` | Codex CLI and host login state. |
 | `deepseek_harness` | Dedicated Node.js 24 prefix with the `dsh` version pinned in [agent_config.yaml](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/agent_config.yaml), plus `DEEPSEEK_API_KEY`; see [setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md). |
+| `qwen_code` | Node.js 22+ prefix with the `qwen` version pinned in [agent_config.yaml](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/agent_config.yaml), plus a Chat Completions endpoint that serves the model (`QWEN_BASE_URL` or `agent.base_url`; `QWEN_API_KEY` only where the endpoint asks for a key); see [setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md). |
 | `forge` | Pinned KernelForge engine and selected backend/provider, on schema-v3 tasks with target language `triton`, `gluon`, `hip`, `flydsl` or `asm` (`asm` runs on KernelForge's `assembly` backend and only optimizes a verified candidate that has `.s` sources; an unsupported language, baseline or starting state fails closed); see the [Forge guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/forge/README.md). |
 | `geak` | Pinned GEAK checkout, Claude Code Workflow support and SDK, on schema-v3 tasks with target language `triton`, `gluon`, `hip` or `flydsl` (Gluon has not yet run through GEAK on a GPU); see the [GEAK guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/geak/README.md). |
 | `geak_v4` | Registry alias for `geak`; uses the same launcher, configuration and Workflow runtime. |
@@ -128,6 +129,10 @@ to the recorded task, candidate, and runtime; earlier HIP GELU and Triton RMSNor
 observations predate that rebase.
 Its MI300 example, RDNA4 execution, and multi-GPU scheduling have not yet been
 validated on hardware.
+
+Qwen Code has no recorded qualification yet: its integration is covered by
+offline tests with a fake CLI, and no run with the real CLI or on GPU hardware
+has been recorded.
 
 ## Model providers
 

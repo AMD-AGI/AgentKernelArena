@@ -32,30 +32,60 @@ def _validate(raw, workloads, roofline):
     return validate_task_contract(raw, workloads, task_id=PILOT_ID, roofline=roofline)
 
 
-def test_a_roofline_resolves_into_the_execution_spec():
+def test_the_execution_spec_names_the_roofline_and_never_holds_its_times():
     raw, workloads, timed, roofline = _parts()
     roofline["cases"][timed[0]]["data_dependent"] = True
     # The file may list the cases in any order; the record follows workloads.json.
     shuffled = dict(roofline, cases=dict(reversed(list(roofline["cases"].items()))))
     contract = _validate(raw, workloads, shuffled)
     assert contract.roofline == roofline and list(contract.roofline["cases"]) == timed
+    # The execution record is written into the workspace and the agent's context files.
     config = contract.execution_config("hip", ["task.yaml", "workloads.json", ROOFLINE_FILE])
-    assert config["contract"]["roofline"] == roofline
-    assert ROOFLINE_FILE in config["baseline"]["source_files"]          # read-only for the candidate
+    assert config["contract"]["roofline_version"] == "test.1" and "roofline" not in config["contract"]
+    assert ROOFLINE_FILE not in config["baseline"]["source_files"]      # no workspace holds the file
+    assert not any(word in json.dumps(config) for word in ("estimate_us", "bound_us", "data_dependent"))
     spec = TaskSpec.from_mapping(config, task_id=PILOT_ID)
-    assert spec.roofline == roofline
-    assert TaskSpec.from_mapping(spec.to_mapping(), task_id=PILOT_ID).roofline == roofline
-    spec.roofline["cases"].clear()                                      # a copy
-    assert spec.roofline == roofline
+    assert spec.roofline_version == "test.1"
+    with pytest.raises(TaskConfigError, match="load the task from its package"):
+        spec.roofline                                                   # known to exist, not held: no None
+    held = spec.with_roofline(contract.roofline)
+    assert held.roofline == roofline
+    assert held.to_mapping() == spec.to_mapping()                       # the times never enter the record
+    assert "estimate_us" not in json.dumps(held.to_mapping())
+    assert "estimate_us" not in repr(held)
+    held.roofline["cases"].clear()                                      # a copy
+    assert held.roofline == roofline
+    with pytest.raises(TaskConfigError, match="provides no roofline"):
+        spec.with_roofline(None)
+    with pytest.raises(TaskConfigError, match="version"):
+        spec.with_roofline(dict(roofline, version="test.2"))
+    with pytest.raises(TaskConfigError, match="missing fields"):
+        spec.with_roofline({"schema": ROOFLINE_SCHEMA})
 
 
 def test_a_task_without_a_roofline_keeps_its_execution_spec():
-    raw, workloads, _, _ = _parts()
+    raw, workloads, _, roofline = _parts()
     contract = _validate(raw, workloads, None)
     assert contract.roofline is None
     config = contract.execution_config("triton", ["task.yaml", "workloads.json"])
-    assert "roofline" not in config["contract"]
-    assert TaskSpec.from_mapping(config, task_id=PILOT_ID).roofline is None
+    assert "roofline" not in config["contract"] and "roofline_version" not in config["contract"]
+    spec = TaskSpec.from_mapping(config, task_id=PILOT_ID)
+    assert spec.roofline is None and spec.roofline_version is None
+    assert spec.with_roofline(None) is spec
+    with pytest.raises(TaskConfigError, match="version"):
+        spec.with_roofline(roofline)                                    # a record the task does not name
+
+
+def test_the_loader_attaches_the_package_record():
+    """The evaluator's copy comes from the task package; nothing rebuilt from the record has it."""
+    spec = load_task_spec(PILOT / "task.yaml", task_id=PILOT_ID, target_language="hip")
+    record = load_task_contract(PILOT / "task.yaml", task_id=PILOT_ID).roofline
+    assert spec.roofline == record and spec.roofline_version == record["version"]
+    assert spec.contract["roofline_version"] == record["version"] and "roofline" not in spec.contract
+    rebuilt = TaskSpec.from_mapping(spec.to_mapping(), task_id=PILOT_ID)
+    assert rebuilt.to_mapping() == spec.to_mapping()
+    with pytest.raises(TaskConfigError, match="load the task from its package"):
+        rebuilt.roofline
 
 
 def _edit(path, value):
@@ -118,11 +148,15 @@ def test_a_bound_equal_to_the_estimate_is_valid():
     assert _validate(raw, workloads, roofline).roofline["cases"][timed[0]]["bound_us"] == 10
 
 
-def test_task_spec_rejects_a_malformed_roofline_record():
+def test_task_spec_rejects_a_roofline_in_the_execution_record():
     spec = load_task_spec(PILOT / "task.yaml", task_id=PILOT_ID, target_language="hip")
     mapping = spec.to_mapping()
-    mapping["contract"]["roofline"] = {"schema": ROOFLINE_SCHEMA}
-    with pytest.raises(TaskConfigError, match="missing fields"):
+    mapping["contract"]["roofline"] = spec.roofline                     # the times are not part of the record
+    with pytest.raises(TaskConfigError, match="roofline"):
+        TaskSpec.from_mapping(mapping, task_id=PILOT_ID)
+    mapping = spec.to_mapping()
+    mapping["contract"]["roofline_version"] = ""
+    with pytest.raises(TaskConfigError, match="roofline_version"):
         TaskSpec.from_mapping(mapping, task_id=PILOT_ID)
     with pytest.raises(TaskConfigError, match="mapping"):
         validate_roofline([])
@@ -176,12 +210,17 @@ def test_the_candidate_instructions_explain_the_score(tmp_path, language, blank)
     shutil.copytree(PILOT, workspace)
     render_workspace(PILOT, workspace, task_id=PILOT_ID, target_language=language)
     document = (workspace / "_aka_eval/CANDIDATE.md").read_text()
-    assert "## Score" in document and "`roofline.json`" in document and "gfx950" in document
+    assert "## Score" in document and "gfx950" in document
+    # The objective is stated; the times it is measured against are not, nor where they live.
+    assert "the lower the time of each performance case, the higher the score" in document
+    assert "These estimates are the evaluator's and are not given to you" in document
+    assert not any(word in document for word in ("roofline", "estimate_us", "bound_us", "data_dependent"))
     assert ("starts from an empty template" in document) is blank
     assert ("the score is 0.10 + 0.90 * that progress, at most 1." in document) is blank
     assert ("the score is that progress, kept between 0 and 1." in document) is not blank
-    assert "`data_dependent`" not in document and "On another GPU architecture" not in document
-    assert (workspace / ROOFLINE_FILE).read_bytes() == (PILOT / ROOFLINE_FILE).read_bytes()
+    assert "On another GPU architecture" not in document
+    assert not (workspace / ROOFLINE_FILE).exists()                     # the copy that came with the package
+    assert (PILOT / ROOFLINE_FILE).is_file()
 
     # A task that may also run on another architecture says which score applies there.
     wider = _package(tmp_path / "wider", json.dumps(_parts()[3]))
@@ -191,17 +230,17 @@ def test_the_candidate_instructions_explain_the_score(tmp_path, language, blank)
     workspace = tmp_path / "wider_ws"
     shutil.copytree(wider, workspace)
     render_workspace(wider, workspace, task_id=PILOT_ID, target_language=language)
-    assert ("On another GPU architecture the roofline does not apply"
+    assert ("On another GPU architecture they do not apply: the score is the speedup score"
             in (workspace / "_aka_eval/CANDIDATE.md").read_text())
 
-    # A task with cases whose work varies with the inputs explains the mark.
+    # Which cases are marked data_dependent is part of the roofline, so the instructions do not say.
     _, _, timed, roofline = _parts()
     roofline["cases"][timed[0]]["data_dependent"] = True
     marked = _package(tmp_path / "marked", json.dumps(roofline))
     workspace = tmp_path / "marked_ws"
     shutil.copytree(marked, workspace)
     render_workspace(marked, workspace, task_id=PILOT_ID, target_language=language)
-    assert "A case marked `data_dependent`" in (workspace / "_aka_eval/CANDIDATE.md").read_text()
+    assert (workspace / "_aka_eval/CANDIDATE.md").read_text() == document
 
     bare = _package(tmp_path)
     workspace = tmp_path / "bare_ws"

@@ -26,6 +26,7 @@ ships quickstarts and specialized examples, including:
 | `example_configs/quickstart_claude_mi300a.yaml` | Claude Code RMSNorm task with the MI300A hardware profile (`gfx942`). |
 | `example_configs/quickstart_claude_mi355x.yaml` | One Claude Code RMSNorm task on MI355X (`gfx950`). |
 | `example_configs/benchmark_cursor_mi355x.yaml` | Cursor Agent over a whole task category on MI355X; use only after installing and authenticating Cursor Agent. |
+| `example_configs/benchmark_limits_mi355x.yaml` | The comparison protocol on MI355X: [`budget_mode: limits`](agents.md#agent-budgets) with the standard limits and two agents per GPU, over the Triton tasks. |
 | `example_configs/evaluation_tools_advisory_mi355x.yaml` | Template with an explicit, disabled `evaluation_tools` section for task-declared adapters on `gfx950`. Schema-v3 runs need no section: the default sanitizers run without one. |
 | `example_configs/qa_audit_all_mi355x.yaml` | [QA audit](qa-auditor.md) of every task on MI355X. |
 | `example_configs/eval_only_mi355x.yaml` | Evaluate given implementation files on MI355X without an agent; see [Evaluate a given implementation](evaluate-solution.md). |
@@ -291,6 +292,11 @@ seccomp, private IPC and bridge network instead of elevated capabilities and hos
 namespaces. Profilers or agents requiring those privileges need separate runtime
 qualification. The default remains the existing privileged mode. This option alone
 does not make mounted repositories or credentials a security sandbox.
+
+Worker containers run with core dumps switched off (`--ulimit core=1` and
+`HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`). After a GPU fault the runtime would
+otherwise write the device memory out as a core file, hundreds of GB per card,
+and fill the host's system disk.
 
 ## Read the results
 

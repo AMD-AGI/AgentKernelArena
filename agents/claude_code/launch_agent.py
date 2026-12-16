@@ -25,8 +25,8 @@ from src.runtime_env import PYTHON_ENV_VAR, build_subprocess_env
 from src.tools import agent_token_budget
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, resumes_sessions,
-    run_sessions, wait_for_process,
+    SessionOutcome, generation_signal, open_ended_guidance, raise_for_sessions, resolve_budget_mode,
+    resumes_sessions, run_sessions, wait_for_process,
 )
 
 # How the CLI words a session that ended because it could not sign in (its error reference, "Authentication").
@@ -39,7 +39,7 @@ _OTHER_PROVIDER_SWITCHES = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
 
 
 def _route_through_gateway(process_env: dict[str, str]) -> str | None:
-    """Point the CLI at the task's model gateway (``budget_mode: tokens``); the upstream it replaces."""
+    """Point the CLI at the task's model gateway (``budget_mode: limits``); the upstream it replaces."""
     if any(process_env.get(name) for name in _OTHER_PROVIDER_SWITCHES):
         return None
     upstream = process_env.get("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
@@ -54,7 +54,7 @@ def _route_through_gateway(process_env: dict[str, str]) -> str | None:
 class _ResponseUsage:
     """Feeds the task's token meter from the event stream, one model response at a time.
 
-    The meter uses this feed only where the model gateway saw nothing. Sub-agent responses appear in
+    The meter does not add this feed to the model gateway's: the larger count stands. Sub-agent responses appear in
     the stream too; they are told apart by ``parent_tool_use_id``. The stream is read on its own
     thread, so the meter is taken when the launcher starts, not looked up per event.
     """
@@ -78,6 +78,14 @@ class _ResponseUsage:
             usage = self._open.pop(key, None)
             if usage:
                 meter.observe(usage, convention="cache_separate", source="stream")
+
+    def generating(self) -> bool:
+        """Whether a response has begun and not ended, for the session or one of its sub-agents."""
+        return bool(self._open)
+
+    def session_ended(self) -> None:
+        """The CLI process is gone, and the responses it had not finished with it."""
+        self._open.clear()
 
     @staticmethod
     def _numbers(usage: Any) -> dict[str, Any]:
@@ -146,8 +154,11 @@ def _build_command(
     cmd = [
         agent_bin, "--print", "--verbose", "--output-format", "stream-json",
         "--include-partial-messages", "--permission-mode", "bypassPermissions",
+        # A benchmark run works with the task package and the runtime, not with the web: the
+        # CLI's own web tools are not offered to the model. (Shell commands are not restricted.)
+        "--disallowedTools", "WebSearch,WebFetch",
     ]
-    # Only time budgets resume a session, so only they persist one.
+    # Only a limits run continues an interrupted session, so only it persists one.
     if session_id is None:
         cmd.append("--no-session-persistence")
     else:
@@ -199,14 +210,15 @@ def integrate_agent_config(prompt: str, agent_config: dict[str, Any], python_pat
     """
     Integrate agent config into prompt.
     """
-    open_ended = open_ended_guidance(resolve_budget_mode(agent_config))
+    open_ended = open_ended_guidance(resolve_budget_mode(agent_config), agent_config.get("timeout_seconds"))
     if open_ended:
+        # Limits mode: one text states the limits, how to read them and how the run ends.
         prompt = prompt.rstrip() + open_ended
     else:
         guidance = iteration_budget_guidance(agent_config.get("max_iterations"))
         if guidance:
             prompt = prompt.rstrip() + guidance
-    prompt = append_run_budget(prompt, agent_config.get("timeout_seconds"))
+        prompt = append_run_budget(prompt, agent_config.get("timeout_seconds"))
     if python_path:
         prompt = prompt.rstrip() + f"\n\nUse this Python interpreter: `{python_path}`."
     return prompt
@@ -250,7 +262,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     budget_mode = agent_config["budget_mode"]
     gateway_upstream = _route_through_gateway(process_env)
     response_usage = _ResponseUsage(agent_token_budget.active())
-    # A time or token budget resumes the session, so it needs a known, persisted id.
+    # A limits run continues a session that ended in an error, so it needs a known, persisted id.
     session_id = str(uuid.uuid4()) if resumes_sessions(budget_mode) else None
     cmd = _build_command(agent_bin, None, agent_config, session_id)
     cli_version = _get_cli_version(agent_bin)
@@ -482,6 +494,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
 
         stdout_thread.join(timeout=1)
         stderr_thread.join(timeout=1)
+        response_usage.session_ended()
 
         if stderr_lines:
             logger.warning("=" * 80)
@@ -504,9 +517,14 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
             session_id=invocation_session, seconds=seconds,
         )
 
-    runs = run_sessions(
-        invoke, mode=budget_mode, prompt=prompt, timeout_seconds=timeout_seconds, logger=logger,
-    )
+    # In a limits run the event stream tells when a response is being generated, where the CLI is not
+    # routed through the model gateway: time that a command queued for a shared GPU does not take off
+    # the agent's clock.
+    signal = response_usage.generating if resumes_sessions(budget_mode) else lambda: False
+    with generation_signal("claude_event_stream", signal):
+        runs = run_sessions(
+            invoke, mode=budget_mode, prompt=prompt, timeout_seconds=timeout_seconds, logger=logger,
+        )
 
     output = "\n".join(stdout_lines)
     if stderr_lines:

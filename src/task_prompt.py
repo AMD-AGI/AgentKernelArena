@@ -78,6 +78,8 @@ def build_task_prompt(spec: TaskSpec, workspace: Path, *, target_gpu: str,
         "\nKeep task config, input generators, case data, reference/comparison code, harnesses, and timing policy unchanged.",
         "For a file shared with the harness, edit only the declared implementation symbols and permitted helpers.",
         "Follow the task's allowed-dependency rules. Do not substitute reference/baseline execution for a submitted implementation.",
+        "Work with what is in this workspace and the task's runtime. Do not search the web, download code or packages, "
+        "or look for existing implementations of this operator outside the workspace.",
         "Preserve equivalent baseline/candidate work and timing boundaries. The actual timed/replayed path must produce correct outputs.",
         "If the environment or a protected build script is incompatible, report that failure rather than editing the acceptance rules.",
         "\nDeliver the final implementation files at their declared workspace paths. If you use scratch, install all selected candidate files back before finishing.",

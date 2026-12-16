@@ -23,10 +23,11 @@ The following agents are available.
 | `agent.template` | Description |
 | --- | --- |
 | `cursor` | Cursor Agent CLI |
-| `grok_build` | Grok Build CLI (`grok`), the newer client of the same product. One session per task; no time or token budget, agent sandbox or GPU sharing yet ([what was verified](../reference/agent-model-defaults.md#grok-build)) |
+| `grok_build` | Grok Build CLI (`grok`), the newer client of the same product. One session per task; no `limits` budget, agent sandbox or GPU sharing yet ([what was verified](../reference/agent-model-defaults.md#grok-build)) |
 | `claude_code` | Anthropic Claude Code CLI |
 | `codex` | Codex CLI |
 | `deepseek_harness` | DeepSeek Harness headless CLI ([setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md)) |
+| `qwen_code` | Qwen Code headless CLI against a Chat Completions endpoint that serves a Qwen model, such as a server of your own ([setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md)) |
 | `forge` | KernelForge on schema-v3 kernel tasks; target languages `triton`, `gluon`, `hip`, `flydsl` and `asm` (FlyDSL rewrites need a Triton or HIP baseline; `asm` optimizes a verified candidate with `.s` sources on KernelForge's `assembly` backend) |
 | `geak` | GEAK Workflow engine on schema-v3 kernel tasks; target languages `triton`, `gluon`, `hip` and `flydsl` |
 | `qa_auditor` | Task QA auditor; does not optimize kernels (see [Audit tasks with the QA auditor](qa-auditor.md)) |
@@ -105,14 +106,28 @@ DeepSeek's run-level overrides and per-invocation budget follow
 [its integration guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md#install-and-configure).
 It uses `reasoning_effort` rather than the other CLIs' `effort` field. Agent completion and independent candidate acceptance are reported separately.
 
+Qwen Code supports config-selected checks and explicit `AGENTS=qwen_code`.
+Install its pinned CLI, export `QWEN_BASE_URL` with the Chat Completions
+endpoint of the model (and `QWEN_API_KEY` where the endpoint asks for a key; a
+server of your own needs none), and select the `quickstart_qwen_code_mi355x`
+example configuration. There is no default endpoint: the run's `agent.base_url`
+or `QWEN_BASE_URL` must name it. Its preflight checks the version and reports
+whether an endpoint and a key are set, without contacting the endpoint. Each
+task uses a fresh CLI home and the standard Arena evaluator. It uses
+`reasoning_effort` as well. See
+[the integration guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md) for model,
+endpoint, reasoning, Docker, and session-isolation details.
+
 ## Agent logins in a run
 
 Every container of a run (the preflight, each worker, post-processing) gets a
-private `HOME`. The selected CLI's login files are mounted read-only and copied
-into it, and a worker keeps its copy for the whole run. Nothing a CLI writes
-there reaches the host. A login that a CLI renews inside a container therefore
-stays in that container: the host's files and the other workers' copies still
-hold what they held when their containers started.
+private `HOME`, and every task's agent a new one inside it. The selected CLI's
+login files are mounted read-only and copied into each of them; see
+[What a task gets from the host](#what-a-task-gets-from-the-host). Nothing a CLI
+writes there reaches the host or the next task. A login that a CLI renews
+during a task therefore ends with that task: the host's files, the other
+workers and the same worker's later tasks all start from what the container was
+given when it started.
 
 What limits each login:
 
@@ -130,9 +145,9 @@ For a browser sign-in, two things can end a campaign early:
   could not be refreshed`, about four weeks after the sign-in, until someone
   signed in again on the host.
 - **Renewals in copies.** The CLI coordinates a renewal between the sessions
-  that share one stored login on one machine. Containers hold separate
-  copies, and the provider does not say what a renewal in one copy does to the
-  others. This was not tested here.
+  that share one stored login on one machine. Containers and tasks hold
+  separate copies, and the provider does not say what a renewal in one copy
+  does to the others. This was not tested here.
 
 The long-lived token has neither limit. Use it where a campaign that stops
 half-way is expensive.
@@ -188,147 +203,467 @@ check it, and run those tasks again.
 | `this login reached its time limit` (CLI 2.1.318 or later) | The browser sign-in reached its end date | The same |
 | `API Error: 401 Invalid bearer token`, with `CLAUDE_CODE_OAUTH_TOKEN` named as the login | The provider refused the token: mistyped, expired or revoked | Export the right value, or generate a new token with `claude setup-token` |
 
-## Iteration and time budgets
+## What a task gets from the host
 
-Cursor, Claude Code, Codex, and DeepSeek Harness accept `agent.budget_mode`
-(Grok Build runs with `iterations` only):
+An agent starts every task without the records of what the CLI did before: not
+on the host, and not in an earlier task of the run. What it does get from the
+host is the CLI's login and the CLI's configuration files, whole. Three things
+ensure that, and none of them is a run option.
+
+**Only the login and configuration files enter a container.** For `make docker-run`,
+`make docker-parallel-run`, the Slurm targets, the quality loop and
+`make docker-check-agents`, the runner mounts these files read-only, one mount
+per file, and copies them into the private `HOME`. The CLI's state directory
+itself is never mounted:
+
+| CLI | Taken from the host | Stays on the host |
+| --- | --- | --- |
+| Claude Code | `.credentials.json` and `settings.json` of `~/.claude`; `~/.claude.json` reduced to its login and first-run settings | Everything else in `~/.claude`: sessions, prompt history, memory, `CLAUDE.md`, skills, plugins and commands. The rest of `~/.claude.json`: the projects the CLI was started in with their sessions and permissions, usage counters and caches |
+| Codex | `auth.json` and `config.toml` of `~/.codex` | Sessions, prompt history, memories, `AGENTS.md`, state databases and logs |
+| Cursor Agent | `~/.cursor/cli-config.json` and `~/.config/cursor/auth.json` | Chats, prompt history and per-project records |
+| Grok Build | `auth.json` and `config.toml` of `~/.grok` | Sessions, memory and logs |
+| DeepSeek Harness, Qwen Code | Nothing: the credentials come from the environment, and each launch creates its own `DSH_HOME` or `QWEN_HOME` | `~/.dsh` and `~/.qwen` |
+
+`AKA_CLAUDE_AUTH_DIR` and `AKA_CODEX_AUTH_DIR` name another directory to take
+the same files from. The kept keys of `~/.claude.json` are listed in
+`agents/claude_code/login_state.py`, which the runner runs with the host's
+`python3`; the reduced copy lives in a directory of the runner's own for as long
+as its container runs. Nothing in a host directory is changed or removed.
+
+A login that needs more than these files fails loudly. The runner stops before
+any container starts when the Codex directory holds neither `auth.json` nor
+`config.toml`, or Cursor's `auth.json` is missing. It does not look for
+`auth.json` in particular: a Codex directory with `config.toml` alone passes,
+and the missing login shows only in the container, to `codex login status` in
+the agent check and to a task's sessions.
+A Claude Code login is checked in the container, where `claude is not logged in`
+ends the agent check; a `~/.claude.json` that cannot be reduced (no `python3` on
+the host, or not a JSON object) is left out with a warning. The runner never
+falls back to mounting a directory. `make docker-check-agents` starts its
+container with the same files and a private `HOME`, so it shows what a run will
+find; `AGENT_HOME_ISOLATION=0` makes it check the host's state in place instead.
+
+Two consequences for a host that is also used interactively:
+
+- Instruction files, skills, plugins and commands of the host user do not reach
+  a run. Neither does a script that a configuration file names inside the state
+  directory, such as an `apiKeyHelper`.
+- The configuration files are copied whole and are not filtered: `settings.json`
+  for Claude Code, `config.toml` for Codex and Grok Build, `cli-config.json`
+  for Cursor Agent. Hooks, MCP servers, environment entries and model settings
+  in them reach every task and apply to it, and Codex's `config.toml` names the
+  directories the user marked as trusted. Keep these files minimal on a host
+  that runs benchmarks, or point `AKA_CLAUDE_AUTH_DIR` and `AKA_CODEX_AUTH_DIR`
+  at a directory that holds the login file alone.
+
+**Every task starts in a new `HOME`.** The tasks of a container run one after
+another, and an agent CLI keeps its sessions, prompt history and memory in
+`HOME`. Before each agent launch the framework therefore creates a new
+directory inside the container's `HOME`, fills it with the same login and
+configuration files, and makes it the agent's `HOME`. Its `.codex` directory is
+the launch's `CODEX_HOME`, also in a container that was started with a Codex
+home at another place: the launch never uses that directory, which all tasks of
+the container would share. It takes the `auth.json` and `config.toml` found
+there, in place of the ones from the host, and nothing else; a file of that
+name that is a symbolic link fails the task instead of being followed. The new
+`HOME` is removed when the
+launch is over and the processes the agent left running are stopped. A `HOME`
+that cannot be created fails the task before its agent starts. Three limits
+remain: `/tmp` and `/dev/shm` are shared by the tasks of a container, so a file
+an agent leaves there on purpose is still there for the next one; the QA
+auditor runs in the container's `HOME`; and a run outside the Docker runner
+uses the user's `HOME` as it is (see [Agent sandbox](#agent-sandbox)).
+
+**The CLI's memory is switched off in every launch.** Each launcher sets its
+CLI's own switch unconditionally:
+
+| CLI | Switch | Where the switch is documented |
+| --- | --- | --- |
+| Claude Code | `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` in the CLI's environment | [Claude Code memory](https://code.claude.com/docs/en/memory) |
+| Codex | `-c features.memories=false` | `codex features list` names the `memories` feature and shows the effect of the override |
+| Grok Build | `--no-memory` | The CLI's `--help` and installed user guide |
+| Qwen Code | `memory.enableManagedAutoMemory`, `memory.enableManagedAutoDream` and `memory.enableAutoSkill` set to `false` in the settings of the launch's own `QWEN_HOME` | The settings schema of the pinned CLI version; see the [integration guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md) |
+| DeepSeek Harness | None exists: its headless profile loads no memory plugin, and its session records go to the launch's own `DSH_HOME` | `dsh --profile headless --dump-default-config` |
+| Cursor Agent | None found: `cursor-agent --help` lists no option for it, and no setting for it is documented. Isolation rests on the new `HOME` alone, and what the service keeps for the account is outside the framework's control | `cursor-agent --help` |
+
+**The CLI's web tools are switched off where the CLI has a switch.** A task is
+solved from its workspace and the task's runtime, and the task prompt says so:
+no web search, no downloads, no looking for an existing implementation of the
+operator outside the workspace (`src/task_prompt.py`). Three launchers also take
+their CLI's own search and fetch tools away, in every launch:
+
+| CLI | Switch |
+| --- | --- |
+| Claude Code | `--disallowedTools WebSearch,WebFetch` |
+| Codex | `-c web_search="disabled"` |
+| Qwen Code | `tools.exclude` with `web_fetch` and `web_search` in the settings of the launch's own `QWEN_HOME` |
+| Cursor Agent, DeepSeek Harness | None found in the CLI's options or settings: the prompt rule alone applies |
+| Grok Build | The launcher sets none; its options were not examined for one |
+
+These switches are not a network barrier. The worker container keeps its
+network, which the CLI needs to reach its model, so a command the agent runs
+in its shell can still reach the network; only the prompt tells it not to.
+
+## Agent budgets
+
+Cursor, Claude Code, Codex, DeepSeek Harness and Qwen Code accept
+`agent.budget_mode` (Grok Build runs with `iterations` only):
 
 | `budget_mode` | Behavior |
 | --- | --- |
-| `iterations` (default) | One agent session. The prompt asks for up to `max_iterations` versions, and `timeout_seconds` is the session's hard limit. Unchanged from earlier releases. |
-| `time` | No iteration count. `timeout_seconds` is the agent's wall-clock budget for the task. If the agent ends its session early, Arena resumes the same session with a prompt stating the time remaining, and stops it at the original deadline. |
-| `tokens` | No iteration count. `token_budget.output_tokens` is the agent's budget of model output for the task, with optional limits on input tokens and GPU time; `timeout_seconds` stays as a time limit. See [Token budgets](#token-budgets). |
-
-```yaml
-agent:
-  template: claude_code
-  budget_mode: time
-  timeout_seconds: 21600
-```
-
-The deadline is fixed when the first session starts, after the framework's
-setup and baseline measurement and before candidate evaluation, so those phases
-do not consume the budget. A continuation starts only while at least 10 minutes
-remain, and at most 20 sessions run per task. A continuation stopped at the
-deadline is not an agent failure; a first session that times out, a nonzero
-exit, or a failed result still is. Arena evaluates the files delivered at the
-declared paths either way.
-
-To resume, `time` mode keeps the provider's session state: Claude Code runs
-with `--session-id` instead of `--no-session-persistence`, and Codex runs
-without `--ephemeral`. Those CLIs write state to their own home directories.
-Codex resumes a thread only with the state databases of the session that
-created it, and a [confined agent](#agent-sandbox) may be unable to create
-them. Their location (`sqlite_home`) comes from the operator's Codex
-configuration, and creating them needs a temporary file, which SQLite puts in
-`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names another directory. The
-launcher therefore gives every session of one launch a private directory under
-the agent's temporary directory for both, and removes it afterwards.
-DeepSeek Harness keeps one isolated `DSH_HOME` per task launch and passes the
-opening JSON event's session ID through `--session-id` on each continuation.
-Its continuations retain the same task directory and home, with separate
-prompt/stdout/stderr artifacts per invocation; a later task retry gets a fresh
-home. A missing session ID stops continuation, and a failed adoption never
-falls back to a new conversation.
-The shared loop is `src/tools/agent_time_budget.py`, the prompt text is
-`src/prompts/agent_budget.py`, and each CLI's resume arguments and output parsing
-stay in its `agents/<agent_name>/launch_agent.py`. Other agents reject
-`budget_mode: time` and `tokens` when the run starts; GEAK and Forge use their
-own budget settings.
-
-In a run that [shares each GPU between agents](parallel-run.md#share-a-gpu-between-agents),
-the time an agent's commands spend queued for the GPU is not counted: the
-session's hard limit and the deadline of a `time` or `tokens` budget both move
-out by it.
-
-### Token budgets
-
-A wall-clock budget gives a model that generates quickly more attempts than a
-slow one. `budget_mode: tokens` gives every agent the same amount of model
-output instead, and keeps time as a guardrail:
+| `iterations` (default) | One agent session. The prompt asks for up to `max_iterations` versions, and `timeout_seconds` is the session's hard limit. |
+| `limits` | No iteration count. The agent works until it ends its session, which ends the run, or until it reaches a limit: agent time (`timeout_seconds`) or model output (`token_budget.output_tokens`). A run that names no limit gets the benchmark's standard ones, which are the same for every agent and model. |
 
 ```yaml
 agent:
   template: claude_code
   model: <model id>
-  budget_mode: tokens
-  timeout_seconds: 21600        # time guardrail
+  budget_mode: limits
+  # Optional: both default to the standard limits.
+  timeout_seconds: 28800          # agent time
   token_budget:
-    output_tokens: 400000       # the budget: model output, reasoning included
-    context_tokens: 40000000    # optional: input the model processed, cache reads
-                                # and writes included, summed over all requests
-    gpu_seconds: 3600           # optional: needs a gpu_sharing section
-    uncalibrated: true          # see "Tokenizer differences" below
+    output_tokens: 5000000        # model output, reasoning included
+    context_tokens: 400000000     # optional: input the model processed, cache reads
+                                  # and writes included, summed over all requests
+    gpu_seconds: 3600             # optional: needs a gpu_sharing section
 ```
 
-The first limit reached ends the search, and Arena evaluates the files at the
-declared paths, as it does when a `time` budget runs out. A session that ends
-early is resumed with a prompt stating what is left, while at least 2,000
-output tokens remain and under the same session rules as `time`. `gpu_seconds`
-works differently: the [lease broker](parallel-run.md#share-a-gpu-between-agents)
-stops the agent's GPU processes and refuses new ones, and the agent goes on
-without the GPU. A `--resume-run` attempt continues from what the task has
-used; changing a task's budget on resume is refused.
+In a `limits` run `timeout_seconds` is a positive whole number of seconds; any
+other value fails when the run starts.
 
-The prompt states the limits, and the agent can read what is left from the JSON
-file named by `ARENA_AGENT_BUDGET` (`.aka_agent_budget.json` in its workspace).
+**The standard limits** are in `src/tools/agent_time_budget.py`: 8 hours of agent
+time for a kernel task (`STANDARD_TIMEOUT_SECONDS`) and 5 million output tokens
+(`STANDARD_OUTPUT_TOKENS`). Time is the limit a search is expected to reach.
+The token limit is a safety limit: it ends a run that generates without end and
+is set high enough to leave every ordinary run alone. A run with a wall-time
+[`budget`](e2e-kernel-tasks.md) section, which a whole-model task needs, keeps
+both limits: agent time counts as described below, and no session runs past the
+wall time left for the search. The agent is told the smaller of the two.
+Scores are comparable only between runs with the same budget mode and
+limits; [the methodology](../reference/benchmark-methodology.md#agent-budget-protocol)
+explains how the limits were chosen.
 
-**How usage is counted.** Providers report usage per model response. Arena
-takes it from the most exact source available:
+**What counts as agent time.** The clock starts when the first session starts,
+after the framework's setup and baseline measurement, and stops when the last
+session ends, before the final evaluation. It counts the model's generation and
+the commands the agent runs, and with them the time a CLI loses to model
+requests that fail or are rate-limited and to its own waits before it tries
+again. That holds for every agent: Arena sees those waits only for the CLIs
+that go through the [model gateway](#how-model-usage-is-counted), and taking
+them out for some agents would give those a longer clock. The gateway reports
+them (`retry_wait_seconds`). The clock does not count:
+
+- time in which the agent's commands queue for a GPU, in a run that
+  [shares each GPU between agents](parallel-run.md#share-a-gpu-between-agents),
+  and no model response is being generated for the agent. An agent that waits
+  for its command gets the wait back. An agent whose CLI started the command in
+  the background goes on working, and that time is counted like any other.
+  Arena knows that a response is being generated from the
+  [model gateway](#how-model-usage-is-counted) for Claude Code, DeepSeek Harness
+  and Qwen Code, from the session files for Codex, and from the event stream for
+  Cursor and for a Claude Code that does not go through the gateway; it looks
+  twice a second. A request that a CLI process left behind when it ended is not
+  a response being generated. A DeepSeek Harness launch that goes through no
+  gateway (the task's is off and no `api_key_header` is set, or its endpoint is
+  not known) has no such source, and all of its queue time is taken out. A
+  command of the agent that needs no GPU and runs while another one queues is
+  not seen, so that part of a wait is not counted;
+- Arena's own pause before it continues a session that ended in an error. It is
+  the same for every agent.
+
+In `iterations` mode the first of these also moves the session's hard limit
+out. Nothing tells Arena when a response is being generated in that mode: the
+Claude Code and Qwen Code launchers still read their event streams there, but
+only for the usage. So all of the queue time is taken out.
+
+**Who ends the run.** A session that ends normally with the agent's stop report
+written is the agent's decision to stop, and it is final: Arena does not send
+it back to work, whatever is left of the limits. A limit ends the run by
+stopping the session. Either way Arena evaluates the files at the declared
+paths, and neither is an agent failure. Only a report written in the session
+that ended counts: Arena removes the report before every session it continues,
+and it reads only a regular file of the agent's own at that path. A report of
+an earlier session that could not be removed and is still there at the end is
+not recorded as the reason of the last session (`stop_report` is `null`).
+
+A session that ends normally without the stop report is not taken as that
+decision. A model can end its turn by accident, by describing its next step
+and making no tool call, and the CLI reports such an end like any other. Arena
+continues the same provider session, without a pause, with a prompt that says
+the run has not ended and asks the agent to go on or, if it is done, to write
+the report. A run is asked this way at most twice. The third end without the
+report is taken as the agent's, and so is an earlier one when fewer than 10
+minutes are left, when the session reported no session ID, or after 20
+sessions: `stop_reason` is `agent_stopped` and `stop_report` is `null`. The
+count runs over the whole run and does not start again, so that an agent that
+has decided to stop is not pushed on by repeated prompts.
+
+A session that ends in an error (a nonzero exit or a failed result, for example
+after a model API failure) is not the agent's decision: Arena continues the
+same provider session with a prompt that says what happened and what is left,
+after a pause of 30 seconds that doubles up to 5 minutes. It gives up after
+six failures in a row (a session that ran for 5 minutes starts the count
+again; the pauses add up to twelve and a half minutes, enough to outlast a
+provider's rate-limit or overload period), when fewer than 10 minutes are
+left, when the failed session reported
+no session ID, or after 20 sessions; the run then counts as an agent failure
+and the files are still evaluated. When a response counted during the pause
+uses up a token limit, no further session is started and the run ends at that
+limit.
+
+**What the agent is told.** The prompt gains a "Budget" section
+(`src/prompts/agent_budget.py`): the limits and what they count, that this is
+the agent's only run and nobody replies during it, that the score does not
+depend on how much of the limits it uses, that it may run the task's checks
+whenever it likes, and that a turn ended without the stop report is continued
+at most twice. Three files in the workspace carry the rest:
+
+| Variable | File | Purpose |
+| --- | --- | --- |
+| `ARENA_AGENT_BUDGET` | `.aka_agent_budget.json` | Written by Arena: limit, use and remainder of agent time and tokens. Refreshed whenever the meter learns of model usage and, for schema-v3 tasks, every 15 seconds |
+| `ARENA_STOP_REPORT` | `.aka_stop_report.txt` | Written by the agent before it stops: a first line with one of `target_reached`, `no_more_ideas`, `budget`, `blocked`, `other`, then one or two sentences |
+| `ARENA_EVAL_JOURNAL` | `.aka_eval_journal.jsonl` | Written by the task's evaluator: one line per compile, correctness or performance action the agent runs (schema-v3 tasks) |
+
+**The agent's own evaluations.** The agent may measure as often as it likes;
+only the framework's final evaluation is scored. Arena keeps its own copy of
+the journal outside the agent's reach
+(`.task-sessions/<task_workspace>/agent_evaluations.jsonl`): each action with
+the framework's clock, the agent time and tokens used at that moment, the
+digests of the candidate sources and, for a passing performance action, the
+speedup and roofline progress its times correspond to against the baseline
+measured at task validation. The speedup is computed as the final evaluation
+computes it: the geometric mean over the cases, or the ratio of the weighted
+total times for a task with case weights. These are the points of the run's
+score-against-budget curve, on a time axis and on an output-token axis. A
+resumed task goes on in the same record.
+
+**Candidate snapshots.** The agent's own measurements are the candidate alone
+against a stored baseline time, at moments the agent chose. For scores at fixed
+budgets, Arena also copies the files at the task's editable paths when the
+agent clock passes 0.5, 1, 2, 3, 4, 5, 6 and 7 hours
+(`src/tools/agent_snapshots.py`, `limits` mode). The copies go to
+`.task-sessions/<task_workspace>/snapshots/t<seconds>/<task id>/`, outside the
+workspace, with an `index.json` that states for each mark its status, the agent
+time and tokens used and the digest of every file, and the agent time at which
+the task's search ended (`ended_s`; a search that was cut off has none). Taking
+a copy reads a few source files and does not pause the agent, and a copy that
+cannot be made is recorded as `failed` and does not fail the task.
+
+Only a mark with the status `copied` is a snapshot to score: every file at the
+editable paths, read while none of them changed. A copy during which a file
+changed is made again, up to three times, and is `unstable` if the files never
+hold still. A copy that lacks something is `incomplete` and names what it
+lacks: symbolic links are not followed, a directory or file that cannot be
+read and a file above 8 MiB are left out, and an editable path without a file
+cannot be replayed, because `eval_only` keeps the task's starting files there.
+A mark the run passed with no copy taken within a minute, for example because
+the worker was interrupted there, is `missed`.
+
+A snapshot is scored like any other candidate, by the framework's evaluation in
+a run of its own. Collect one mark of every task of a run:
+
+```bash
+python3 -m src.tools.agent_snapshots <run directory> 7200 <snapshot directory>
+```
+
+The command checks every copy against the digests in its index, copies the
+ones that match and writes a manifest, `<snapshot directory>/collect.json`,
+which it also prints. The manifest's `evaluate` list names the tasks whose
+snapshot is in the directory (the `copied` tasks). Evaluate exactly those tasks
+with the `eval_only` agent, with the original run's `target_language`:
+
+```yaml
+agent:
+  template: eval_only
+  source_dir: <snapshot directory>
+
+tasks:   # the manifest's `evaluate` list, not the run's task list
+  - <task id>
+```
+
+A task outside that list has no directory there: `eval_only` would fail for it
+and the framework would score its starting files. For the same reason a
+replayed result counts only when its `agent_execution.status` is `COMPLETED`.
+
+The manifest puts every other task the run launched, which is every task with
+a state directory under `.task-sessions/`, in one list. An `ended_earlier`
+task's search ended before the mark and the task has its completion record
+(`completion.json`): its score at that budget is its final result in the
+original run. `missed`, `incomplete`, `unstable`, `failed`, `unfinished` and
+`no_index` tasks have no score at that mark. `unfinished` means that no end of
+the search is on record, or that the search ended and the task has no
+completion record, because the task is still running or was cut off.
+`no_index` means that the state directory holds no snapshot index: the agent
+was not launched or the run was not in `limits` mode, or the index was lost.
+Each task's entry under `tasks` says whether it has its completion record
+(`completed`). A state directory whose index cannot be read, or that has
+neither an index nor a session record, is listed as `unreadable`.
+
+To continue a failed session, `limits` mode keeps the provider's session state:
+Claude Code runs with `--session-id` instead of `--no-session-persistence`, and
+Codex runs without `--ephemeral`. Those CLIs write state to their own home
+directories. Codex resumes a thread only with the state databases of the
+session that created it, and a [confined agent](#agent-sandbox) may be unable
+to create them. Their location (`sqlite_home`) comes from the operator's Codex
+configuration, and creating them needs a temporary file, which SQLite puts in
+`/var/tmp` unless `SQLITE_TMPDIR` or `TMPDIR` names another directory. The
+launcher therefore gives every session of one launch a private directory under
+the agent's temporary directory for both, and removes it afterwards.
+DeepSeek Harness keeps one isolated `DSH_HOME` per task launch and passes the
+opening JSON event's session ID through `--session-id` on a continuation, with
+separate prompt/stdout/stderr artifacts per session; a later task retry gets a
+fresh home. A failed adoption never falls back to a new conversation.
+Qwen Code keeps one isolated `QWEN_HOME` per task launch in the same way and
+passes the session ID of its output through `--resume` on a continuation.
+The shared loop is `src/tools/agent_time_budget.py`, and each CLI's resume
+arguments and output parsing stay in its `agents/<agent_name>/launch_agent.py`.
+Other agents reject `budget_mode: limits` when the run starts; GEAK and Forge
+use their own budget settings.
+
+A `--resume-run` attempt runs the tasks that were not finished. A task whose
+final evaluation completed is complete, whatever ended its search, an
+`agent_error` included: to give such a task another search, run it in a new
+run. An unfinished task continues from what it has used: its agent time, its
+tokens and its count of sessions, so the bounds above hold over all attempts,
+and a task that has started all of its sessions gets no further one. A search
+that had ended, by the agent's decision or at a limit, is not started again:
+the task goes to its final evaluation, and its result keeps the record of the
+attempt that ended the search (`recorded_by`). A search that an error or the
+interruption cut off is continued with what is left, and the count of failures
+in a row starts again. Changing a task's budget mode, its token limits or its
+time limit on resume is an error of the run's configuration, found before the
+run's wall-time budget is looked at: nothing of the task is launched or
+evaluated, it stays as it was, and it can be resumed with the limits it
+started with. A task that is evaluated again gives up its completion record
+when that evaluation begins and gets a new one when it is finalized, so an
+evaluation that is cut off leaves the task unfinished.
+
+`gpu_seconds` works differently from the other limits: the
+[lease broker](parallel-run.md#share-a-gpu-between-agents) stops the agent's
+GPU processes and refuses new ones, and the agent goes on without the GPU.
+
+### How model usage is counted
+
+Every task has a meter, in both budget modes; in `limits` mode it also enforces
+the token limits. Providers report usage per model response. Arena takes it
+from the most exact source available:
 
 | Source | Covers | A limit acts |
 | --- | --- | --- |
 | Model gateway | Every model request of the task, sub-agents and context compaction included | Before the next request |
 | Event stream or session file | The responses the CLI writes down while it runs | After the response that crossed it: the session is stopped within about a second |
-| Session report | What the CLI reports when a session ends | Between sessions; the record states the overrun |
+| Session report | What the CLI reports when a session ends | When the session ends; the record states the overrun |
 
-| Agent | Source |
+A session that Arena stops at the time limit ends without its session report.
+For an agent that has only this source, the tokens of that session are missing
+from the record: `tokens.session_reports` is smaller than the number of
+`sessions`, and `tokens.feed` is `null` when no session reported. Read such a
+record as "tokens unknown", not as zero, and read a record whose
+`tokens.sessions_without_usage` is above 0 the same way: its total leaves those
+sessions out. The run reports do: the summary says that the output tokens are
+unknown, `overall_summary.csv` shows `N/A`, and the token columns of
+`agent_evaluation_points.csv` are empty for every point of such a task.
+
+The same holds for a session that ends in an error before the CLI reported its
+use, and Arena continues such a session. A CLI that reports use only when a
+session ends (Cursor Agent, and DeepSeek Harness where the task's gateway does
+not count its requests) can therefore go on working with nothing counted yet: for
+these, the output-token limit is enforced only as far as the CLI reported.
+`tokens.feed` says where the numbers of a record came from: `gateway`, `stream`
+(event stream or session files) or `report`. The sources see the same responses,
+so their counts are not added up: the largest count stands, and a count never
+goes back. Where another source has counted more than the gateway, for responses
+that did not pass through it, `tokens.beyond_gateway` states the difference.
+
+| Agent | Source in `limits` mode |
 | --- | --- |
 | `claude_code` | Model gateway. Event stream when the gateway is off or the CLI uses Bedrock, Vertex or Foundry |
-| `codex` | Session file: Codex appends a `token_count` event with the thread's running total to `$CODEX_HOME/sessions/.../rollout-*-<thread id>.jsonl` after every response. Session report if that file is not found |
+| `codex` | Session files: every Codex thread, the agents a thread starts included, appends a `token_count` event with its running total to `$CODEX_HOME/sessions/.../rollout-*-<thread id>.jsonl` after every response. Session report if no file is found |
 | `deepseek_harness` | Model gateway for `protocol: chat-completions`, and for either protocol with `base_url` or `DEEPSEEK_BASE_URL`. Session report otherwise |
+| `qwen_code` | Model gateway. Event stream when the gateway is off |
 | `cursor` | Session report: the CLI talks only to its own service |
+
+In `iterations` mode the meter only counts, and no task gets a metering
+gateway. It takes each launcher's session report, and for Claude Code and Qwen
+Code also the responses of the event stream, which their launchers read with
+the meter in both modes (`tokens.feed` is then `stream`).
+
+**Units.** Tokens are counted as each provider reports them, reasoning tokens
+as output. The same text is a different number of tokens for different models;
+the standard limit is not converted between tokenizers.
 
 **The model gateway** (`src/model_gateway.py`) is a thread of the worker that
 listens on `127.0.0.1` for the duration of one agent launch. The launcher gives
 the CLI the gateway's address as its provider base URL (`ANTHROPIC_BASE_URL`,
-the DeepSeek Harness provider's `baseURL`); the tools and prompts stay the ones
-the CLI ships. The gateway forwards each request and response unchanged, apart
-from asking the provider for an uncompressed response, reads the usage of
-Messages, Responses and chat-completions API responses, and answers further
-generation requests with the provider's own error shape (HTTP 400) once a
-limit is reached. It holds no
-credentials (the CLI's own headers are forwarded), reaches only the endpoints
-the launchers registered, is addressed through a random path that only this
-task's CLI is given, and writes neither headers, bodies nor query strings:
-`.task-sessions/<task_workspace>/model_gateway.jsonl` beside the workspace holds
-one line per request with the path, status, model name, usage and timing. A
-WebSocket upgrade is answered with 426, so that a CLI that tries one first goes
-on over HTTPS. `token_budget.gateway: false` leaves every CLI on its provider's
-address and uses the other sources. Codex is not routed through the gateway:
-its usage comes from the session file of the thread the launcher started, so
-model requests outside that thread are not counted. That file is in the
-agent's own home directory; the meter also takes the usage Codex prints when a
-turn ends and counts whichever is larger.
+the DeepSeek Harness or Qwen Code provider's base URL); the tools and prompts
+stay the ones the CLI ships. The gateway forwards each request and response
+unchanged, apart from asking the provider for an uncompressed response and from
+a launcher's own rule for a request its endpoint would refuse (Qwen Code's
+[requests beside the
+conversation](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md#reasoning-effort)),
+reads the usage of Messages, Responses and chat-completions API responses, and
+answers further generation requests with the provider's own error shape (HTTP
+400) once a limit is reached. It holds no credentials (the CLI's own headers
+are forwarded), reaches only the endpoints the launchers registered, is
+addressed through a random path that only this task's CLI is given, and writes
+neither headers, bodies nor query strings:
+`.task-sessions/<task_workspace>/model_gateway.jsonl` beside the workspace
+holds one line per request with the path, status, model name, usage and timing.
+A WebSocket upgrade is answered with 426, so that a CLI that tries one first
+goes on over HTTPS. `token_budget.gateway: false` switches the task's metering
+gateway off: no request is counted or refused, and the meter uses the other
+sources. It does not take every CLI off a gateway. Claude Code then talks to
+its provider's address, and so does DeepSeek Harness without `api_key_header`.
+Qwen Code always goes through a gateway of its own launch, and DeepSeek Harness
+does with `api_key_header`: that gateway only forwards, and in a `limits` run
+it still tells Arena when a response is being generated. Codex is not routed
+through the gateway: its usage comes from the session files that Codex writes
+during the launch, one per thread. The launcher counts what every file under
+`$CODEX_HOME/sessions` gains while it runs: every launch has a [Codex home of
+its own](#what-a-task-gets-from-the-host), so that is the thread the launcher
+started and the agents that thread started. Model requests that leave no
+session file are not counted. The files are in the agent's own home directory;
+the launcher reads regular files only (a link or a FIFO under such a name is
+ignored), at most 8 MiB of a file per look, and skips a line longer than 1 MiB
+with a warning. The meter also takes the usage Codex prints when a turn ends,
+which covers the first thread only, and counts whichever is larger.
+
+An endpoint that takes the API key under a header name of its own, as some
+company gateways do, is reached with the launcher's `api_key_header` setting:
+the gateway then sends the key the CLI put in `Authorization: Bearer`,
+`x-api-key` or `api-key` under that name instead. A launcher with this setting
+starts a gateway for its own launch in `iterations` mode as well.
 
 The gateway is a meter, not a barrier: the agent's processes hold the
 provider's credentials, and a request they send to the provider directly is not
 counted. Requests a CLI sends to another endpoint of its own (DeepSeek
 Harness's web search, for example) are not counted either.
 
-**Tokenizer differences.** The same text is a different number of tokens for
-different models. Limits are meant in reference tokens: reported tokens times
-the model's factor in `src/tools/tokenizer_calibration.json`. That table ships
-empty, so a run has to set `token_budget.uncalibrated: true`, which counts each
-provider's own tokens and records that it did; a run without it is refused
-when it starts. Compare token-budget results between model families only with
-that in mind.
+### Budget records
 
-`task_result.yaml` keeps the evidence under `agent_execution.token_budget`: the
-limits, tokens used (reference and as reported), which source counted and where
-the limit could act, the limit that ended the search, any overrun, and the
-gateway's request counts per model. Compare scores only between runs with the
-same budget mode and limits.
+`task_result.yaml` keeps the evidence under `agent_execution.budget`:
+
+| Key | Content |
+| --- | --- |
+| `mode` | The budget mode |
+| `stop_reason` | `agent_stopped`, `time_limit`, `output_token_limit`, `context_token_limit` or `agent_error` |
+| `stop_report` | The agent's own reason: `category` and `text`, or `null` without a report |
+| `time` | `limit_s` (the limit the run configures, the same for every task), `effective_limit_s` (what this task's sessions got: smaller where the run's wall-time budget left less), `used_s` (agent time), `earlier_invocations_s` (the part of it that earlier attempts of a resumed task used) and `credited_s`: the seconds not counted, as `gpu_queue` and `session_pauses`. In a run that shares GPUs, `gpu_queue` splits the queue time: `queued_s` in all, `credited_s` not counted, `counted_s` in which a model response was being generated, and `signals`, the sources that reported a response at least once (`model_gateway`, `codex_session_files`, `cursor_event_stream`, `claude_event_stream`). With no signal all queue time is credited |
+| `tokens` | The limits, tokens used, which source counted and where a limit could act, refused requests and any overrun. `sessions_without_usage` counts sessions whose tokens are not in the total: the CLI reports its use only at the end of a session, and the session ended without that report |
+| `gateway` | The gateway's request counts per model, failed requests (`retried_generation_requests`), responses the provider ended before they were complete (`cut_responses`) and the time lost to both. `retry_wait_seconds` is wall time: the length of the stretches in which a request that failed was under way or the CLI was waiting to ask again, up to its next request, for at most 10 minutes after a failure and not beyond the end of its session. Requests that fail side by side count once, so the number never exceeds the time that passed; it is part of agent time, not a credit. `failed_request_seconds` adds up the durations of the failed requests alone, each one whole, and can be larger. `null` when no CLI went through the task's gateway |
+| `sessions` | Exit code, duration and session ID of each session |
+| `unreported_stops` | How many sessions of the task ended normally without the stop report, earlier attempts of a resumed task included; the first two are continued |
+| `recorded_by` | Only in a resumed attempt that started no session because the search had ended: the agent record of the attempt that ended it, whose budget record this is. `agent_execution.search_ended_earlier` is `true` then |
+| `snapshots` | The candidate snapshots: `directory`, and the marks (seconds of agent time) by outcome: `copied`, `incomplete`, `unstable`, `missed` and `failed`; `null` outside `limits` mode |
+| `evaluations` | Summary of the agent's own evaluations over the whole task, earlier attempts of a resumed task included: counts per action, and the best and last measured speedup, progress and score with the agent time and output tokens at which they were measured |
+
+Run reports state why each search ended and what it used
+(`overall_report.txt`, and the `Stop Reason`, `Stop Report`, `Agent Time (s)`
+and `Output Tokens` columns of `overall_summary.csv`). A run with budget
+records also gets `reports/agent_budget.json`, the records of all tasks, and
+`reports/agent_evaluation_points.csv`: per task, the agent's own passing
+performance measurements and the framework's final evaluation, each with the
+agent time and tokens used at that point.
 
 ## Agent sandbox
 
@@ -353,8 +688,8 @@ agent_sandbox: auto   # the default; or landlock, or none
 
 The sandbox supports a launch when all of these hold:
 
-- the agent is Claude Code, Codex, Cursor, DeepSeek Harness or the `eval_only`
-  agent (whose file installer runs confined). GEAK, Forge and Grok Build are
+- the agent is Claude Code, Codex, Cursor, DeepSeek Harness, Qwen Code or the
+  `eval_only` agent (whose file installer runs confined). GEAK, Forge and Grok Build are
   not supported;
   the QA auditor is part of the framework and is never confined;
 - the task is a single-GPU kernel task. Serving tasks under `tasks/e2e/` need
@@ -370,13 +705,14 @@ The sandbox supports a launch when all of these hold:
 
 The sandbox grants HOME read-write. `make docker-run` and
 `make docker-parallel-run` give the agents a private HOME under `/tmp` in each
-container: the agents' configuration is mounted read-only and copied into it,
-so nothing an agent writes there reaches the host's HOME or outlives the
-container. Tasks in the same container share that HOME: all tasks of a serial
-run, or the tasks of one parallel worker. An agent launched with a HOME the
-runner did not isolate, such as the host's, could leave settings or hooks there
-that the agents of later tasks read. In that case the framework logs a warning
-and the result records `home_isolated: false`.
+container, and every agent launch of a task a new directory inside it: the
+agents' login files are mounted read-only and copied into it, so nothing an
+agent writes there reaches the host's HOME, the next task or the next run
+([What a task gets from the host](#what-a-task-gets-from-the-host)). An agent
+launched with a HOME the runner did not isolate, such as the host's, could leave
+settings or hooks there that the agents of later tasks read, and finds there
+what earlier agents left. In that case the framework logs a warning and the
+result records `home_isolated: false`.
 
 A confined agent:
 
@@ -483,6 +819,7 @@ value is not reported. Arena never estimates dollars from tokens.
 | `geak` | Claude Agent SDK `ResultMessage.total_cost_usd` | `ResultMessage.usage` |
 | `forge` | KernelForge `llm_usage.total_cost_usd`, when `cost_available` is not false | KernelForge `llm_usage` counters |
 | `deepseek_harness` | `null` | The `--json` final event's `usage`, when emitted; otherwise `null` |
+| `qwen_code` | `null` | `result.usage` of the CLI's `stream-json` output, the session's running total; for a session stopped before its result, the usage of the responses in its output, as a lower bound |
 | `qa_auditor` | `null` | `null` |
 | `eval_only` | `null` | `null` |
 
@@ -538,6 +875,12 @@ python3 src/tools/compare_runs.py \
   workspace_MI300_claude_code/run_<timestamp>_baseline \
   workspace_MI300_claude_code/run_<timestamp>_with_capability
 ```
+
+The comparison says when the two runs differ in scoring method or in the budget
+their agents searched under (mode, agent time limit, output-token limit,
+compared within each measurement group). Where the methods differ it does not
+mark the score difference as better or worse; where the budgets differ it marks
+no line, the speedups, pass rates and per-type breakdown included.
 
 The resulting `task_result.yaml` files expose compilation, correctness, timing,
 speedup, and score fields that an external RL system can consume as reward

@@ -298,6 +298,27 @@ def test_final_evaluation_compiles_into_new_private_caches(tmp_path, monkeypatch
     assert os.environ["TRITON_CACHE_DIR"] == str(shared / "triton_cache_dir")
 
 
+def test_the_agents_home_is_removed_when_the_task_ends_in_an_exception(tmp_path, monkeypatch):
+    import src.task_run as task_run
+    from src import agent_home
+
+    home = tmp_path / f"{agent_home.PREFIX}fixture"
+
+    def create(*args, **kwargs):
+        home.mkdir()
+        (home / "history").write_text("what the agent's CLI kept\n")
+        return {"HOME": str(home)}
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the sweep failed")
+
+    monkeypatch.setattr(agent_home, "create", create)
+    monkeypatch.setattr(task_run, "_sweep_before_final_evaluation", broken)
+    with pytest.raises(RuntimeError, match="the sweep failed"):
+        run(tmp_path, package(tmp_path), lambda **_: None)
+    assert not home.exists()
+
+
 @pytest.mark.parametrize('remaining', [60, -1])
 def test_resume_in_final_reserve_keeps_candidate_and_writes_result(tmp_path, remaining):
     import time

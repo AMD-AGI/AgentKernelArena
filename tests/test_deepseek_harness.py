@@ -81,7 +81,7 @@ if os.environ.get("FAKE_DSH_USAGE"):
     final["usage"] = {"input_tokens": 100, "output_tokens": 10}
 print(json.dumps(final))
 print("diagnostic " + os.environ["DEEPSEEK_API_KEY"], file=sys.stderr)
-exit_code = os.environ.get("FAKE_DSH_RESUME_EXIT", "0") if resume_id else "0"
+exit_code = os.environ.get("FAKE_DSH_RESUME_EXIT" if resume_id else "FAKE_DSH_FIRST_EXIT", "0")
 sys.exit(int(os.environ.get("FAKE_DSH_EXIT", exit_code)))
 ''')
     binary.chmod(0o700)
@@ -283,7 +283,10 @@ def test_v3_prompt_is_built_from_the_workspace_execution_record(runtime, tmp_pat
 @pytest.mark.parametrize("overrides", [
     {"timeout_seconds": 0}, {"timeout_seconds": True}, {"max_iterations": -1},
     {"model": ""}, {"reasoning_effort": "invalid"}, {"protocol": "invalid"},
-    {"budget_mode": "token"}, {"budget_mode": ""}, {"budget_mode": False},
+    {"budget_mode": "token"}, {"budget_mode": "time"}, {"budget_mode": "tokens"},
+    {"budget_mode": ""}, {"budget_mode": False},
+    {"api_key_header": "two words"}, {"api_key_header": ""}, {"api_key_header": 3},
+    {"base_url": 8000}, {"base_url": "https://user:password@gateway.example/v1"},
     "not-a-mapping", [], False,
 ])
 def test_invalid_run_settings_fail_before_cli(runtime, monkeypatch, overrides):
@@ -300,7 +303,7 @@ def _observations(workspace):
 
 
 def _scripted_sessions(monkeypatch, durations):
-    """Use real fake-CLI processes but a deterministic clock for their budget."""
+    """Use real fake-CLI processes but a deterministic clock for their budget, pauses included."""
     from src.tools import agent_time_budget
 
     def run(invoke, **settings):
@@ -313,39 +316,69 @@ def _scripted_sessions(monkeypatch, durations):
             elapsed += next(remaining_durations)
             return outcome
 
-        return agent_time_budget.run_sessions(measured, clock=lambda: elapsed, **settings)
+        def pause(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        return agent_time_budget.run_sessions(measured, clock=lambda: elapsed, sleep=pause, **settings)
 
     monkeypatch.setattr(launcher, "run_sessions", run)
 
 
-def test_time_mode_preserves_history_and_uses_one_decreasing_deadline(runtime, monkeypatch):
+def _task_meter(policy=None):
+    """What the task runner gives a ``limits`` launch: the task's meter."""
+    from src.tools import agent_token_budget
+
+    return agent_token_budget.metering(agent_token_budget.TokenMeter(policy))
+
+
+def test_limits_mode_is_one_session_that_the_agent_ends(runtime, monkeypatch):
+    from src.tools import agent_time_budget
+
+    _, _, workspace = runtime
+    monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "original task")
+    config = {"agent": {"budget_mode": "limits", "timeout_seconds": 3600, "max_iterations": 2}}
+    with _task_meter({"output_tokens": 250000}), agent_time_budget.recording() as record:
+        launcher.launch_agent(config, "unused", str(workspace))
+    observed, = _observations(workspace)  # the agent ended its session with time left: it is not resumed
+    assert "--session-id" not in observed["argv"]
+    assert "## Budget" in observed["prompt"] and "no fixed number of versions" in observed["prompt"]
+    assert "1 h (3600 seconds) of agent time" in observed["prompt"]
+    assert "250,000 output tokens" in observed["prompt"]
+    assert "iterate up to" not in observed["prompt"]
+    assert "budget for this agent invocation" not in observed["prompt"]
+    assert "Use this Python interpreter" in observed["prompt"]
+    assert record["stop_reason"] == "agent_stopped" and len(record["sessions"]) == 1
+
+
+def test_limits_mode_continues_a_failed_session_in_the_same_history(runtime, monkeypatch):
     from src.tools.agent_cost import AgentCostCollector
 
     _, _, workspace = runtime
     monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "original task")
     monkeypatch.setenv("FAKE_DSH_USAGE", "1")
-    _scripted_sessions(monkeypatch, [1000, 1200, 850])
-    config = {"agent": {"budget_mode": "time", "timeout_seconds": 3600, "max_iterations": 2}}
+    monkeypatch.setenv("FAKE_DSH_FIRST_EXIT", "9")
+    _scripted_sessions(monkeypatch, [1000, 850])
+    config = {"agent": {"budget_mode": "limits", "timeout_seconds": 3600, "max_iterations": 2}}
     collector = AgentCostCollector(agent="deepseek_harness", task_name="fixture/task")
-    output = collector.wrap(launcher.launch_agent)(
-        eval_config=config, task_config_dir="unused", workspace=str(workspace))
+    with _task_meter():
+        output = collector.wrap(launcher.launch_agent)(
+            eval_config=config, task_config_dir="unused", workspace=str(workspace))
     observed = _observations(workspace)
-    assert [row["history_length"] for row in observed] == [1, 2, 3]
+    assert [row["history_length"] for row in observed] == [1, 2]
     assert len({row["dsh_home"] for row in observed}) == 1
     assert all(row["cwd"] == str(workspace) for row in observed)
     assert "--session-id" not in observed[0]["argv"]
-    for row in observed[1:]:
-        assert row["argv"][-2:] == ["--session-id", "fixture-session"]
-    assert "no fixed number of versions" in observed[0]["prompt"]
-    assert "iterate up to" not in observed[0]["prompt"]
-    assert "budget for this agent invocation is 3600 seconds" in observed[0]["prompt"]
-    assert "43 minutes" in observed[1]["prompt"]
-    assert "23 minutes" in observed[2]["prompt"]
+    assert observed[1]["argv"][-2:] == ["--session-id", "fixture-session"]
+    assert "## Budget" in observed[0]["prompt"]
+    # The pause before the continuation is not agent time: 3600 - 1000 s are left.
+    assert "ended because of an error outside your work" in observed[1]["prompt"]
+    assert "About 43 min of agent time remain" in observed[1]["prompt"]
     state = Path(observed[0]["dsh_home"]).parent
     sessions = sorted(state.glob("session-*"))
     metadata = [json.loads((path / "invocation.json").read_text()) for path in sessions]
-    assert [row["timeout_seconds"] for row in metadata] == [3600, 2600, 1400]
-    assert [row["resume_session_id"] for row in metadata] == [None, "fixture-session", "fixture-session"]
+    assert [row["timeout_seconds"] for row in metadata] == [3600, 2600]
+    assert [row["resume_session_id"] for row in metadata] == [None, "fixture-session"]
     for path, row in zip(sessions, observed):
         assert (path / "prompt.txt").read_text() == row["prompt"]
         assert '"type": "final"' in (path / "stdout.log").read_text()
@@ -354,59 +387,79 @@ def test_time_mode_preserves_history_and_uses_one_decreasing_deadline(runtime, m
     assert history["prompts"] == [row["prompt"] for row in observed]
     assert "private-test-key" not in output
     attempt = collector.attempt()
-    assert [row["session_id"] for row in attempt["invocations"]] == ["fixture-session"] * 3
-    assert attempt["usage"] == {"input_tokens": 300, "output_tokens": 30}
+    assert [row["session_id"] for row in attempt["invocations"]] == ["fixture-session"] * 2
+    assert attempt["usage"] == {"input_tokens": 200, "output_tokens": 20}
     assert attempt["usage_status"] == "complete"
     assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "not_reported"
     # A new task launch still starts a separate home and never adopts this history.
-    launcher.launch_agent({"agent": {"budget_mode": "time", "timeout_seconds": 60}},
-                          "unused", str(workspace))
+    monkeypatch.delenv("FAKE_DSH_FIRST_EXIT")
+    with _task_meter():
+        launcher.launch_agent({"agent": {"budget_mode": "limits", "timeout_seconds": 60}},
+                              "unused", str(workspace))
     retry = _observations(workspace)[-1]
     assert retry["dsh_home"] != observed[0]["dsh_home"]
     assert retry["history_length"] == 1 and "--session-id" not in retry["argv"]
 
 
 @pytest.mark.parametrize("mode,reason,launches", [
-    ("missing_id", None, 1),
+    ("missing_id", "exited with code 9", 1),
     ("lost_history", "exited with code 23", 1),
     ("wrong_id", "resumed a different session", 2),
 ])
-def test_time_mode_never_substitutes_a_new_session(runtime, monkeypatch, mode, reason, launches):
+def test_limits_mode_never_substitutes_a_new_session(runtime, monkeypatch, mode, reason, launches):
     _, _, workspace = runtime
     monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
     monkeypatch.setenv("FAKE_DSH_MODE", mode)
+    monkeypatch.setenv("FAKE_DSH_FIRST_EXIT", "9")
     _scripted_sessions(monkeypatch, [10, 10, 10])
-    config = {"agent": {"budget_mode": "time", "timeout_seconds": 3600}}
-    if reason is None:
+    config = {"agent": {"budget_mode": "limits", "timeout_seconds": 3600}}
+    with _task_meter(), pytest.raises(RuntimeError, match=reason):
         launcher.launch_agent(config, "unused", str(workspace))
-    else:
-        with pytest.raises(RuntimeError, match=reason):
-            launcher.launch_agent(config, "unused", str(workspace))
     assert len(_observations(workspace)) == launches
     state = next(workspace.glob(".deepseek_harness-*"))
     assert len(list(state.glob("session-*"))) == (1 if mode == "missing_id" else 2)
 
 
-def test_failed_continuation_stops_instead_of_restarting(runtime, monkeypatch):
+def test_a_continuation_that_keeps_failing_stops_instead_of_restarting(runtime, monkeypatch):
+    from src.tools import agent_time_budget
+
     _, _, workspace = runtime
     monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
+    monkeypatch.setenv("FAKE_DSH_FIRST_EXIT", "9")
     monkeypatch.setenv("FAKE_DSH_RESUME_EXIT", "17")
-    _scripted_sessions(monkeypatch, [10, 10])
-    with pytest.raises(RuntimeError, match="exited with code 17"):
-        launcher.launch_agent({"agent": {"budget_mode": "time", "timeout_seconds": 3600}},
+    _scripted_sessions(monkeypatch, [10] * (agent_time_budget.MAX_FAILED_SESSIONS + 1))
+    with _task_meter(), pytest.raises(RuntimeError, match="exited with code 17"):
+        launcher.launch_agent({"agent": {"budget_mode": "limits", "timeout_seconds": 3600}},
                               "unused", str(workspace))
-    assert len(_observations(workspace)) == 2
+    observed = _observations(workspace)
+    assert len(observed) == agent_time_budget.MAX_FAILED_SESSIONS
+    # Every continuation is the same session; none starts over.
+    assert [row["history_length"] for row in observed] == list(range(1, agent_time_budget.MAX_FAILED_SESSIONS + 1))
+    assert all(row["argv"][-2:] == ["--session-id", "fixture-session"] for row in observed[1:])
 
 
-@pytest.mark.parametrize("mode", ["iterations", "time"])
-def test_first_session_timeout_remains_a_failure(runtime, monkeypatch, mode):
+def test_iterations_session_timeout_remains_a_failure(runtime, monkeypatch):
     _, _, workspace = runtime
     monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
     monkeypatch.setenv("FAKE_DSH_MODE", "timeout_first")
     with pytest.raises(TimeoutError, match="timed out after 1s"):
-        launcher.launch_agent({"agent": {"budget_mode": mode, "timeout_seconds": 1}},
+        launcher.launch_agent({"agent": {"budget_mode": "iterations", "timeout_seconds": 1}},
                               "unused", str(workspace))
     assert len(_observations(workspace)) == 1
+
+
+def test_limits_time_limit_ends_the_run_without_an_error(runtime, monkeypatch):
+    from src.tools import agent_time_budget
+
+    _, _, workspace = runtime
+    monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
+    monkeypatch.setenv("FAKE_DSH_MODE", "timeout_first")
+    # Using the whole time limit is a normal end: the candidate is evaluated as it is.
+    with _task_meter(), agent_time_budget.recording() as record:
+        launcher.launch_agent({"agent": {"budget_mode": "limits", "timeout_seconds": 1}},
+                              "unused", str(workspace))
+    assert len(_observations(workspace)) == 1
+    assert record["stop_reason"] == "time_limit"
 
 
 def test_continuation_timeout_exhausts_the_original_budget(runtime, monkeypatch):
@@ -416,17 +469,112 @@ def test_continuation_timeout_exhausts_the_original_budget(runtime, monkeypatch)
     _, _, workspace = runtime
     monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
     monkeypatch.setenv("FAKE_DSH_MODE", "timeout_resume")
+    monkeypatch.setenv("FAKE_DSH_FIRST_EXIT", "9")
     monkeypatch.setenv("FAKE_DSH_USAGE", "1")
     monkeypatch.setattr(agent_time_budget, "MIN_RESUME_SECONDS", 0)
+    monkeypatch.setattr(agent_time_budget, "RETRY_PAUSE_SECONDS", 0)
     collector = AgentCostCollector(agent="deepseek_harness", task_name="fixture/task")
     start = time.monotonic()
-    collector.wrap(launcher.launch_agent)(
-        eval_config={"agent": {"budget_mode": "time", "timeout_seconds": 2}},
-        task_config_dir="unused", workspace=str(workspace))
+    with _task_meter(), agent_time_budget.recording() as record:
+        collector.wrap(launcher.launch_agent)(
+            eval_config={"agent": {"budget_mode": "limits", "timeout_seconds": 2}},
+            task_config_dir="unused", workspace=str(workspace))
     assert time.monotonic() - start < 5
     assert len(_observations(workspace)) == 2
+    assert record["stop_reason"] == "time_limit"
     attempt = collector.attempt()
     assert attempt["launcher_error"] is None
     assert attempt["invocations"][-1]["timed_out"] is True
     assert attempt["usage"] == {"input_tokens": 100, "output_tokens": 10}
     assert attempt["usage_status"] == "partial"
+
+
+def test_a_key_header_sends_the_cli_through_a_gateway_of_its_own_launch(runtime, monkeypatch):
+    """An endpoint that takes the key under another header name needs the gateway in every budget mode."""
+    from src import model_gateway
+
+    _, _, workspace = runtime
+    monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
+    upstream = "https://gateway.example/api/v1"
+    launcher.launch_agent({"agent": {"api_key_header": "Subscription-Key", "base_url": upstream}},
+                          "unused", str(workspace))
+    state = next(workspace.glob(".deepseek_harness-*"))
+    provider = yaml.safe_load((state / "cordis.patch.yml").read_text())[1]["config"]
+    # The CLI talks to the gateway on this machine; the gateway knows the endpoint and the header.
+    assert provider["baseURL"].startswith("http://127.0.0.1:") and provider["baseURL"] != upstream
+    recorded = json.loads((state / "invocation.json").read_text())
+    assert recorded["agent_config"]["model_gateway_upstream"] == upstream
+    assert recorded["agent_config"]["api_key_header"] == "Subscription-Key"
+    # The gateway lives as long as the launch.
+    assert model_gateway.active() is None
+
+
+@pytest.mark.parametrize("mode,header,signals", [
+    ("limits", "Subscription-Key", {"model_gateway": True}),
+    ("iterations", "Subscription-Key", {}),
+    ("limits", None, {}),
+])
+def test_the_launchs_own_gateway_tells_a_limits_task_when_a_response_is_generated(
+        runtime, monkeypatch, mode, header, signals):
+    """A limits task that turned the task's gateway off still goes through the launch's gateway for a key header."""
+    from src import model_gateway
+    from src.tools import agent_time_budget, agent_token_budget
+
+    _, _, workspace = runtime
+    monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
+    seen = []
+    real_launch = launcher._launch
+
+    def launch(*args, **kwargs):
+        # Which signals say whether a response is being generated, and whether it is this launch's gateway.
+        seen.append({name: getattr(source, "__self__", None) is model_gateway.active()
+                     for name, source in agent_time_budget._generation_signals.items()})
+        return real_launch(*args, **kwargs)
+
+    monkeypatch.setattr(launcher, "_launch", launch)
+    settings = {"budget_mode": mode, **({"timeout_seconds": 3600} if mode == "limits" else {})}
+    if header:
+        settings.update(api_key_header=header, base_url="https://gateway.example/api/v1")
+    with agent_token_budget.metering(agent_token_budget.TokenMeter()):
+        launcher.launch_agent({"agent": settings}, "unused", str(workspace))
+    assert seen == [signals] and not agent_time_budget._generation_signals
+
+
+@pytest.mark.parametrize("source", ["base_url", "DEEPSEEK_BASE_URL"])
+def test_an_endpoint_with_credentials_in_its_url_is_refused(runtime, monkeypatch, source):
+    _, _, workspace = runtime
+    monkeypatch.setattr(launcher, "_preflight", lambda *args: pytest.fail("the CLI was reached"))
+    url = "https://user:url-secret@gateway.example/api/v1"
+    settings = {"api_key_header": "Subscription-Key"}
+    if source == "base_url":
+        settings["base_url"] = url
+    else:
+        monkeypatch.setenv("DEEPSEEK_BASE_URL", url)
+    with pytest.raises(ValueError, match=f"{source} must not carry a user name or password") as refused:
+        launcher.launch_agent({"agent": settings}, "unused", str(workspace))
+    assert "url-secret" not in str(refused.value)  # the message does not repeat the URL
+    assert not list(workspace.iterdir())
+
+
+def test_the_launch_record_keeps_no_query_of_the_endpoint(runtime, monkeypatch):
+    _, _, workspace = runtime
+    monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
+    launcher.launch_agent({"agent": {"base_url": "https://Gateway.example:8443/api/v1?api-version=2"}},
+                          "unused", str(workspace))
+    state = next(workspace.glob(".deepseek_harness-*"))
+    # Not routed through a gateway: the CLI gets the endpoint as it was written.
+    provider = yaml.safe_load((state / "cordis.patch.yml").read_text())[1]["config"]
+    assert provider["baseURL"] == "https://Gateway.example:8443/api/v1?api-version=2"
+    recorded = json.loads((state / "invocation.json").read_text())
+    assert recorded["agent_config"]["base_url"] == "https://gateway.example:8443/api/v1"
+    assert "api-version" not in (state / "invocation.json").read_text()
+
+
+def test_a_key_header_needs_a_known_endpoint(runtime, monkeypatch):
+    _, _, workspace = runtime
+    monkeypatch.setattr(launcher, "load_prompt_builder", lambda *args: lambda *args: "task")
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="api_key_header needs base_url"):
+        launcher.launch_agent({"agent": {"api_key_header": "Subscription-Key", "protocol": "messages"}},
+                              "unused", str(workspace))
+    assert not (workspace / "observed.json").exists()

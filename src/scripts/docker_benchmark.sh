@@ -24,11 +24,23 @@ HOST_GID="$(id -g)"
 SELECTED_GPU_ARCH=""
 SELECTED_IMAGE=""
 CONFIG_DOCKER_IMAGE=""
-AGENT_STATE_MOUNT_ROOT="${AKA_AGENT_STATE_MOUNT_ROOT:-/opt/aka-agent-state}"
+# Inside a container the runner's own value arrives as AGENT_STATE_MOUNT_ROOT.
+AGENT_STATE_MOUNT_ROOT="${AKA_AGENT_STATE_MOUNT_ROOT:-${AGENT_STATE_MOUNT_ROOT:-/opt/aka-agent-state}}"
 # Framework commands that must come before the image's own on PATH (src/runtime_env.py keeps it first).
 RUNTIME_BIN_MOUNT="/opt/aka-runtime-bin"
-# What the Grok Build CLI needs from the host's ~/.grok to be signed in.
-GROK_LOGIN_FILES="auth.json config.toml"
+# What each agent CLI needs from the host to be signed in: its login and configuration files, by
+# name. An isolated container is given these files and nothing else of the CLI's host state, so the
+# host's sessions, prompt history, memory, instruction files, logs and per-project records never
+# reach an agent. docs/how-to/agents.md#what-a-task-gets-from-the-host lists them.
+CLAUDE_LOGIN_FILES=".credentials.json settings.json"    # of ~/.claude (or AKA_CLAUDE_AUTH_DIR)
+CODEX_LOGIN_FILES="auth.json config.toml"               # of ~/.codex (or AKA_CODEX_AUTH_DIR)
+CURSOR_LOGIN_FILES="cli-config.json"                    # of ~/.cursor
+CURSOR_CONFIG_LOGIN_FILES="auth.json"                   # of ~/.config/cursor
+GROK_LOGIN_FILES="auth.json config.toml"                # of ~/.grok
+# ~/.claude.json also holds per-project records, so it is never mounted as it is: an isolated
+# container gets a copy reduced to its login settings (agents/claude_code/login_state.py), made in
+# this private host directory. The shell that builds a container's arguments removes it on exit.
+AGENT_STATE_STAGE=""
 DEFAULT_RUN_CONFIG="example_configs/quickstart_claude_mi300.yaml"
 # Set by host-side commands after reading the selected run config. Keep this
 # separate from REQUIRED_AGENTS because GEAK templates normalize to claude_code
@@ -114,8 +126,12 @@ Environment overrides:
   AKA_DOCKER_IMAGE_GFX1100 Radeon PRO W7900 image (default: the RDNA4 image).
   AKA_NODE_PREFIX         Host Node prefix containing bin/node and npm-installed agent CLI(s).
   AKA_CODEX_AUTH_DIR      Host Codex auth/config source directory (default: ~/.codex).
-                         Isolated workers copy it from a read-only mount into their HOME.
-  AKA_AGENTS              Agent CLI(s) to check; deepseek_harness is opt-in; all checks the original three.
+                         Isolated containers get its auth.json and config.toml, read-only,
+                         and copy them into their private HOME; nothing else of it is mounted.
+  AKA_CLAUDE_AUTH_DIR     Host Claude Code login directory (default: ~/.claude). Isolated
+                         containers get its .credentials.json and settings.json in the same way.
+  AKA_AGENTS              Agent CLI(s) to check; deepseek_harness and qwen_code are opt-in; all checks
+                         the original three.
   AKA_REQUIRED_PROFILERS  Optional comma/space-separated profiler binaries required by
                           this run: rocprof-compute, rocprofv3. Smoke reports both;
                           core graph/event timing does not require either profiler.
@@ -554,6 +570,54 @@ need_path() {
     return 1
 }
 
+# Mount the login files of one CLI for an isolated container: every file of the list that the
+# host directory holds, read-only, below the agent-state mount root. Nothing else of the directory
+# is mounted. $1=host directory, $2=its path below the mount root, $3=file names, $4=label,
+# $5=strict (1: at least one of the files must exist).
+mount_login_files() {
+    local source_dir="$1" state_path="$2" names="$3" label="$4" strict="${5:-1}"
+    local name found=0
+    for name in $names; do
+        if [[ -f "$source_dir/$name" ]]; then
+            add_mount "$source_dir/$name" "$AGENT_STATE_MOUNT_ROOT/$state_path/$name" ro
+            found=1
+        fi
+    done
+    if [[ "$found" == 0 && "$strict" == "1" ]]; then
+        die "$label not found: none of ${names// /, } in $source_dir. A run is given these files only, not the rest of the directory"
+    fi
+}
+
+remove_agent_state_stage() {
+    [[ -z "$AGENT_STATE_STAGE" ]] || rm -rf -- "$AGENT_STATE_STAGE"
+    AGENT_STATE_STAGE=""
+}
+
+# Make the reduced copy of the host's ~/.claude.json for one isolated container and mount it.
+# When the copy cannot be made the container starts without the file: the whole file is never
+# mounted in its place, because it names every project the CLI was used in. The agent check in
+# the container reports a CLI that is then not signed in.
+mount_reduced_claude_config() {
+    local source="$1" problem=""
+    if ! command -v python3 >/dev/null 2>&1; then
+        problem="python3 is needed on the host to reduce it to its login settings"
+    else
+        if [[ -z "$AGENT_STATE_STAGE" ]]; then
+            AGENT_STATE_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/aka-agent-state.XXXXXXXX")" \
+                || die "Could not create the private directory for agent login files"
+            chmod 0700 "$AGENT_STATE_STAGE" || die "Could not protect the private directory for agent login files"
+        fi
+        rm -f -- "$AGENT_STATE_STAGE/.claude.json"
+        python3 "$HOST_ROOT/agents/claude_code/login_state.py" "$source" "$AGENT_STATE_STAGE/.claude.json" \
+            || problem="it could not be reduced to its login settings"
+    fi
+    if [[ -n "$problem" ]]; then
+        warn "Claude Code config file $source is not given to the container: $problem"
+        return 0
+    fi
+    add_mount "$AGENT_STATE_STAGE/.claude.json" "$AGENT_STATE_MOUNT_ROOT/.claude.json" ro
+}
+
 # Parse the configured agent template from a run config (best-effort). The name is returned as
 # the agent registry reads it: in lower case, with `-` as `_`.
 read_agent_template() {
@@ -725,8 +789,11 @@ normalize_check_agents() {
             deepseek_harness)
                 normalized+=(deepseek_harness)
                 ;;
+            qwen_code)
+                normalized+=(qwen_code)
+                ;;
             *)
-                die "docker-check-agents only supports codex, claude_code, cursor, grok_build, deepseek_harness, or all; got '$agent'"
+                die "docker-check-agents only supports codex, claude_code, cursor, grok_build, deepseek_harness, qwen_code, or all; got '$agent'"
                 ;;
         esac
     done
@@ -750,6 +817,18 @@ mount_agent() {
             # Mount only the installation, never the host's ~/.dsh credentials,
             # profiles, plugins, or past sessions. Each task gets a fresh DSH_HOME.
             add_mount "$dsh_node_prefix" /opt/dsh-node ro
+            ;;
+        qwen_code)
+            local qwen_node_prefix
+            qwen_node_prefix="$(detect_node_cli_prefix qwen || true)"
+            if [[ -z "$qwen_node_prefix" ]]; then
+                [[ "$strict" == "1" ]] && die "Qwen Code needs bin/node and bin/qwen in one Node prefix; see agents/qwen_code/README.md"
+                warn "Qwen Code not found; skipping its CLI mount"
+                return 0
+            fi
+            # Mount only the installation, never the host's ~/.qwen settings,
+            # credentials, memory, or past sessions. Each task gets a fresh QWEN_HOME.
+            add_mount "$qwen_node_prefix" /opt/qwen-node ro
             ;;
         codex)
             local node_prefix standalone_root
@@ -786,7 +865,7 @@ mount_agent() {
             fi
             need_path "$codex_auth_dir" "Codex auth/config directory" "$strict" || return 0
             if [[ "$isolate" == "1" ]]; then
-                add_mount "$codex_auth_dir" "$AGENT_STATE_MOUNT_ROOT/.codex" ro
+                mount_login_files "$codex_auth_dir" .codex "$CODEX_LOGIN_FILES" "Codex login" "$strict"
             else
                 add_mount "$codex_auth_dir" "$HOST_HOME/.codex"
             fi
@@ -817,8 +896,12 @@ mount_agent() {
             need_path "$claude_auth_dir" "Claude Code auth directory" "$claude_auth_required" || true
             need_path "$HOST_HOME/.claude.json" "Claude Code auth/config file" "$claude_auth_required" || true
             if [[ "$isolate" == "1" ]]; then
-                [[ ! -d "$claude_auth_dir" ]] || add_mount "$claude_auth_dir" "$AGENT_STATE_MOUNT_ROOT/.claude" ro
-                [[ ! -f "$HOST_HOME/.claude.json" ]] || add_mount "$HOST_HOME/.claude.json" "$AGENT_STATE_MOUNT_ROOT/.claude.json" ro
+                # Which of the files a login needs depends on the login (browser sign-in, API key
+                # helper, token in the environment), so none is required here: the agent check
+                # in the container reports a CLI that is not signed in.
+                [[ ! -d "$claude_auth_dir" ]] \
+                    || mount_login_files "$claude_auth_dir" .claude "$CLAUDE_LOGIN_FILES" "Claude Code login" 0
+                [[ ! -f "$HOST_HOME/.claude.json" ]] || mount_reduced_claude_config "$HOST_HOME/.claude.json"
             else
                 [[ ! -d "$claude_auth_dir" ]] || add_mount "$claude_auth_dir" "$HOST_HOME/.claude"
                 [[ ! -f "$HOST_HOME/.claude.json" ]] || add_mount "$HOST_HOME/.claude.json" "$HOST_HOME/.claude.json"
@@ -832,8 +915,9 @@ mount_agent() {
             add_mount "$HOST_HOME/.local/bin" "$HOST_HOME/.local/bin" ro
             add_mount "$HOST_HOME/.local/share/cursor-agent" "$HOST_HOME/.local/share/cursor-agent" ro
             if [[ "$isolate" == "1" ]]; then
-                add_mount "$HOST_HOME/.cursor" "$AGENT_STATE_MOUNT_ROOT/.cursor" ro
-                add_mount "$HOST_HOME/.config/cursor" "$AGENT_STATE_MOUNT_ROOT/.config/cursor" ro
+                mount_login_files "$HOST_HOME/.cursor" .cursor "$CURSOR_LOGIN_FILES" "Cursor Agent configuration" 0
+                mount_login_files "$HOST_HOME/.config/cursor" .config/cursor "$CURSOR_CONFIG_LOGIN_FILES" \
+                    "Cursor Agent login" "$strict"
             else
                 add_mount "$HOST_HOME/.cursor" "$HOST_HOME/.cursor"
                 add_mount "$HOST_HOME/.config/cursor" "$HOST_HOME/.config/cursor"
@@ -1328,6 +1412,9 @@ build_docker_args() {
     if agent_list_contains "$agents" deepseek_harness; then
         runtime_path="/opt/dsh-node/bin:$runtime_path"
     fi
+    if agent_list_contains "$agents" qwen_code; then
+        runtime_path="/opt/qwen-node/bin:$runtime_path"
+    fi
 
     if [[ -n "$cache_suffix" ]]; then
         cache_suffix="${cache_suffix//[^A-Za-z0-9_.-]/_}"
@@ -1344,6 +1431,12 @@ build_docker_args() {
     fi
 
     docker_args=(run --rm --entrypoint bash)
+    # A GPU fault makes the runtime write the device memory out as a core file: hundreds of GB per
+    # card, into the process's working directory and, through the host's crash handler, onto the
+    # system disk. A worker has no use for it. The limit is one byte, not zero: where the host pipes
+    # core dumps to a crash handler the size limit is not applied to the pipe, and the kernel skips
+    # the dump only for this value.
+    docker_args+=(--ulimit core=1 -e HSA_DISABLE_COREDUMP_ON_EXCEPTION=1)
     unset _MOUNTED_TARGETS
     declare -gA _MOUNTED_TARGETS=()
     if [[ "$interactive" == "1" && -t 0 ]]; then
@@ -1457,6 +1550,16 @@ build_docker_args() {
         for dsh_env_var in DEEPSEEK_API_KEY DEEPSEEK_BASE_URL; do
             if [[ -n "${!dsh_env_var:-}" ]]; then
                 docker_args+=(-e "$dsh_env_var")
+            fi
+        done
+    fi
+
+    # Explicit Qwen Code runs alone receive the endpoint and its key, by name as above.
+    if agent_list_contains "$agents" qwen_code; then
+        local qwen_env_var
+        for qwen_env_var in QWEN_API_KEY QWEN_BASE_URL; do
+            if [[ -n "${!qwen_env_var:-}" ]]; then
+                docker_args+=(-e "$qwen_env_var")
             fi
         done
     fi
@@ -1713,8 +1816,14 @@ build_docker_args() {
 docker_exec() {
     local interactive="${1:-0}"
     shift
-    build_docker_args "$interactive"
-    docker "${docker_args[@]}" -lc 'cd "$AGENT_KERNEL_ARENA_WORKDIR" && if [[ -n "${AKA_GEAK_SDK_PATH:-}" ]]; then export AKA_GEAK_SDK_PATH="${AKA_GEAK_SDK_PATH}/$(python -c "import sys; print(sys.implementation.cache_tag)")"; export PYTHONPATH="${AKA_GEAK_SDK_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ -n "${AKA_FORGE_ENGINE_CACHE:-}" ]]; then AKA_FORGE_ENGINE_PATH="$(python src/scripts/forge_runtime.py path --cache "$AKA_FORGE_ENGINE_CACHE" --revision "$AKA_FORGE_ENGINE_REVISION" --image-id "$AKA_FORGE_ENGINE_IMAGE_ID")" || exit; export AKA_FORGE_ENGINE_PATH; export PYTHONPATH="${AKA_FORGE_ENGINE_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ "${AKA_ROCM_SDK_CORE_RUNTIME:-0}" == "1" ]]; then sdk_library_path="$(python src/scripts/rocm_sdk_runtime.py --print-library-path)" && export LD_LIBRARY_PATH="$sdk_library_path" && export PATH="${AKA_RUNTIME_BIN}:$PATH"; fi && if [[ "${AGENT_KERNEL_ARENA_ISOLATED_HOME:-0}" == "1" ]]; then bash src/scripts/docker_benchmark.sh _container_prepare_worker_home; fi && exec "$@"' _ "$@"
+    # A subshell: it owns what build_docker_args stages for this one container (the reduced copy
+    # of a login file), and its EXIT trap removes that however the container ends, without
+    # replacing a trap of the caller.
+    (
+        trap remove_agent_state_stage EXIT
+        build_docker_args "$interactive"
+        docker "${docker_args[@]}" -lc 'cd "$AGENT_KERNEL_ARENA_WORKDIR" && if [[ -n "${AKA_GEAK_SDK_PATH:-}" ]]; then export AKA_GEAK_SDK_PATH="${AKA_GEAK_SDK_PATH}/$(python -c "import sys; print(sys.implementation.cache_tag)")"; export PYTHONPATH="${AKA_GEAK_SDK_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ -n "${AKA_FORGE_ENGINE_CACHE:-}" ]]; then AKA_FORGE_ENGINE_PATH="$(python src/scripts/forge_runtime.py path --cache "$AKA_FORGE_ENGINE_CACHE" --revision "$AKA_FORGE_ENGINE_REVISION" --image-id "$AKA_FORGE_ENGINE_IMAGE_ID")" || exit; export AKA_FORGE_ENGINE_PATH; export PYTHONPATH="${AKA_FORGE_ENGINE_PATH}${PYTHONPATH:+:$PYTHONPATH}"; fi && if [[ "${AKA_ROCM_SDK_CORE_RUNTIME:-0}" == "1" ]]; then sdk_library_path="$(python src/scripts/rocm_sdk_runtime.py --print-library-path)" && export LD_LIBRARY_PATH="$sdk_library_path" && export PATH="${AKA_RUNTIME_BIN}:$PATH"; fi && if [[ "${AGENT_KERNEL_ARENA_ISOLATED_HOME:-0}" == "1" ]]; then bash src/scripts/docker_benchmark.sh _container_prepare_worker_home; fi && exec "$@"' _ "$@"
+    )
 }
 
 extract_config_name() {
@@ -1891,6 +2000,10 @@ if "deepseek_harness" in agents:
     from agents.deepseek_harness.launch_agent import check_installation
     print(check_installation())
 
+if "qwen_code" in agents:
+    from agents.qwen_code.launch_agent import check_installation
+    print(check_installation())
+
 if "claude_code" in agents:
     require_cmd("claude")
     claude_version = run_checked(["claude", "--version"]).splitlines()[-1]
@@ -2049,12 +2162,15 @@ PY
 }
 
 copy_worker_state() {
-    local source="$1" target="$2" kind="$3"
-    # An existing worker home is left alone, as before. A failed new copy never
+    # $3 is `file` for a single file; for a directory it is the list of file names to copy from it.
+    # Only those files are copied, also when the source holds more: sessions, history, memory and
+    # anything else of a CLI's state stay out of the HOME.
+    local source="$1" target="$2" names="$3"
+    # State that the HOME already holds is left alone, as before. A failed new copy never
     # creates this path, so the next launch cannot mistake partial state for it.
     [[ ! -e "$target" && ! -L "$target" ]] || return 0
 
-    local attempt scratch entry copied
+    local attempt scratch name copied
     for attempt in 1 2 3 4; do
         scratch="$(mktemp -d "$HOME/.aka-agent-state-stage.XXXXXXXX")" \
             || die "Could not create private worker state staging directory"
@@ -2063,32 +2179,21 @@ copy_worker_state() {
             die "Could not protect worker state staging directory"
         fi
         copied=0
-        if [[ "$kind" == codex ]]; then
-            if ! mkdir -m 0700 "$scratch/state"; then
-                rm -rf -- "$scratch"
-                die "Could not create private Codex state staging directory"
-            fi
-            # Native Codex packages are immutable and mounted separately at
-            # their original path. Copy only mutable auth/config/session state.
-            if (
-                shopt -s dotglob nullglob
-                for entry in "$source"/*; do
-                    [[ "${entry##*/}" == packages ]] && continue
-                    cp -a "$entry" "$scratch/state/" 2>/dev/null || exit 1
-                done
-            ); then
+        if [[ "$names" == file ]]; then
+            if cp -pL "$source" "$scratch/state" 2>/dev/null && chmod u+rw "$scratch/state" 2>/dev/null; then
                 copied=1
             fi
-        elif cp -a "$source" "$scratch/state" 2>/dev/null; then
+        elif mkdir -m 0700 "$scratch/state"; then
             copied=1
-        fi
-
-        if [[ "$copied" == 1 ]]; then
-            if [[ "$kind" == file ]]; then
-                chmod u+rw "$scratch/state" 2>/dev/null || copied=0
-            else
-                chmod -R u+rwX "$scratch/state" 2>/dev/null || copied=0
-            fi
+            for name in $names; do
+                [[ -f "$source/$name" ]] || continue
+                # -L: a login file that is a link is copied as the file it names.
+                if ! cp -pL "$source/$name" "$scratch/state/$name" 2>/dev/null \
+                    || ! chmod u+rw "$scratch/state/$name" 2>/dev/null; then
+                    copied=0
+                    break
+                fi
+            done
         fi
         if [[ "$copied" == 1 ]]; then
             if [[ -e "$target" || -L "$target" ]]; then
@@ -2134,28 +2239,30 @@ container_check_forge() {
     echo "forge_engine=hyperloom $(cat "${AKA_FORGE_ENGINE_PATH:-/nonexistent}/.aka-hyperloom-revision" 2>/dev/null || echo unknown)"
 }
 
+# Give $HOME the login files of the agent CLIs. Run for the private HOME of a container when it
+# starts, and by src/agent_home.py for the new HOME of every agent launch of a task.
 container_prepare_worker_home() {
     local state_root="${AGENT_STATE_MOUNT_ROOT:-/opt/aka-agent-state}"
     mkdir -p "$HOME"
 
     if [[ -d "$state_root/.codex" ]]; then
-        copy_worker_state "$state_root/.codex" "$HOME/.codex" codex
+        copy_worker_state "$state_root/.codex" "$HOME/.codex" "$CODEX_LOGIN_FILES"
     fi
     if [[ -d "$state_root/.claude" ]]; then
-        copy_worker_state "$state_root/.claude" "$HOME/.claude" directory
+        copy_worker_state "$state_root/.claude" "$HOME/.claude" "$CLAUDE_LOGIN_FILES"
     fi
     if [[ -f "$state_root/.claude.json" ]]; then
         copy_worker_state "$state_root/.claude.json" "$HOME/.claude.json" file
     fi
     if [[ -d "$state_root/.cursor" ]]; then
-        copy_worker_state "$state_root/.cursor" "$HOME/.cursor" directory
+        copy_worker_state "$state_root/.cursor" "$HOME/.cursor" "$CURSOR_LOGIN_FILES"
     fi
     if [[ -d "$state_root/.config/cursor" ]]; then
         mkdir -p "$HOME/.config"
-        copy_worker_state "$state_root/.config/cursor" "$HOME/.config/cursor" directory
+        copy_worker_state "$state_root/.config/cursor" "$HOME/.config/cursor" "$CURSOR_CONFIG_LOGIN_FILES"
     fi
     if [[ -d "$state_root/.grok" ]]; then
-        copy_worker_state "$state_root/.grok" "$HOME/.grok" directory
+        copy_worker_state "$state_root/.grok" "$HOME/.grok" "$GROK_LOGIN_FILES"
     fi
 }
 
@@ -2675,6 +2782,7 @@ case "${1:-}" in
         REQUIRED_AGENTS="${AKA_AGENTS:-codex claude_code cursor}"
         REQUIRED_AGENTS="${REQUIRED_AGENTS//,/ }"
         AGENTS_STRICT=0
+        trap remove_agent_state_stage EXIT
         build_docker_args 1
         docker "${docker_args[@]}"
         ;;
@@ -2697,6 +2805,14 @@ case "${1:-}" in
         fi
         REQUIRED_AGENTS="$(normalize_check_agents "$REQUIRED_AGENTS")"
         AGENTS_STRICT=1
+        # The check sees what the containers of a run see: a private HOME that holds the selected
+        # CLI's login files and nothing else of its host state, so a login that needs more than
+        # those files fails here and not in a run. AGENT_HOME_ISOLATION=0 checks the host's own
+        # state in place instead.
+        AGENT_HOME_ISOLATION="${AGENT_HOME_ISOLATION:-1}"
+        if [[ "$AGENT_HOME_ISOLATION" == "1" ]]; then
+            AKA_CONTAINER_HOME="${AKA_CONTAINER_HOME:-/tmp/aka-home-check-agents}"
+        fi
         docker_exec 0 bash src/scripts/docker_benchmark.sh _container_check_agents $REQUIRED_AGENTS
         ;;
     build-rdna4-image)

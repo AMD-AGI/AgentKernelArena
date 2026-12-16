@@ -22,7 +22,7 @@ candidate must implement it:
 | Reference | `reference.py` | High-precision PyTorch (float32/float64) used **only** to judge correctness. |
 | Baseline | `baseline/` | The implementation to beat, in any supported language, vendored into the task. |
 | Workloads | `workloads.json` | The correctness and performance cases, taken from production use. |
-| Roofline | `roofline.json` | How fast each performance case can run on the target GPU; the score measures progress toward it. |
+| Roofline | `roofline.json` | How fast each performance case can run on the target GPU; the score measures progress toward it. The evaluator's: never copied into a workspace. |
 | Inputs | `inputs.py` (optional) | Task-owned generators and layout transforms for inputs a built-in distribution cannot express. |
 
 **The task never names the candidate's language.** The run configuration selects
@@ -590,9 +590,37 @@ little room and a task with much room are scored on one scale.
     inputs and the evaluation draws its own, so a time under the bound is not
     reported as an alert.
 
-The file is read-only task material. The workspace gets a copy for the
-candidate to read, and `_aka_eval/CANDIDATE.md` explains the score; scoring
-uses the record resolved from the task package, not the workspace copy.
+The roofline belongs to the evaluator: an agent is never given its times. The
+file is not copied into a workspace, and the execution record the framework
+writes there (`config.yaml`, also part of the agent's context file) names only
+the roofline's `version`, as `contract.roofline_version`.
+`_aka_eval/CANDIDATE.md` tells the candidate how the score works (progress on a
+logarithmic scale from the baseline's time toward an estimate of the best time
+of each case) and that the estimates are not given. The evaluator reads the
+roofline from the task package in the repository checkout on every scoring
+path, a resumed run and an `eval_only` run included, and writes it into
+`task_result.yaml` with the score after the agent has finished; a report that
+an earlier invocation left in the workspace is moved to the task's session
+records before an agent is launched there again. A task that ships a roofline
+is never scored by plain speedup because the roofline could not be read: that
+evaluation ends with a framework error and scores 0. Scoring a finished report
+again follows the same rule: a report that names `score_method:
+roofline_progress` or holds a roofline keeps that method, and without a usable
+roofline record it scores 0 with a `framework_error`.
+
+Every other file of the package is copied into the workspace. Do not state the
+roofline's times, or figures they follow from, in `README.md`, `task.yaml`,
+`workloads.json` or the sources.
+
+How far this holds depends on the [agent sandbox](agents.md#agent-sandbox). A
+confined agent cannot open the repository checkout, so it reads neither the
+task package nor the records of the run. An agent that runs unconfined (the
+sandbox is off or unavailable, or the agent or task is one it does not support,
+such as a multi-GPU task) can read `roofline.json` in the checkout and the
+framework's record of its own evaluations, which holds their progress. The
+sandbox does not restrict the network either, so an agent can fetch the file
+from a public copy of the repository. `task_result.yaml` records whether the
+sandbox was applied (`agent_sandbox`).
 
 The numbers of this repository's tasks come from an analytical performance
 model of the target GPU, which is not part of the repository, and are supplied

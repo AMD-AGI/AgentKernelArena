@@ -19,7 +19,7 @@ def reports(*rows):
 
 def collect():
     return AgentCostCollector(agent="fake", task_name="suite/task",
-                              run_settings={"model": "m", "budget_mode": "time", "template": "x"})
+                              run_settings={"model": "m", "budget_mode": "limits", "template": "x"})
 
 
 def test_usage_normalization_keeps_only_numeric_token_counters():
@@ -119,7 +119,7 @@ def test_collector_writes_one_record_and_appends_resumed_attempts(tmp_path):
     assert record["total_cost_usd"] == 1.0 and record["cost_status"] == "complete"
     assert record["usage"] == {"input_tokens": 20}
     assert len(record["attempts"]) == 2
-    assert record["attempts"][0]["run_settings"] == {"model": "m", "budget_mode": "time"}
+    assert record["attempts"][0]["run_settings"] == {"model": "m", "budget_mode": "limits"}
     assert not list(path.parent.glob(".*.tmp"))
 
 

@@ -47,10 +47,11 @@ remains pinned by the integration:
 | `reasoning_effort` | `off`, `low`, `high`, or `max`; defaults to `max` |
 | `protocol` | `chat-completions` or `messages`; must match the endpoint |
 | `base_url` | Endpoint override; null uses `DEEPSEEK_BASE_URL`, then upstream's protocol default |
-| `max_tokens` | Per-request output limit, not a total session budget |
-| `max_iterations` | Defaults to 9 versions; prompt guidance in `iterations` mode, not a hard turn limit; unused in `time` mode |
-| `budget_mode` | `iterations` (default) runs once; `time` resumes the same conversation until its deadline, subject to the shared continuation limits |
-| `timeout_seconds` | Positive wall-clock budget; in `time` mode it covers all continuations together; included in the prompt and enforced by stopping the process group on expiry |
+| `api_key_header` | Header name the endpoint takes the API key in, when it is not the CLI's `Authorization: Bearer`; null (default) sends the key as the CLI does. See [Endpoints with their own key header](#endpoints-with-their-own-key-header) |
+| `max_tokens` | Output limit of one response, reasoning included; not a run budget. A response that reaches it ends the session in an error, so it must stay above the model's longest reasoning at the chosen `reasoning_effort` and within the endpoint's own output limit |
+| `max_iterations` | Defaults to 9 versions; prompt guidance in `iterations` mode, not a hard turn limit; unused in `limits` mode |
+| `budget_mode` | `iterations` (default) asks for up to `max_iterations` versions; `limits` lets the agent work until it stops or reaches the run's time or token limit, and continues the same conversation only after a session that ended in an error |
+| `timeout_seconds` | Positive time limit; in `limits` mode it is agent time and covers all sessions together; included in the prompt and enforced by stopping the process group on expiry |
 | `python_path` | Optional in-container Python interpreter; null uses Arena's interpreter |
 
 For example, budget a short run without editing shared defaults:
@@ -67,24 +68,45 @@ declared paths and leave time for required checks. It does not weaken task
 acceptance or guarantee timely completion. Use `reasoning_effort` for DeepSeek;
 the other CLI integrations' `effort` field is not a DeepSeek setting.
 
-For repeated optimization within one time budget, select:
+To let the agent decide how long to work, within the limits every agent gets,
+select:
 
 ```yaml
 agent:
   template: deepseek_harness
-  budget_mode: time
-  timeout_seconds: 3600
+  budget_mode: limits
 ```
 
-The first prompt includes the total seconds and has no iteration-count target.
-Each continuation gets a prompt with the remaining minutes and a process
-timeout bounded by the original deadline. The runner retains the same isolated
-home and task directory, reads the first run's `session` event, and passes its
-exact `sessionId` as `--session-id` on continuations. A missing ID stops further
-continuations; a missing or mismatched persisted session fails rather than
-starting a fresh conversation. At least 10 minutes must remain to continue,
-and at most 20 invocations run per task. See the shared
-[budget rules](../../docs/how-to/agents.md#iteration-and-time-budgets).
+The prompt states the limits and has no iteration-count target; the session's
+normal end ends the run. A session that ends in an error is continued: the
+runner retains the same isolated home and task directory, reads the first
+run's `session` event, and passes its exact `sessionId` as `--session-id`,
+with a prompt that states what is left and a process timeout bounded by the
+remaining agent time. A missing ID stops further continuations; a missing or
+mismatched persisted session fails rather than starting a fresh conversation.
+See the shared [budget rules](../../docs/how-to/agents.md#agent-budgets).
+
+### Endpoints with their own key header
+
+Some endpoints, such as a company's model gateway, serve the DeepSeek models on
+a compatible route but take the API key under a header name of their own. The
+CLI always sends `Authorization: Bearer`. Name the header, and the launcher
+sends the CLI through Arena's local
+[model gateway](../../docs/how-to/agents.md#how-model-usage-is-counted), which
+forwards each request with the same key under that name:
+
+```yaml
+agent:
+  template: deepseek_harness
+  model: <the endpoint's model id>
+  protocol: chat-completions
+  base_url: https://<endpoint>/<route>
+  api_key_header: <Header-Name>
+```
+
+`DEEPSEEK_API_KEY` holds the endpoint's key as usual; it is not written to the
+YAML, the patch file or the gateway's log. The setting needs `base_url` or
+`DEEPSEEK_BASE_URL` (or the default endpoint of `chat-completions`).
 
 This adapter configures the DeepSeek provider. Other upstream providers and
 custom plugins are not exposed by this integration. For gateways, use a URL
@@ -136,13 +158,14 @@ unverified on hardware.
 Every task launch creates a fresh `.deepseek_harness-*` directory inside its
 task workspace. It preserves the prompt, credential-free Cordis patch,
 invocation settings, stdout/stderr logs, and a separate `home/` for upstream
-sessions. In `time` mode, `session-0001/`, `session-0002/`, and so on preserve
-each invocation's prompt, logs, resume ID, and effective timeout without
+sessions. In `limits` mode, `session-0001/`, `session-0002/`, and so on preserve
+each session's prompt, logs, resume ID, and effective timeout without
 overwriting earlier evidence. Retries create another task state directory and
 home rather than reusing past runs.
-Nonzero CLI exits raise an agent failure. A first-invocation timeout still
-raises `TimeoutError`; a continuation stopped at the deadline is normal
-completion of the time budget, following the shared CLI rules. Arena
+Nonzero CLI exits raise an agent failure; in `limits` mode only after the
+session could not be continued. A timeout raises `TimeoutError` in
+`iterations` mode; in `limits` mode a session stopped at the time limit is the
+normal end of the run. Arena
 records `agent_execution` separately and independently evaluates any retained
 candidate; a passing candidate does not turn a failed invocation into a completed
 agent run. The shared task prompt and `ARENA_TASK_CONTEXT`,

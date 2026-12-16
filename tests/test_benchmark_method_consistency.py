@@ -1,4 +1,6 @@
 import logging
+import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -344,3 +346,67 @@ def test_plotting_refuses_method_mismatch_and_invalid_timings(tmp_path):
     save_performance_results(optimized, tmp_path, "optimized_perf.yaml")
     assert plot_performance_comparison(tmp_path) is None
     assert not (tmp_path / "performance_speedup.png").exists()
+
+
+# --- The files the final evaluation leaves in a workspace ---------------------------------------
+
+def _finishes(function, *arguments):
+    """The result of a call that must not wait on what an agent left at a path of its workspace."""
+    results = []
+    thread = threading.Thread(target=lambda: results.append(function(*arguments)), daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive(), "the call is still waiting on what is at the path"
+    return results[0]
+
+
+def test_performance_results_replace_a_link_or_a_pipe_at_their_path(tmp_path):
+    # The workspace is the agent's to write. A link left at a record's path would send the text to
+    # the file it names; a pipe would hold the worker until something read from it.
+    workspace, elsewhere = tmp_path / "workspace", tmp_path / "elsewhere.yaml"
+    workspace.mkdir()
+    elsewhere.write_text("kept\n")
+    (workspace / "baseline_perf.yaml").symlink_to(elsewhere)
+    os.mkfifo(workspace / "optimized_perf.yaml")
+    cases = [_case("a", 2.0, "cuda_graph", [1])]
+    for name in ("baseline_perf.yaml", "optimized_perf.yaml"):
+        _finishes(save_performance_results, cases, workspace, name)
+        assert (workspace / name).is_file() and not (workspace / name).is_symlink()
+        loaded, = load_performance_results(workspace, name)
+        assert loaded.test_case_id == "a" and loaded.execution_time_ms == 2.0
+    assert elsewhere.read_text() == "kept\n"
+    assert sorted(path.name for path in workspace.iterdir()) == ["baseline_perf.yaml", "optimized_perf.yaml"]
+
+
+def test_performance_results_are_read_only_from_a_regular_file(tmp_path, caplog):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    save_performance_results([_case("a", 2.0, "cuda_graph", [1])], tmp_path, "elsewhere.yaml")
+    assert len(load_performance_results(tmp_path, "elsewhere.yaml")) == 1
+    (workspace / "baseline_perf.yaml").symlink_to(tmp_path / "elsewhere.yaml")
+    os.mkfifo(workspace / "optimized_perf.yaml")
+    with caplog.at_level(logging.WARNING):
+        for name in ("baseline_perf.yaml", "optimized_perf.yaml"):
+            assert _finishes(load_performance_results, workspace, name) == []
+    assert caplog.text.count("is not usable") == 2
+    assert load_performance_results(workspace, "missing.yaml") == []
+
+
+def test_plots_replace_a_link_or_a_pipe_at_their_path(tmp_path):
+    pytest.importorskip("matplotlib")
+    from src.plotting import plot_performance_comparison
+
+    workspace, elsewhere = tmp_path / "workspace", tmp_path / "elsewhere.png"
+    workspace.mkdir()
+    elsewhere.write_bytes(b"kept")
+    save_performance_results([_case("a", 2.0, "cuda_graph", [1])], workspace, "baseline_perf.yaml")
+    save_performance_results([_case("a", 1.0, "cuda_graph", [1])], workspace, "optimized_perf.yaml")
+    (workspace / "performance_execution_time.png").symlink_to(elsewhere)
+    os.mkfifo(workspace / "performance_speedup.png")
+    assert _finishes(plot_performance_comparison, workspace) == workspace / "performance_execution_time.png"
+    for name in ("performance_execution_time.png", "performance_speedup.png"):
+        plot = workspace / name
+        assert plot.is_file() and not plot.is_symlink() and plot.read_bytes().startswith(b"\x89PNG")
+    assert elsewhere.read_bytes() == b"kept"
+    assert sorted(path.name for path in workspace.iterdir()) == [
+        "baseline_perf.yaml", "optimized_perf.yaml", "performance_execution_time.png", "performance_speedup.png"]
