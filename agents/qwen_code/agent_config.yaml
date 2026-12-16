@@ -1,0 +1,20 @@
+# The launcher writes this release's settings file and reads its stream-json output; it refuses
+# any other installed version. Not a run-config override.
+cli_version: 0.30.1
+# The id the endpoint serves the model under.
+model: qwen4-35b-a3b
+# off | low | high | xhigh: the level the model's chat template takes.
+reasoning_effort: xhigh
+# The OpenAI-compatible endpoint, with its /v1 path. null uses QWEN_BASE_URL; there is no default
+# endpoint, so one of the two must name it.
+base_url: null
+# The header an endpoint takes the API key in, when it is not the one the CLI sends: an
+# API-management front end that accepts only its own key header. null sends the CLI's header.
+api_key_header: null
+# The context window the endpoint serves, in tokens. null lets the CLI decide from the model id.
+context_window: null
+# A fixed limit on the output tokens of one response. null keeps the CLI's own limit.
+max_tokens: null
+max_iterations: 3
+timeout_seconds: 3600
+python_path: null
