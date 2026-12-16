@@ -20,6 +20,8 @@ class Tensor:
     mutable: bool = False
     # Derived axes that round up (directly or through another derived axis), e.g. ceil_div chunk counts.
     rounded_axes: frozenset[str] = frozenset()
+    # An index input's declared id that selects nothing (``empty_id``), evaluated for the case; None without one.
+    empty_id: int | None = None
 
     @property
     def nbytes(self) -> int:
@@ -113,9 +115,11 @@ def case_shapes(contract: TaskContract, case: dict) -> CaseShapes:
         if declaration["kind"] != "tensor":
             continue  # scalars carry no bytes
         expressions = tuple(declaration["shape"])
+        empty_id = declaration.get("empty_id")
         tensors.append(Tensor(name, "input", declaration.get("role", "activation"), declaration["dtype"],
                               tuple(evaluate_dimension(e, symbols) for e in expressions), expressions,
-                              name in mutable, rounded_axes))
+                              name in mutable, rounded_axes,
+                              None if empty_id is None else evaluate_dimension(empty_id, symbols)))
     for name, declaration in interface["outputs"].items():
         expressions = tuple(declaration["shape"])
         tensors.append(Tensor(name, "output", "output", declaration["dtype"],

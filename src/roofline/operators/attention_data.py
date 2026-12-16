@@ -85,7 +85,56 @@ def _mla(shapes: CaseShapes, inputs: dict[str, Any]) -> Estimate:
     return result
 
 
+def paged_tokens(page_size: int, indptr: list[int], indices: list[int], last: list[int] | None) -> tuple[int, int]:
+    """Keys the sequences attend to, and the distinct cache tokens among them.
+
+    Sequence b lists pages ``indices[indptr[b]:indptr[b+1]]``, each full except the last, which holds
+    ``last[b]`` tokens (``page_size`` without that input). A page several sequences list (a shared
+    prefix) needs reading once, up to its fullest use.
+    """
+    keys, filled = 0, {}
+    for b, (start, end) in enumerate(zip(indptr, indptr[1:])):
+        for position in range(start, end):
+            tokens = last[b] if last is not None and position == end - 1 else page_size
+            keys += tokens
+            filled[indices[position]] = max(filled.get(indices[position], 0), tokens)
+    return keys, sum(filled.values())
+
+
+def _flashinfer_paged_tokens(shapes: CaseShapes, inputs: dict[str, Any]) -> tuple[int, int]:
+    last = _ints(inputs["kv_last_page_len"]) if "kv_last_page_len" in inputs else None
+    return paged_tokens(shapes.value("page_size"), _ints(inputs["kv_indptr"]), _ints(inputs["kv_indices"]), last)
+
+
+def _gqa_paged_decode(shapes: CaseShapes, inputs: dict[str, Any]) -> Estimate:
+    """FlashInfer Trace GQA paged decode: each query head needs QKᵀ and PV (4*d FLOPs) per key its
+    sequence lists; each distinct cache token's KV heads are read once, plus q, output and lse."""
+    keys, distinct = _flashinfer_paged_tokens(shapes, inputs)
+    heads, kv_heads, dim = (shapes.value(n) for n in ("num_qo_heads", "num_kv_heads", "head_dim"))
+    result = Estimate(notes=["data_dependent: generated page tables"])
+    add_product(shapes, result, mm("1", "1", "1", "q", "k_cache"), 4 * dim * heads * keys)
+    kv_bytes = distinct * kv_heads * dim * (_element(shapes, "k_cache") + _element(shapes, "v_cache"))
+    result.bytes_override = kv_bytes + shapes.tensor("q").nbytes + sum(t.nbytes for t in shapes.outputs)
+    return result
+
+
+def _mla_paged_decode(shapes: CaseShapes, inputs: dict[str, Any]) -> Estimate:
+    """FlashInfer Trace MLA paged decode (absorbed): per head and listed key, logits over ckv and kpe
+    (2*(ckv+kpe) FLOPs) and the ckv-weighted output (2*ckv); each distinct cache token's ckv and kpe
+    rows are read once, plus q_nope, q_pe, output and lse."""
+    keys, distinct = _flashinfer_paged_tokens(shapes, inputs)
+    heads, ckv, kpe = (shapes.value(n) for n in ("num_qo_heads", "head_dim_ckv", "head_dim_kpe"))
+    result = Estimate(notes=["data_dependent: generated page tables"])
+    add_product(shapes, result, mm("1", "1", "1", "q_nope", "ckv_cache"), heads * keys * (2 * (ckv + kpe) + 2 * ckv))
+    kv_bytes = distinct * (ckv * _element(shapes, "ckv_cache") + kpe * _element(shapes, "kpe_cache"))
+    result.bytes_override = (kv_bytes + shapes.tensor("q_nope").nbytes + shapes.tensor("q_pe").nbytes
+                             + sum(t.nbytes for t in shapes.outputs))
+    return result
+
+
 for _operator, _model in {
+    "gqa_paged_decode": _gqa_paged_decode,
+    "mla_paged_decode": _mla_paged_decode,
     "paged_attention_decode": _decode("query", "key_cache", "value_cache", "num_query_heads", "num_kv_heads",
                                       "head_size", "head_size", length_names=("context_lengths", "seq_lens")),
     "paged_attention_decode_swa": _decode("query", "key_cache", "value_cache", "num_query_heads", "num_kv_heads",
@@ -432,7 +481,66 @@ def _flash_mla_sparse_decode(shapes: CaseShapes, inputs: dict[str, Any]) -> Esti
     return _sparse_estimate(shapes, "kv_cache", rows, pool_bytes, dim, dim, shapes.value("heads"), ("sinks",))
 
 
+def visible_page_tokens(page_size: int, indptr: list[int], indices: list[int], visible: list[int]) -> int:
+    """Distinct cache tokens among the first ``visible[b]`` keys of each sequence's pages
+    ``indices[indptr[b]:indptr[b+1]]``; a page several sequences list counts once, at its fullest use."""
+    filled: dict[int, int] = {}
+    for b, (start, end) in enumerate(zip(indptr, indptr[1:])):
+        for offset, position in enumerate(range(start, end)):
+            tokens = min(page_size, visible[b] - offset * page_size)
+            if tokens <= 0:
+                break
+            filled[indices[position]] = max(filled.get(indices[position], 0), tokens)
+    return sum(filled.values())
+
+
+def _fi_prefill(kind: str, paged: bool):
+    """FlashInfer Trace causal prefill: sequence b has the qo_indptr[b]:qo_indptr[b+1] query rows and
+    kv_len[b] keys (a kv_indptr slice of k and v, or kv_indptr pages of kv_indices, the last holding
+    kv_last_page_len[b]); row r sees the keys at or before position kv_len - q_len + r. FLOPs per
+    visible pair: QK^T and PV over each head's widths. Bytes: each key some row sees, once (a page
+    several sequences list, once), plus the queries and outputs."""
+    query, key, value = {("gqa", False): ("q", "k", "v"), ("gqa", True): ("q", "k_cache", "v_cache"),
+                         ("mla", False): ("q", "k", "v"), ("mla", True): ("q_nope", "ckv_cache", None)}[kind, paged]
+
+    def estimate(shapes: CaseShapes, inputs: dict[str, Any]) -> Estimate:
+        qo, kv = _ints(inputs["qo_indptr"]), _ints(inputs["kv_indptr"])
+        queries = [b - a for a, b in zip(qo, qo[1:])]
+        counts = [b - a for a, b in zip(kv, kv[1:])]
+        if paged:
+            page_size = shapes.value("page_size")
+            last = _ints(inputs["kv_last_page_len"]) if "kv_last_page_len" in inputs else [page_size] * len(counts)
+            keys = [(count - 1) * page_size + fill if count else 0 for count, fill in zip(counts, last)]
+        else:
+            keys = counts
+        pairs = sum(bottom_right_pairs(q, k) for q, k in zip(queries, keys))
+        visible = [bottom_right_keys(q, k) for q, k in zip(queries, keys)]
+        tokens = (visible_page_tokens(page_size, kv, _ints(inputs["kv_indices"]), visible) if paged
+                  else sum(visible))
+        heads = shapes.value("num_qo_heads")
+        result = Estimate(notes=["data_dependent: generated tables"])
+        if kind == "mla" and paged:
+            ckv, kpe = shapes.value("head_dim_ckv"), shapes.value("head_dim_kpe")
+            add_product(shapes, result, mm("1", "1", "1", query, key), heads * pairs * (2 * (ckv + kpe) + 2 * ckv))
+            kv_bytes = tokens * (ckv * _element(shapes, "ckv_cache") + kpe * _element(shapes, "kpe_cache"))
+            queries_bytes = shapes.tensor("q_nope").nbytes + shapes.tensor("q_pe").nbytes
+        else:
+            kv_heads = shapes.value("num_kv_heads")
+            width, value_width = ((shapes.value("head_dim"),) * 2 if kind == "gqa"
+                                  else (shapes.value("qk_dim"), shapes.value("vo_dim")))
+            add_product(shapes, result, mm("1", "1", "1", query, key), 2 * heads * pairs * (width + value_width))
+            kv_bytes = tokens * kv_heads * (width * _element(shapes, key) + value_width * _element(shapes, value))
+            queries_bytes = shapes.tensor(query).nbytes
+        result.bytes_override = kv_bytes + queries_bytes + sum(t.nbytes for t in shapes.outputs)
+        return result
+    return estimate
+
+
 for _operator, _model in {
+    "gqa_ragged_prefill": _fi_prefill("gqa", paged=False),
+    "gqa_paged_prefill": _fi_prefill("gqa", paged=True),
+    "mla_ragged_prefill": _fi_prefill("mla", paged=False),
+    "mla_paged_prefill": _fi_prefill("mla", paged=True),
     "unified_attention": _unified_attention,
     "batch_prefill_paged": _batch_prefill_paged,
     "prefix_prefill_attention": _prefix_prefill,

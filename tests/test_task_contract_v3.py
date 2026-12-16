@@ -290,3 +290,19 @@ def test_package_digest_ignores_umask_bits_but_not_the_executable_bit(tmp_path):
     assert digest(tmp_path / "a") == digest(tmp_path / "b")
     (tmp_path / "b" / "reference.py").chmod(0o775)
     assert digest(tmp_path / "a") != digest(tmp_path / "b")
+
+
+def test_an_integer_index_input_may_declare_the_id_that_selects_nothing():
+    raw, workloads = _raw()
+    ids = {"kind": "tensor", "shape": ["n_tokens"], "dtype": "int32", "role": "index",
+           "distribution": {"kind": "randint", "low": 0, "high": 9}, "empty_id": "hidden_size // 1024"}
+    raw["interface"]["inputs"]["ids"] = ids
+    _validate(raw, workloads)
+    ids["empty_id"] = -1
+    _validate(raw, workloads)
+    for change, message in [({"empty_id": "num_experts"}, "unknown axes"), ({"empty_id": 1.5}, "integer or an axis"),
+                            ({"role": "activation"}, "integer index input"), ({"dtype": "float32",
+                             "distribution": {"kind": "normal"}}, "integer index input")]:
+        raw["interface"]["inputs"]["ids"] = {**ids, "empty_id": 8, **change}
+        with pytest.raises(TaskConfigError, match=message):
+            _validate(raw, workloads)
