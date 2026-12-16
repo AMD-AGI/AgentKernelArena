@@ -1,0 +1,25 @@
+{
+  "description": "Training micro-batches of GPT-OSS-120B (batch 1-64 x sequence 128-8192) flattened to tokens: the experts act on each token alone. Capped at 262144 tokens (32 x 8192), where the evaluator's float64 comparison buffers still fit; timed from 128 to 131072 tokens.",
+  "cases": [
+    {"id": "t129", "axes": {"num_tokens": 129}, "checks": ["correctness"], "source": "batch 1 x 129: the axis minimum plus one, neither a power of two nor a multiple of 16"},
+    {"id": "t1000", "axes": {"num_tokens": 1000}, "checks": ["correctness"], "source": "batch 1 x 1000: neither a power of two nor a multiple of 16"},
+    {"id": "t4094", "axes": {"num_tokens": 4094}, "checks": ["correctness"], "source": "batch 2 x sequence 2047: even, not a multiple of 8"},
+    {"id": "t12279", "axes": {"num_tokens": 12279}, "checks": ["correctness"], "source": "batch 3 x 4093"},
+    {"id": "t2731_collapsed", "axes": {"num_tokens": 2731}, "checks": ["correctness"], "source": "batch 1 x 2731 with a collapsed router: one expert in most tokens' top 4"},
+    {"id": "t93200", "axes": {"num_tokens": 93200}, "checks": ["correctness"], "source": "batch 25 x sequence 3728: just below 93207 tokens, where a [pairs, 5760] buffer passes 2^31 elements"},
+    {"id": "t128", "axes": {"num_tokens": 128}, "checks": ["correctness", "performance"], "source": "batch 1 x sequence 128"},
+    {"id": "t98232", "axes": {"num_tokens": 98232}, "checks": ["correctness"], "source": "batch 24 x 4093: a tail above the 2^31-element [pairs, 5760] threshold"},
+    {"id": "t512", "axes": {"num_tokens": 512}, "checks": ["correctness", "performance"], "source": "batch 1 x sequence 512"},
+    {"id": "t186400", "axes": {"num_tokens": 186400}, "checks": ["correctness"], "source": "batch 50 x sequence 3728: just below 186414 tokens, where a [pairs, 2880] buffer passes 2^31 elements"},
+    {"id": "t2048", "axes": {"num_tokens": 2048}, "checks": ["correctness", "performance"], "source": "batch 1 x sequence 2048"},
+    {"id": "t188278", "axes": {"num_tokens": 188278}, "checks": ["correctness"], "source": "batch 46 x 4093: a tail above the 2^31-element [pairs, 2880] threshold"},
+    {"id": "t4093", "axes": {"num_tokens": 4093}, "checks": ["correctness", "performance"], "source": "batch 1 x sequence 4093 (the Census inventory point)"},
+    {"id": "t262144_collapsed", "axes": {"num_tokens": 262144}, "checks": ["correctness"], "source": "batch 32 x sequence 8192, the axis maximum, with a collapsed router: one expert receives about 220000 rows"},
+    {"id": "t8192", "axes": {"num_tokens": 8192}, "checks": ["correctness", "performance"], "source": "batch 1 x sequence 8192"},
+    {"id": "t65521_collapsed", "axes": {"num_tokens": 65521}, "checks": ["correctness"], "source": "65521 tokens (prime) with a collapsed router"},
+    {"id": "t16384", "axes": {"num_tokens": 16384}, "checks": ["correctness", "performance"], "source": "batch 4 x sequence 4096"},
+    {"id": "t32768", "axes": {"num_tokens": 32768}, "checks": ["correctness", "performance"], "source": "batch 8 x sequence 4096"},
+    {"id": "t65536", "axes": {"num_tokens": 65536}, "checks": ["correctness", "performance"], "source": "batch 16 x sequence 4096"},
+    {"id": "t131072", "axes": {"num_tokens": 131072}, "checks": ["correctness", "performance"], "source": "batch 16 x sequence 8192"}
+  ]
+}

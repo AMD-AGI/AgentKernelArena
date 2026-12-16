@@ -1,0 +1,77 @@
+schema_version: 3
+description: >-
+  Routed experts of the GPT-OSS-120B MoE block (Transformers GptOssExperts) in a training forward, bfloat16, with
+  biased projections and the clamped SwiGLU. For each token t and selected expert e = topk_ids[t, k]: g =
+  hidden_states[t] @ gate_up_proj[e] + gate_up_proj_bias[e] (5760 outputs, gate and up interleaved: gate = g[0::2], up
+  = g[1::2]); gate = min(gate, 7), up = clamp(up, -7, 7); a = (up + 1) * gate * sigmoid(1.702 * gate); y = (a @
+  down_proj[e] + down_proj_bias[e]) * topk_weights[t, k]; out[t] = sum over k of y, rounded to bfloat16. The router
+  decisions (topk_ids, topk_weights) are given.
+operator:
+  name: fused_moe_biased_clamped_swiglu
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 262144, description: Tokens of the training micro-batch (batch x sequence length).}
+    top_k: {kind: const, value: 4, description: Experts selected per token (num_experts_per_tok).}
+    num_experts: {kind: const, value: 128, description: Experts of the layer (num_local_experts).}
+    hidden_size: {kind: const, value: 2880, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 2880, description: Expert intermediate width.}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: unit mean square, per-channel scales, 4 outlier channels
+    gate_up_proj:
+      kind: tensor
+      shape: [num_experts, hidden_size, gate_up_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: gate/up pre-activation std 2.5 / 4.5, 3 gate units per expert 12x
+    gate_up_proj_bias:
+      {kind: tensor, shape: [num_experts, gate_up_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    down_proj:
+      kind: tensor
+      shape: [num_experts, intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 0.03, per-unit spread
+    down_proj_bias:
+      {kind: tensor, shape: [num_experts, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    topk_weights:
+      {kind: tensor, shape: [num_tokens, top_k], dtype: float32, role: weight, distribution: {kind: generator}}
+    topk_ids:
+      {kind: tensor, shape: [num_tokens, top_k], dtype: int32, role: index, distribution: {kind: generator}}
+  outputs:
+    out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/integrations/moe.py
+      - src/transformers/models/gpt_oss/modeling_gpt_oss.py
+    license: Apache-2.0
+    modifications: >-
+      grouped_mm_experts_forward (src/transformers/integrations/moe.py lines 424-537), the experts implementation
+      Transformers selects by default for GptOssExperts, with _grouped_linear (386-421), specialized to GptOssExperts
+      (src/transformers/models/gpt_oss/modeling_gpt_oss.py lines 68-114: transposed weights, biases, gate and up
+      interleaved, no expert parallelism, no post-expert norm) with its _apply_gate (lines 82-88) copied, and taking the
+      weights as arguments. torch._grouped_mm is replaced by a fixed-shape equivalent, because on ROCm it copies its
+      offsets to the host and cannot be captured in a CUDA graph: the sorted rows are gathered into blocks of a
+      power-of-two size chosen from the row count, each expert's rows padded to whole blocks, and each grouped product
+      is one torch.bmm of the blocks against their experts' gathered weights, followed by the in-place add of their
+      experts' biases; the number of blocks is the most any routing needs. The routing weights multiply the rows after
+      they are restored to token order (the same products), and the padded copy of the hidden states is freed after
+      the first product. run() copies the result into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 6, max_violation_fraction: 0.0001}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

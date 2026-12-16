@@ -1,0 +1,164 @@
+schema_version: 3
+description: 'Batched Grouped Query Attention prefill with a paged KV cache (page_size=64). Causal mask applied.
+  From Qwen3 235B A22B at TP=4. 16 q-heads, 1 kv-heads, head_dim=128. Sequence b has the query rows qo_indptr[b]:qo_indptr[b+1]
+  and kv_len[b] keys: the tokens of pages kv_indices[kv_indptr[b]:kv_indptr[b+1]], every page full except the last,
+  which holds kv_last_page_len[b] tokens (all page_size without that input). Row i of the sequence sees key j when
+  j < i + 1 + kv_len[b] - q_len[b] (causal, aligned to the last key); query head h uses KV head h // (num_qo_heads
+  // num_kv_heads), output = softmax(sm_scale * q . K^T) . V, computed in float32 with the output rounded to bfloat16;
+  lse is the base-2 log-sum-exp of the scaled logits. max_qo_len and max_kv_len are not in the FlashInfer definition:
+  they are the batch''s largest query and KV lengths, given on the host as flash-attn''s varlen API (max_seqlen_q,
+  max_seqlen_k) and FlashInfer''s plan() have them.'
+operator:
+  name: gqa_paged_prefill
+  category: attention
+interface:
+  axes:
+    num_qo_heads:
+      kind: const
+      value: 16
+    num_kv_heads:
+      kind: const
+      value: 1
+    head_dim:
+      kind: const
+      value: 128
+    page_size:
+      kind: const
+      value: 64
+    len_indptr:
+      kind: var
+      min: 1
+      max: 16
+    total_q:
+      kind: var
+      min: 1
+      max: 969
+    num_kv_indices:
+      kind: var
+      min: 1
+      max: 969
+    num_pages:
+      kind: var
+      min: 1
+      max: 6284
+  inputs:
+    q:
+      kind: tensor
+      shape:
+      - total_q
+      - num_qo_heads
+      - head_dim
+      dtype: bfloat16
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    k_cache:
+      kind: tensor
+      shape:
+      - num_pages
+      - page_size
+      - num_kv_heads
+      - head_dim
+      dtype: bfloat16
+      role: state
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    v_cache:
+      kind: tensor
+      shape:
+      - num_pages
+      - page_size
+      - num_kv_heads
+      - head_dim
+      dtype: bfloat16
+      role: state
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    qo_indptr:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+    kv_indptr:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+    kv_indices:
+      kind: tensor
+      shape:
+      - num_kv_indices
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+    kv_last_page_len:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: metadata
+      distribution:
+        kind: generator
+    sm_scale:
+      kind: scalar
+      dtype: float32
+      default: 0.0883883461356163
+    max_qo_len:
+      kind: scalar
+      dtype: int32
+      default: 1
+    max_kv_len:
+      kind: scalar
+      dtype: int32
+      default: 1
+  outputs:
+    output:
+      shape:
+      - total_q
+      - num_qo_heads
+      - head_dim
+      dtype: bfloat16
+    lse:
+      shape:
+      - total_q
+      - num_qo_heads
+      dtype: float32
+  generator:
+    file: inputs.py
+    symbol: make_inputs
+reference:
+  file: reference.py
+  symbol: reference
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: flashinfer-ai/flashinfer-trace
+    revision: da915083d4c7c5e61aa3005e3d17ae488e0fc71c
+    path: definitions/gqa_paged/gqa_paged_prefill_causal_h16_kv1_d128_ps64.json
+    license: Apache-2.0
+    modifications: 'The definition''s reference rewritten without its per-sequence host loop, so a graph can capture
+      it: the same float32 logits, causal mask and softmax over tiles of one sequence''s query rows, each against
+      that sequence''s keys padded to max_kv_len, written into the outputs.'
+compare:
+  output:
+    bound: baseline_relative
+  lse:
+    bound: sqnr
+    min_db: 110
+workloads: workloads.json
+platform_support:
+  required_arch:
+  - gfx950

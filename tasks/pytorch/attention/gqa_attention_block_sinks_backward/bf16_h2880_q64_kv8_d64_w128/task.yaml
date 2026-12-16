@@ -1,0 +1,169 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of a GPT-OSS-120B sliding-window attention block (Transformers GptOssAttention in
+  a sliding_attention layer, training: no cache, no padding, dropout 0) in bfloat16, per sequence of seq_len tokens.
+  The forward is that of gqa_attention_block_sinks: q = hidden_states @ q_proj_weight^T + q_proj_bias (64 heads of
+  64), k = hidden_states @ k_proj_weight^T + k_proj_bias and v = hidden_states @ v_proj_weight^T + v_proj_bias (8
+  heads of 64); the rotary embedding of q and k with the model's YaRN tables, x[:32] * cos - x[32:] * sin and x[32:] *
+  cos + x[:32] * sin (positions 0 .. seq_len - 1); for query head h, softmax attention with scale 1/8 over the keys of
+  key/value head h // 8 at positions p - 127 .. p of a query at position p (a sliding window of 128 keys, causal), with
+  the head's sink logit sinks[h] added to the softmax as one more term that has no value; out = attention @
+  o_proj_weight^T + o_proj_bias [batch, seq_len, 2880]. Given grad_out [batch, seq_len, 2880], the outputs are the
+  gradients of out . grad_out with respect to hidden_states and the nine parameters, each bfloat16 in its tensor's
+  shape (the rotary tables get none). Nothing the forward saved is given: an implementation recomputes what it needs.
+operator: {name: gqa_attention_block_sinks_backward, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 48, description: Sequences in the training micro-batch (capped at 48; see README).}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 2880, description: Model width.}
+    num_attention_heads: {kind: const, value: 64, description: Query heads.}
+    num_key_value_heads: {kind: const, value: 8, description: Key/value heads (8 query heads read each).}
+    head_dim: {kind: const, value: 64, description: Channels per head.}
+    sliding_window: {kind: const, value: 128, description: 'Keys a query attends, its own position included.'}
+  derived_axes:
+    q_size: num_attention_heads * head_dim
+    kv_size: num_key_value_heads * head_dim
+    rotary_dim: head_dim // 2
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, rotary_dim]
+      dtype: bfloat16
+      description: >-
+        The model's YaRN rotary cosine table at positions 0 .. seq_len - 1, times the attention scaling 1.3466, shared
+        by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, rotary_dim]
+      dtype: bfloat16
+      description: >-
+        The model's YaRN rotary sine table at positions 0 .. seq_len - 1, times the attention scaling 1.3466, shared by
+        the batch.
+      distribution: {kind: generator}
+    q_proj_weight:
+      kind: tensor
+      shape: [q_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    q_proj_bias:
+      kind: tensor
+      shape: [q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_bias:
+      kind: tensor
+      shape: [kv_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_bias:
+      kind: tensor
+      shape: [kv_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_weight:
+      kind: tensor
+      shape: [hidden_size, q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    sinks:
+      kind: tensor
+      shape: [num_attention_heads]
+      dtype: bfloat16
+      role: weight
+      description: Per query head sink logit.
+      distribution: {kind: generator}
+    grad_out:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: >-
+        Gradient of the loss with respect to the block's output: normal with standard deviation 2^-20 (9.5e-7), drawn
+        first by the generator, independent of the other inputs. In cases whose id ends in _hardtail (keyed on that
+        suffix: cases QA adds do not carry it) the batch's last 64 tokens' rows are 16 times larger.
+      distribution: {kind: generator}
+  outputs:
+    grad_hidden_states: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+    grad_q_proj_weight: {shape: [q_size, hidden_size], dtype: bfloat16}
+    grad_q_proj_bias: {shape: [q_size], dtype: bfloat16}
+    grad_k_proj_weight: {shape: [kv_size, hidden_size], dtype: bfloat16}
+    grad_k_proj_bias: {shape: [kv_size], dtype: bfloat16}
+    grad_v_proj_weight: {shape: [kv_size, hidden_size], dtype: bfloat16}
+    grad_v_proj_bias: {shape: [kv_size], dtype: bfloat16}
+    grad_o_proj_weight: {shape: [hidden_size, q_size], dtype: bfloat16}
+    grad_o_proj_bias: {shape: [hidden_size], dtype: bfloat16}
+    grad_sinks: {shape: [num_attention_heads], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gpt_oss/modeling_gpt_oss.py
+    license: Apache-2.0
+    modifications: >-
+      GptOssAttention.forward (lines 287-328 with its decorator; the class at 258-328) in a sliding_attention layer on
+      its training path (no cache, no padding, dropout 0, the model's default "eager" attention implementation:
+      GptOssPreTrainedModel does not support "sdpa") as a function of the input, the rotary tables and the module's
+      parameters, with the GPT-OSS-120B configuration as constants, and the helpers it calls: repeat_kv (lines 195-204),
+      _apply_rotary_emb (207-215), apply_rotary_pos_emb (218-224) and eager_attention_forward (227-255; dropout with
+      p 0, the identity, dropped).
+      The attention mask GptOssModel passes to sliding-attention layers is built in run() as
+      create_sliding_window_causal_mask builds it for the eager implementation without padding (eager_mask of
+      src/transformers/masking_utils.py, lines 552-618, over sliding_window_causal_mask_function, lines 132-136): 0
+      where a key is visible, the bfloat16 minimum elsewhere, [1, 1, seq_len, seq_len] broadcast over the batch. run()
+      takes the backward with torch.autograd.grad and writes the ten gradients into the preallocated outputs. To bound
+      memory, the attention runs on groups of sequences, or on blocks of queries of one sequence, whose logits hold at
+      most 2^30 elements, with several sequences only when seq_len is a multiple of 64 (every query row still spans all
+      keys of its sequence and the sink), and each chunk's forward is differentiated right after it runs; the chunks'
+      key, value and sink gradients add up in float32 and are rounded to bfloat16 once, where upstream rounds each once
+      from one product or sum (the same values when a chunk holds whole sequences). The output projection's input
+      gradient, grad_out @ o_proj_weight, is computed before the attention runs, as F.linear's backward computes it; its
+      weight and bias gradients and the gradients of the q/k/v projections and the rotary embedding are taken with
+      torch.autograd.grad through the ported code. nn.Linear calls are F.linear; the [seq_len, 32] tables get the
+      leading batch axis of 1 that GptOssModel passes.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 30}
+  grad_q_proj_weight: {bound: sqnr, min_db: 30.5}
+  grad_q_proj_bias: {bound: sqnr, min_db: 29}
+  grad_k_proj_weight: {bound: sqnr, min_db: 29.5}
+  grad_k_proj_bias: {bound: sqnr, min_db: 28}
+  grad_v_proj_weight: {bound: sqnr, min_db: 33}
+  grad_v_proj_bias: {bound: baseline_relative, k: 7}
+  grad_o_proj_weight: {bound: sqnr, min_db: 31}
+  grad_o_proj_bias: {bound: baseline_relative}
+  grad_sinks: {bound: baseline_relative, k: 8}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
