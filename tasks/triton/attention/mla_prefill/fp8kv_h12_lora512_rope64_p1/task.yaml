@@ -1,0 +1,99 @@
+schema_version: 3
+description: >-
+  Absorbed multi-head latent attention (MLA) chunked prefill for Kimi-K3 at tensor parallel 8 (12
+  query heads per GPU) over a token-granular FP8 latent KV cache (page size 1, unit cache scale). A
+  batch of requests shares `tokens` fresh tokens; each request also has `prefix` earlier tokens in
+  the cache. Every fresh token has a 576-wide bfloat16 query per head ([kv_lora 512 | rope 64]) and
+  one 576-wide bfloat16 latent key shared by all heads; cache rows hold earlier tokens in the same
+  layout as float8_e4m3fn. Fresh token j of request r attends to all of r's cached rows
+  (kv_indices[kv_indptr[r]:kv_indptr[r + 1]]) and causally to r's fresh tokens 0..j
+  (q/k rows qo_indptr[r]:qo_indptr[r + 1]): logits = softmax_scale * dot(q[t, h, :], key), and
+  out[t, h, :] = sum p * key[:512] (the value of every key is its 512-wide latent part), rounded
+  to bfloat16.
+operator:
+  name: mla_prefill
+  category: attention
+interface:
+  axes:
+    tokens: {kind: var, min: 1, max: 8192, description: "Fresh tokens in the batch, split as evenly as possible across the requests (Kimi-K3 prefills chunks of 1024 to 8192 tokens)."}
+    requests: {kind: var, min: 1, max: 8, description: Requests in the batch; at most tokens.}
+    prefix: {kind: var, min: 1, max: 98304, description: "Cached tokens per request; requests * prefix must fit the 655360-token cache."}
+    num_heads: {kind: const, value: 12, description: Query heads per GPU (Kimi-K3's 96 attention heads at tensor parallel 8).}
+    kv_lora_rank: {kind: const, value: 512, description: Latent (value) width.}
+    rope_dim: {kind: const, value: 64, description: Decoupled RoPE key width.}
+    cache_slots: {kind: const, value: 655361, description: "KV cache rows: the deployment's 655360-token pool plus SGLang's padding row 0."}
+  derived_axes:
+    head_size: kv_lora_rank + rope_dim
+    pool: cache_slots - 1
+    n_offsets: requests + 1
+    cached: requests * prefix
+  inputs:
+    q:
+      kind: tensor
+      shape: [tokens, num_heads, head_size]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    k:
+      kind: tensor
+      shape: [tokens, head_size]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    kv_cache:
+      kind: tensor
+      shape: [cache_slots, head_size]
+      dtype: float8_e4m3fn
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    qo_indptr:
+      kind: tensor
+      shape: [n_offsets]
+      dtype: int32
+      role: metadata
+      distribution: {kind: generator}
+    kv_indptr:
+      kind: tensor
+      shape: [n_offsets]
+      dtype: int32
+      role: metadata
+      distribution: {kind: generator}
+    kv_indices:
+      kind: tensor
+      shape: [cached]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+    softmax_scale: {kind: scalar, dtype: float32, default: 0.07216878364870323, description: "Logit scale; Kimi-K3's is 1/sqrt(192). One short-prefix correctness case uses a YaRN-scaled 0.130861 and two cases of timed shapes use 0.0625 and 0.05; the baseline's FP8 rounding error grows with the scale."}
+  outputs:
+    out: {shape: [tokens, num_heads, kv_lora_rank], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: sgl-project/sglang
+    revision: 71de97b264b04dcd514cf904003028aefe9775c8
+    path:
+      - python/sglang/kernels/ops/attention/extend_attention.py
+    license: Apache-2.0
+    notes: >-
+      This is the extend (chunked-prefill) attention SGLang v0.5.18 (the commit above) runs for
+      Kimi-K3 MXFP4 at TP8 on MI355X with the Triton attention backend (extend_attention_fwd,
+      causal, the prefix read from the cache).
+    modifications: >-
+      The kernel is reduced to the path this scenario takes on gfx950 with Triton 3.8: Lq 576 /
+      Lv 512 (BLOCK_DMODEL 512, BLOCK_DPE 64), page size 1, causal, BLOCK_M 64, BLOCK_N 32, 4
+      warps, 1 stage, the transposed store and the HIP launch hints. The custom-mask, sliding-window,
+      logit-cap, xai-temperature, score_mod, sink, LSE, skip-prefix/extend and page-size-above-1
+      branches are removed, as is the compact tile grid (SGLang enables it on HIP, but it only
+      changes the launch for batches whose request lengths fall into different numbers of 64-row
+      tiles, which the even split never produces for the performance cases; results are
+      unchanged). The fresh value is the fresh key's latent part, passed as a strided view of
+      the key. max_len_extend, a host-side value in SGLang, is
+      ceil(tokens / requests) under this task's even split.
+compare:
+  # Override justified in README.md ("Bounds").
+  out: {bound: baseline_relative, max_violation_fraction: 5.0e-6}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

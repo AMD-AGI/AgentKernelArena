@@ -1,0 +1,66 @@
+schema_version: 3
+description: >-
+  The absorbed value projection of multi-head latent attention (MLA) for GLM-5.2 at tensor parallel
+  4 (16 heads per GPU): each head's 512-wide bfloat16 attention output in latent space is projected
+  to its 256-wide value through the per-head FP8 weight w_vc [16, 256, 512] with one per-tensor
+  float32 scale. out[t, h, :] = latent[t, h, :] @ (w_vc[h] * w_scale)^T, rounded to bfloat16 and
+  written token-major, so the heads flatten into the O projection's [tokens, 4096] input.
+operator:
+  name: mla_v_absorb
+  category: gemm
+interface:
+  axes:
+    tokens: {kind: var, min: 1, max: 131072, description: "Tokens: decode batches and prefill chunks."}
+    num_heads: {kind: const, value: 16, description: Attention heads per GPU (GLM-5.2's 64 at tensor parallel 4).}
+    kv_lora_rank: {kind: const, value: 512}
+    v_head_dim: {kind: const, value: 256}
+  inputs:
+    latent:
+      kind: tensor
+      shape: [tokens, num_heads, kv_lora_rank]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    w_vc:
+      kind: tensor
+      shape: [num_heads, v_head_dim, kv_lora_rank]
+      dtype: float8_e4m3fn
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    w_scale:
+      kind: tensor
+      shape: [1]
+      dtype: float32
+      role: weight
+      distribution: {kind: uniform, low: 0.02, high: 0.04}
+  outputs:
+    out: {shape: [tokens, num_heads, v_head_dim], dtype: bfloat16}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: d9e5ef7ce08ee7045d583aed768cff41aa9210fe
+    path:
+      - aiter/ops/triton/_triton_kernels/gemm/batched/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+      - aiter/ops/triton/gemm/batched/batched_gemm_a8w8_a_per_token_group_prequant_w_per_batched_tensor_quant.py
+      - aiter/ops/triton/configs/gemm/gfx950-BATCHED_GEMM-A8W8-A_PER_TOKEN_GROUP_PREQUANT_W_PER_BATCHED_TENSOR_QUANT.json
+    license: MIT
+    notes: >-
+      This is the GEMM SGLang v0.5.18 (commit 71de97b2) runs for GLM-5.2 MXFP4 at TP4 on MI355X with
+      the DSA attention backend: rocm_absorb_v_bmm
+      (python/sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py)
+      calls it with FP8 MLA weights and, the O projection being bfloat16, flattens its output as a
+      view. It runs after every decode step's attention and after the absorbed (sparse MLA) prefill
+      the DSA backend uses for requests longer than its 2048-token dense-attention threshold. The
+      AITER revision above is the one in that image.
+    modifications: >-
+      Kernel copied without its bias branch and the Triton repr helper; the launch wrapper is
+      reduced to run() for a token-major input and output; the tile config is AITER's default
+      gfx950 table for this kernel (there is no N=256, K=512 table) looked up by token count as
+      get_gemm_config does.
+compare:
+  out: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

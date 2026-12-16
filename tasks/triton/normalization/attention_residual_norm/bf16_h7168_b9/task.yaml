@@ -1,0 +1,89 @@
+schema_version: 3
+description: >-
+  Kimi-K3 attention-residual aggregation (hidden size 7168): per token, a softmax mixture of the
+  running residual prefix and the token's earlier block snapshots, followed by an RMSNorm. The
+  prefix is prefix_sum, or with has_addend the pending residual add bf16(float32(prefix_sum) +
+  float32(addend)), which is written back over prefix_sum (bit-exact). bank [tokens, 9, 7168] holds
+  n_valid snapshot rows per token. Each of the n_valid + 1 rows r = [bank[:, 0..n_valid-1], prefix]
+  gets score(r) = dot(r, score_weight) / sqrt(mean(r * r) + eps); the softmax of the scores over
+  the rows gives p, mixture = sum p_r r, and out = mixture / sqrt(mean(mixture * mixture) + eps) *
+  output_weight, rounded to bfloat16. With write_bank, bank row n_valid is set to the prefix
+  (bit-exact); no other bank row changes. n_valid equals the valid_rows axis in every case.
+operator:
+  name: attention_residual_norm
+  category: normalization
+interface:
+  axes:
+    tokens: {kind: var, min: 1, max: 8192, description: "Tokens in the batch: decode batches of 1-256 and prefill chunks up to 8192."}
+    valid_rows: {kind: var, min: 1, max: 8, description: Valid snapshot rows in the bank (the layer's block index).}
+    bank_rows: {kind: const, value: 9, description: Snapshot rows per token in the bank buffer.}
+    hidden: {kind: const, value: 7168}
+  inputs:
+    prefix_sum:
+      kind: tensor
+      shape: [tokens, hidden]
+      dtype: bfloat16
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    addend:
+      kind: tensor
+      shape: [tokens, hidden]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+      description: The pending residual; read only with has_addend.
+    bank:
+      kind: tensor
+      shape: [tokens, bank_rows, hidden]
+      dtype: bfloat16
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    score_weight:
+      kind: tensor
+      shape: [hidden]
+      dtype: float32
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 0.02}
+      description: The score RMSNorm's weight times the score projection.
+    output_weight:
+      kind: tensor
+      shape: [hidden]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 1.0, std: 0.1}
+    n_valid: {kind: scalar, dtype: int32, default: 1, description: Valid bank rows; equals the valid_rows axis.}
+    has_addend: {kind: scalar, dtype: bool, default: false, description: Fold the pending residual add into the prefix.}
+    write_bank: {kind: scalar, dtype: bool, default: false, description: Snapshot the prefix into bank row n_valid.}
+    eps: {kind: scalar, dtype: float32, default: 1.0e-5, description: Epsilon of both RMSNorms.}
+  outputs:
+    out: {shape: [tokens, hidden], dtype: bfloat16}
+  mutable: [prefix_sum, bank]
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: sgl-project/sglang
+    revision: 71de97b264b04dcd514cf904003028aefe9775c8
+    path:
+      - python/sglang/kernels/ops/kimi_k3/attn_res_hip.py
+      - python/sglang/srt/layers/attn_residual.py
+    license: Apache-2.0
+    notes: >-
+      This is the aggregation SGLang v0.5.18 (the commit above) runs for Kimi-K3 MXFP4 at TP8 on
+      MI355X (AttnResidual.forward through _aggregate_hip: the single-kernel ROCm path, chosen for
+      hidden size 7168 and up to 8 valid rows; no sequence-parallel MoE in this deployment, so each
+      GPU aggregates the whole batch).
+    modifications: >-
+      The kernel is unchanged except that the output RMSNorm is always applied (the pre-norm
+      aggregate-stream variant is removed). SGLang caches the score weight per layer as the product
+      of the score RMSNorm weight and the score projection; the task takes that product as
+      score_weight. Both RMSNorms use the model's rms_norm_eps, so the task has one eps
+      (1e-5). With a pending add, SGLang writes
+      the materialized prefix to a new buffer; here it is written over prefix_sum.
+compare:
+  out: {bound: baseline_relative}
+  prefix_sum: {bound: exact}
+  bank: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

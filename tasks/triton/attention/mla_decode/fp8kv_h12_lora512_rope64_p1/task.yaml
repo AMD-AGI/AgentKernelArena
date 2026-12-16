@@ -1,0 +1,90 @@
+schema_version: 3
+description: >-
+  Absorbed multi-head latent attention (MLA) decode for Kimi-K3 at tensor parallel 8 (12 query
+  heads per GPU) over a token-granular FP8 latent KV cache (page size 1, unit cache scale). Each
+  sequence contributes one query token whose 576-wide bfloat16 query per head is
+  [kv_lora 512 | rope 64]. Each cache row holds one token in the same 576-wide layout, stored as
+  float8_e4m3fn, so logits[h, t] = softmax_scale * dot(q[h, :], kv[row(b, t), :]) over the cached
+  tokens of sequence b, probabilities are the softmax of the logits over t, and
+  out[h, :] = sum_t p[h, t] * kv[row(b, t), :512] (the value is the 512-wide latent part of the same
+  row), rounded to bfloat16. row(b, t) = kv_indices[kv_indptr[b] + t]. num_kv_splits is the
+  scheduler's per-sequence split hint (how many KV chunks an implementation may process in
+  parallel before merging them by log-sum-exp); the result does not depend on it.
+operator:
+  name: mla_decode
+  category: attention
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 256, description: Decoding sequences (one query token each); Kimi-K3's captured decode batches are 1 to 256.}
+    ctx: {kind: var, min: 1, max: 131072, description: "Longest cached context in the batch (tokens); the others are ragged between ctx/2 and ctx. batch * ctx must fit the cache (at most 655360 tokens)."}
+    num_heads: {kind: const, value: 12, description: Query heads per GPU (Kimi-K3's 96 attention heads at tensor parallel 8).}
+    kv_lora_rank: {kind: const, value: 512, description: Latent (value) width.}
+    rope_dim: {kind: const, value: 64, description: Decoupled RoPE key width.}
+    cache_slots: {kind: const, value: 655361, description: "KV cache rows: the deployment's 655360-token pool plus SGLang's padding row 0."}
+  derived_axes:
+    head_size: kv_lora_rank + rope_dim
+    pool: cache_slots - 1
+  inputs:
+    q:
+      kind: tensor
+      shape: [batch, num_heads, head_size]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    kv_cache:
+      kind: tensor
+      shape: [cache_slots, head_size]
+      dtype: float8_e4m3fn
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    kv_indptr:
+      kind: tensor
+      shape: [batch + 1]
+      dtype: int32
+      role: metadata
+      distribution: {kind: generator}
+    kv_indices:
+      kind: tensor
+      shape: [pool]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+    num_kv_splits:
+      kind: tensor
+      shape: [batch]
+      dtype: int32
+      role: metadata
+      distribution: {kind: generator}
+    softmax_scale: {kind: scalar, dtype: float32, default: 0.07216878364870323, description: "Logit scale; Kimi-K3's is 1/sqrt(192). Four correctness cases raise it to 1.5 and 8, where the logits pass the float32 exp range; at 1 and above the generator makes every multi-token context decisive and accepts contexts of at most 1024 tokens (inputs.py). Between about 0.14 and 1 the baseline is below its accuracy floor, so no case uses those values."}
+  outputs:
+    out: {shape: [batch, num_heads, kv_lora_rank], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: sgl-project/sglang
+    revision: 71de97b264b04dcd514cf904003028aefe9775c8
+    path:
+      - python/sglang/kernels/ops/attention/decode_attention.py
+      - python/sglang/kernels/ops/attention/metadata.py
+    license: Apache-2.0
+    notes: >-
+      This is the decode attention SGLang v0.5.18 (the commit above) runs for Kimi-K3 MXFP4 at
+      TP8 on MI355X with the Triton attention backend (SGLang's kernels state they were adapted from
+      ModelTC/lightllm, Apache-2.0).
+    modifications: >-
+      The grouped stage-1 kernel and the stage-2 merge kernel are reduced to the path this
+      scenario takes on gfx950: has_mla with Lk 576 (BLOCK_DMODEL 512, BLOCK_DPE 64, the value is
+      the transposed latent key tile), page size 1, BLOCK_N 16, 4 warps, 1 stage and the HIP
+      launch hints. The logit-cap, xai-temperature, score_mod, PDL, sink, page-size-above-1 and
+      forced-split (SGLANG_MLA_DECODE_TUNE, off by default) branches are removed. max_kv_splits is
+      256, what SGLang's Triton backend derives for MLA from 256 compute units and the 1048576-token
+      context bound. The per-split scratch buffers are allocated inside run(); the split counts
+      SGLang computes with get_num_kv_splits_triton are the num_kv_splits input, reproduced by
+      inputs.py.
+compare:
+  out: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

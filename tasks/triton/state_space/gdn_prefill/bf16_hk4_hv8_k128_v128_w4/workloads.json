@@ -1,0 +1,399 @@
+{
+ "description": "Prefill (extend) passes of a Qwen3-Next-80B Gated DeltaNet layer at tensor parallel 4 (4 query/key heads, 8 value heads, head dimension 128, float32 state of 512 KB per sequence). The timed cases are the 16 prefill passes Qwen3-Next serving ran most: single prompts of 1024-16384 tokens and one of 6 tokens, and packed batches of 2-15 ragged sequences totalling 7168-16384 tokens. The 16384-token passes carried 46.5% (one prompt) and 29.0% (two sequences) of the served work. Seven boundary cases (1 and 3 tokens; 77, 1000 and 2049 tokens in 3, 5 and 2 sequences; and 16 and 32 tokens in 6 sequences, whose fresh sequences have 1-2 tokens) are correctness-only, as are four packs of 17, 20, 33 and 64 ragged sequences: served batches had at most 15, and the interface allows up to 64.",
+ "cases": [
+  {
+   "id": "t1_s1",
+   "axes": {
+    "tokens": 1,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 1
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "one-token prompt"
+  },
+  {
+   "id": "t3_s1",
+   "axes": {
+    "tokens": 3,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3-token prompt, as long as the convolution history"
+  },
+  {
+   "id": "t77_s3",
+   "axes": {
+    "tokens": 77,
+    "sequences": 3
+   },
+   "scalars": {
+    "max_seq_len": 44
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned sequences shorter than one chunk"
+  },
+  {
+   "id": "t1000_s5",
+   "axes": {
+    "tokens": 1000,
+    "sequences": 5
+   },
+   "scalars": {
+    "max_seq_len": 333
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "five unaligned multi-chunk sequences"
+  },
+  {
+   "id": "t2049_s2",
+   "axes": {
+    "tokens": 2049,
+    "sequences": 2
+   },
+   "scalars": {
+    "max_seq_len": 1537
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a short sequence packed before a long one"
+  },
+  {
+   "id": "t16_s6",
+   "axes": {
+    "tokens": 16,
+    "sequences": 6
+   },
+   "scalars": {
+    "max_seq_len": 5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "fresh sequences of 2 and 1 tokens, shorter than the convolution history"
+  },
+  {
+   "id": "t32_s6",
+   "axes": {
+    "tokens": 32,
+    "sequences": 6
+   },
+   "scalars": {
+    "max_seq_len": 10
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "packed short prompts, a fresh 2-token sequence"
+  },
+  {
+   "id": "t1000_s17",
+   "axes": {
+    "tokens": 1000,
+    "sequences": 17
+   },
+   "scalars": {
+    "max_seq_len": 102
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "17 ragged sequences, one more than 16: packs more sequences than served batches had (at most 15); the interface allows up to 64"
+  },
+  {
+   "id": "t3000_s20",
+   "axes": {
+    "tokens": 3000,
+    "sequences": 20
+   },
+   "scalars": {
+    "max_seq_len": 250
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "20 ragged sequences: packs more sequences than served batches had (at most 15); the interface allows up to 64"
+  },
+  {
+   "id": "t2048_s33",
+   "axes": {
+    "tokens": 2048,
+    "sequences": 33
+   },
+   "scalars": {
+    "max_seq_len": 118
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "33 ragged sequences: packs more sequences than served batches had (at most 15); the interface allows up to 64"
+  },
+  {
+   "id": "t8192_s64",
+   "axes": {
+    "tokens": 8192,
+    "sequences": 64
+   },
+   "scalars": {
+    "max_seq_len": 214
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "64 ragged sequences, the interface maximum: packs more sequences than served batches had (at most 15); the interface allows up to 64"
+  },
+  {
+   "id": "t16384_s1",
+   "axes": {
+    "tokens": 16384,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 16384
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 16384 tokens in 1 request(s) (46.5% of the served work)"
+  },
+  {
+   "id": "t8192_s1",
+   "axes": {
+    "tokens": 8192,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 8192 tokens in 1 request(s) (0.5% of the served work)"
+  },
+  {
+   "id": "t15360_s15",
+   "axes": {
+    "tokens": 15360,
+    "sequences": 15
+   },
+   "scalars": {
+    "max_seq_len": 1706
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 15360 tokens in 15 request(s) (0.4% of the served work)"
+  },
+  {
+   "id": "t5120_s1",
+   "axes": {
+    "tokens": 5120,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 5120
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 5120 tokens in 1 request(s) (0.4% of the served work)"
+  },
+  {
+   "id": "t10240_s1",
+   "axes": {
+    "tokens": 10240,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 10240
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 10240 tokens in 1 request(s) (0.4% of the served work)"
+  },
+  {
+   "id": "t11264_s3",
+   "axes": {
+    "tokens": 11264,
+    "sequences": 3
+   },
+   "scalars": {
+    "max_seq_len": 6259
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 11264 tokens in 3 request(s) (0.2% of the served work)"
+  },
+  {
+   "id": "t6144_s1",
+   "axes": {
+    "tokens": 6144,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 6144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 6144 tokens in 1 request(s) (0.1% of the served work)"
+  },
+  {
+   "id": "t1024_s1",
+   "axes": {
+    "tokens": 1024,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 1024 tokens in 1 request(s) (0.1% of the served work)"
+  },
+  {
+   "id": "t4096_s1",
+   "axes": {
+    "tokens": 4096,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 4096
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 4096 tokens in 1 request(s) (0.1% of the served work)"
+  },
+  {
+   "id": "t14336_s2",
+   "axes": {
+    "tokens": 14336,
+    "sequences": 2
+   },
+   "scalars": {
+    "max_seq_len": 10752
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 14336 tokens in 2 request(s) (0.0% of the served work)"
+  },
+  {
+   "id": "t7168_s7",
+   "axes": {
+    "tokens": 7168,
+    "sequences": 7
+   },
+   "scalars": {
+    "max_seq_len": 1886
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 7168 tokens in 7 request(s) (0.0% of the served work)"
+  },
+  {
+   "id": "t12288_s2",
+   "axes": {
+    "tokens": 12288,
+    "sequences": 2
+   },
+   "scalars": {
+    "max_seq_len": 9216
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 12288 tokens in 2 request(s) (0.0% of the served work)"
+  },
+  {
+   "id": "t2048_s1",
+   "axes": {
+    "tokens": 2048,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 2048 tokens in 1 request(s) (0.0% of the served work)"
+  },
+  {
+   "id": "t3072_s1",
+   "axes": {
+    "tokens": 3072,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 3072
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 3072 tokens in 1 request(s) (0.0% of the served work)"
+  },
+  {
+   "id": "t6_s1",
+   "axes": {
+    "tokens": 6,
+    "sequences": 1
+   },
+   "scalars": {
+    "max_seq_len": 6
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 6 tokens in 1 request(s) (0.0% of the served work)"
+  },
+  {
+   "id": "t16384_s2",
+   "axes": {
+    "tokens": 16384,
+    "sequences": 2
+   },
+   "scalars": {
+    "max_seq_len": 12288
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Next serving, prefill of 16384 tokens in 2 request(s) (29.0% of the served work)"
+  }
+ ]
+}

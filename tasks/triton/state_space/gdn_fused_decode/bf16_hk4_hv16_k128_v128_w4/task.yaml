@@ -1,0 +1,136 @@
+schema_version: 3
+description: >-
+  One decode step of a Qwen3.5 Gated DeltaNet (linear-attention) layer at tensor parallel 4, from the
+  layer's input projections to the input of its output projection: 4 query/key heads, 16 value heads,
+  head dimensions 128, convolution width 4. Each token's projected_qkvz row is [q (4 x 128) | k (4 x
+  128) | v (16 x 128) | z (16 x 128)] and its projected_ba row is [b (16) | a (16)]. For a sequence
+  with pool slot s = ssm_state_indices[t] >= 0: the q|k|v part x passes through a causal depthwise
+  convolution over [conv_state[s] (3 earlier columns) | x] with conv_weight and SiLU, and
+  conv_state[s] becomes its last 3 columns (bit-exact). On the convolved q, k, v, per value head
+  (key head = value head // 4), with q and k L2-normalized (eps 1e-6) and q scaled by 128^-0.5:
+  g = -exp(A_log) * softplus(a + dt_bias), beta = sigmoid(b), the float32 [V, K] state S =
+  ssm_state[s] becomes S' = exp(g) S + beta (v - exp(g) S k) k^T, written back in place, and o = S' q.
+  out[t] is, per value head, o / sqrt(mean(o * o) + 1e-6) * norm_weight * z * sigmoid(z), in
+  bfloat16. A slot of -1 marks a padded sequence: its out row is zero and no state is touched.
+operator:
+  name: gdn_fused_decode
+  category: state_space
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 4096, description: Sequences decoded in one step.}
+    num_k_heads: {kind: const, value: 4, description: "Query/key heads per GPU (the model's 16, split over tensor parallel 4)."}
+    num_heads: {kind: const, value: 16, description: "Value heads per GPU (the model's 64, split over tensor parallel 4)."}
+    head_dim: {kind: const, value: 128, description: "Query, key and value head dimension."}
+    conv_width: {kind: const, value: 4}
+  derived_axes:
+    conv_dim: 2 * num_k_heads * head_dim + num_heads * head_dim
+    qkvz_dim: conv_dim + num_heads * head_dim
+    ba_dim: 2 * num_heads
+    conv_history: conv_width - 1
+    value_dim: num_heads * head_dim
+    pool_slots: batch + 2
+  inputs:
+    projected_qkvz:
+      kind: tensor
+      shape: [batch, qkvz_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+      description: The qkvz input projection of each token, [all q | all k | all v | all z].
+    projected_ba:
+      kind: tensor
+      shape: [batch, ba_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+      description: The ba input projection of each token, [all b | all a].
+    conv_state:
+      kind: tensor
+      shape: [pool_slots, conv_dim, conv_history]
+      dtype: bfloat16
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+      description: Convolution-history pool, oldest column first.
+    ssm_state:
+      kind: tensor
+      shape: [pool_slots, num_heads, head_dim, head_dim]
+      dtype: float32
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 0.1}
+      description: Recurrent-state pool, [value head, V, K] per slot.
+    ssm_state_indices:
+      kind: tensor
+      shape: [batch]
+      dtype: int32
+      role: index
+      distribution: {kind: generator}
+      description: Distinct pool slot of each sequence (both pools); -1 for padded sequences (every 16th).
+    conv_weight:
+      kind: tensor
+      shape: [conv_dim, conv_width]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 0.5}
+      description: Depthwise convolution taps, oldest first (no bias).
+    A_log:
+      kind: tensor
+      shape: [num_heads]
+      dtype: float32
+      role: weight
+      distribution: {kind: uniform, low: 0.0, high: 2.7}
+    dt_bias:
+      kind: tensor
+      shape: [num_heads]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 1.0, std: 0.1}
+  outputs:
+    out: {shape: [batch, value_dim], dtype: bfloat16}
+  mutable: [conv_state, ssm_state]
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: sgl-project/sglang
+    revision: 71de97b264b04dcd514cf904003028aefe9775c8
+    path:
+      - python/sglang/kernels/ops/attention/triton_gdn_fused_proj.py
+      - python/sglang/kernels/ops/mamba/causal_conv1d_triton.py
+      - python/sglang/srt/layers/attention/linear/kernels/gdn_triton.py
+      - python/sglang/kernels/ops/attention/fla/fused_recurrent.py
+      - python/sglang/kernels/ops/attention/fla/layernorm_gated.py
+    license: Apache-2.0
+    notes: >-
+      These are the four launches SGLang v0.5.18 (the commit above) makes per Gated DeltaNet layer
+      and decode step when serving Qwen3.5-397B-A17B FP8 at TP4 on MI355X with SGLANG_USE_AITER=1:
+      Qwen3_5GatedDeltaNet.forward runs fused_qkvzba_split_reshape_cat_contiguous, the GDN
+      attention backend's forward_decode runs causal_conv1d_update and TritonGDNKernel.packed_decode,
+      and the layer's norm, layernorm_gated.RMSNorm (python/sglang/srt/models/qwen3_5.py), runs
+      _layer_norm_fwd_1pass_kernel. The model's config gives the swish gate, rms_norm_eps 1e-6, no
+      convolution bias and a float32 SSM state. The task ends at the bfloat16 norm output: this
+      deployment's output projection quantizes its own input with AITER's HIP per-1x128
+      quantization, so SGLang's Triton FP8 quantization kernel
+      (python/sglang/kernels/ops/quantization/fp8_kernel.py) does not run here.
+    modifications: >-
+      The convolution kernel keeps only the branches this step takes: continuous batching with a
+      pad slot of -1, one token, no bias, no speculative-decoding offsets, intermediate windows or
+      EAGLE tree mask. fla's exp is inlined as tl.exp (FLA_USE_FAST_OPS is unset), and the norm
+      kernel's programmatic-dependent-launch hooks, off on ROCm, are removed. The host wrappers are
+      reduced to run(), which writes the norm straight into out and keeps their launch settings:
+      one warp for the split (512 v/z elements per program on the AITER path), BLOCK_N 256 for the
+      convolution, BV 32 and one warp for the recurrent update, and SGLang's rows-per-block rule for
+      the norm.
+compare:
+  # Overrides justified in README.md ("Comparison").
+  out: {bound: baseline_relative, max_violation_fraction: 5.0e-3}
+  conv_state: {bound: exact}
+  ssm_state: {bound: baseline_relative, k: 8, max_violation_fraction: 1.0e-3}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
