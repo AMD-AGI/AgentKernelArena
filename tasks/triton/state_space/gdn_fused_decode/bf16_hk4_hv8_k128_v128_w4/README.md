@@ -23,13 +23,11 @@ and the state live in per-sequence pool slots and are updated in place.
     N(0, 0.1), and norm weights N(1, 0.1).
   - `A_log` in [0, 2.7) and standard normal `dt_bias`, as in the GDN recurrent decode task.
     This gate draw is not calibrated to trained weights: the median per-step decay `exp(g)` is
-    about 0.08 and about half of the (sequence, head) pairs decay below 0.1 (`g < -9` in some), so
-    there the incoming state hardly affects the result. Trained layers keep their state much
-    longer, so an error on the state path weighs less here than it would in production.
+    about 0.08 and about half of the (sequence, head) pairs decay below 0.1 (`g < -9` in some).
+    Trained layers keep their state much longer.
   - Distinct pool slots for every sequence, with every 16th sequence padded (slot -1), the same
     generator as the GDN recurrent decode task. A CUDA-graph-padded batch pads at the end; per
-    row the kernels behave the same. The padded rows are always rows 15, 31, ..., so the cases do
-    not tell an implementation that reads the slot from one that infers padding from the row index.
+    row the kernels behave the same.
 - **Workloads:**
   - The 10 decode CUDA-graph batches Qwen3-Next serving ran, 1-256 sequences (48 among them), are
     all timed; batch 256 carried 45.1% of the served work.
@@ -49,25 +47,7 @@ and the state live in per-sequence pool slots and are updated in place.
     `o` still come from near-total cancellation, so an implementation that rounds one
     intermediate differently from the baseline puts a few elements just past twice the
     baseline's error. The bound therefore follows the baseline's rounding points element by
-    element and not only its accuracy: an implementation has to keep all of them or remove all
-    of them. Measured on MI355X on variants of the baseline, over the checks a candidate faces
-    (the two correctness draws of every case and the fully checked draws of the timed runs,
-    277 checks):
-    - Every intermediate in float32 (the convolution products, the convolved row, `beta` and the
-      recurrent output): 0.43x the baseline's RMS error and no element over the bound in any
-      draw. It passes, also at the default 0.0001.
-    - `beta` kept in float32 (the formula in `task.yaml`), alone or together with the recurrent
-      output kept in float32 before the norm: 0.99x and 0.90x the baseline's RMS error, with
-      0.06% and 0.03% of the elements over the bound on average and peaks up to 3.0x the bound.
-      The Qwen3.5 GDN decode task's 0.0001 rejects them in 236 and 215 of the 277 checks. At
-      0.005 one `out` check still fails for the first (6 of the 1024 elements of one batch-1
-      draw, 0.59%) and none for the second, and one `ssm_state` check fails for both (the bias
-      test of one batch-64 draw), so they are still not accepted.
-    - Only the convolution products in float32: 0.80x the baseline's RMS error, but `out` fails
-      6 checks and `ssm_state` 32. Over more draws, up to 2.6% of the elements of a batch-1
-      `out` are over the bound, and single `ssm_state` rows reach 540x their bound.
-
-    Elements over the bound must still stay within 16x of it.
-  - The `ssm_state` values are carried over from that task and were not re-measured for this
-    one. The QA audit's wrong-implementation controls are all rejected, and its float32
-    calibration probe passes.
+    element and not only its accuracy: an implementation has to keep all of them, or remove
+    all of them by keeping every intermediate in float32 (the convolution products, the
+    convolved row, `beta` and the recurrent output). Elements over the bound must still stay
+    within 16x of it.

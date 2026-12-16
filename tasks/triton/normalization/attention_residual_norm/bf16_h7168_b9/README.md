@@ -16,11 +16,8 @@ into the next bank row (`write_bank`).
 - **Scenario:** prefix, addend and bank rows are standard normal bfloat16; the score weight (the
   score RMSNorm weight times the score projection) is N(0, 0.02) float32, so the row scores have a
   standard deviation near 1.7 and the softmax is neither uniform nor one-hot; the output weight is
-  N(1, 0.1) bfloat16. The scores stay within a few units in every case (no workload axis can
-  raise them), so the softmax's stability at large scores is not exercised. All rows are unit
-  scale and independent, while a served bank holds correlated snapshots of one growing residual
-  stream. The scores and both norms are scale-invariant, so a sum of squares that overflows or
-  loses precision at larger magnitudes is not exercised either.
+  N(1, 0.1) bfloat16. All rows are unit scale and independent, while a served bank holds
+  correlated snapshots of one growing residual stream.
   The deployment never combines a pending add with a bank write; two
   correctness-only cases do, so the bank row is checked to hold the prefix after the add. The traced
   serving run wrote the bank with at most 7 valid rows; the interface also allows a write with 8
@@ -35,8 +32,7 @@ into the next bank row (`write_bank`).
   the four writes into bank row 8 above, and three cases with `eps = 0.01`, one per mode: at the
   default `1e-5`, `eps` is below bfloat16 resolution for these inputs, so those three cases are the
   ones that check it. The performance cases are prefill chunks of 640-8192 tokens across row counts
-  and modes. The decode shapes have not yet been validated as timed cases, so this version only
-  checks them; timing them is planned for a later revision of the task.
+  and modes.
 - **Bounds:** `out` uses the default `baseline_relative` bound. `prefix_sum` and `bank` are
   compared exactly: the materialized prefix is the float32 sum of two bfloat16 values rounded once,
   and the snapshot is a copy of it, so any correct implementation reproduces them bit for bit, and

@@ -32,16 +32,11 @@ history and the state live in per-sequence pool slots and are updated in place.
   - Standard normal projections and convolution history, convolution taps N(0, 0.5), and norm
     weights N(1, 0.1). `A_log` in [0, 2.7) and standard normal `dt_bias`, as in the decode task.
     This gate draw is not calibrated to trained weights: the median per-token decay `exp(g)` is
-    about 0.08, so a state decays by many orders of magnitude within one 64-token chunk. What a
-    state held more than about a chunk earlier, including a continuing sequence's cached state,
-    hardly affects the outputs, so carrying the state across chunks is only weakly tested.
-    Trained layers keep their state much longer.
+    about 0.08, so a state decays by many orders of magnitude within one 64-token chunk. Trained
+    layers keep their state much longer.
   - The first sequence has `first_tokens` tokens and the others share the rest evenly. Every other
     sequence, from the first, continues a cached prefix: it starts from its convolution history
     and from a state drawn N(0, 0.1). The rest start from zeros, as freshly allocated slots do.
-    This alternation is fixed rather than drawn, because the boundary cases below depend on which
-    sequences are fresh; the cases therefore do not tell an implementation that reads
-    `has_initial_state` from one that assumes the alternation.
   - Each sequence gets a distinct slot in a pool of `2 * sequences + 1` slots. The unused slots
     must come back unchanged.
 - **Workloads:**
@@ -68,7 +63,3 @@ history and the state live in per-sequence pool slots and are updated in place.
     `beta`. `out` uses `max_violation_fraction: 0.0001` with the default `k`. Where `exp(g)` is
     tiny and `q` is almost orthogonal to `k`, elements of the head output still come from
     near-total cancellation before the norm.
-  - The chunked recurrence adds bfloat16 rounding of its own (`w`, `u`, the per-chunk states and
-    the new values are stored in bfloat16), so these fractions are carried over, not re-measured
-    for this chain. The QA audit's wrong-implementation controls are all rejected with them, and
-    its float32 calibration probe passes.

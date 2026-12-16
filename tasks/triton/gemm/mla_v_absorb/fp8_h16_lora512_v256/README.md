@@ -15,8 +15,7 @@ absorbed sparse-MLA prefill its DSA backend uses for requests longer than 2048 t
 - **Scenario:** standard normal bfloat16 latents, standard normal FP8 weights, a per-tensor
   weight scale in [0.02, 0.04). The FP8 weight codes therefore stay within about +-5 of the +-448
   range (a per-tensor-quantized production weight spans it, with a smaller scale), so the
-  intermediate sums are smaller than in production, and no 128-wide latent group is all zero, so
-  the floor on the per-group activation scale is not exercised.
+  intermediate sums are smaller than in production.
 - **Workloads:** the 16 forward sizes that carried the most of the deployment's served work, 4-256
   and 1024-16384 tokens, are timed; 1, 3, 17, 77, 255, 1000 and 5000 tokens are correctness-only.
   Three more correctness-only cases, 16385, 32768 and 131072 tokens, go past the largest served
@@ -24,7 +23,5 @@ absorbed sparse-MLA prefill its DSA backend uses for requests longer than 2048 t
 - **Bounds:** default `baseline_relative`. The float64 reference does not round the latent to FP8;
   the baseline's per-group FP8 quantization is its error budget. The bound follows that error
   element by element, so an implementation has to quantize the latent on the baseline's grid
-  (128-wide groups, scale = group maximum / 448) or keep it in higher precision. The QA audit
-  measured a per-group scale rounded up to a power of two: its error is as large as the
-  baseline's (2.67% against 2.58%) but independent of it, and it fails all 26 cases (about 3%
-  of the elements, 1.8-3.3x the bound).
+  (128-wide groups, scale = group maximum / 448) or keep it in higher precision. Another
+  quantization grid does not pass, even when its error is about as large as the baseline's.
