@@ -2,23 +2,34 @@
 
 Batched Grouped Query Attention prefill with a paged KV cache (page_size=64). Causal mask applied. From Qwen3 235B A22B at TP=4. 16 q-heads, 1 kv-heads, head_dim=128. Sequence b has the query rows qo_indptr[b]:qo_indptr[b+1] and kv_len[b] keys: the tokens of pages kv_indices[kv_indptr[b]:kv_indptr[b+1]], every page full except the last, which holds kv_last_page_len[b] tokens (all page_size without that input). Row i of the sequence sees key j when j < i + 1 + kv_len[b] - q_len[b] (causal, aligned to the last key); query head h uses KV head h // (num_qo_heads // num_kv_heads), output = softmax(sm_scale * q . K^T) . V, computed in float32 with the output rounded to bfloat16; lse is the base-2 log-sum-exp of the scaled logits. max_qo_len and max_kv_len are not in the FlashInfer definition: they are the batch's largest query and KV lengths, given on the host as flash-attn's varlen API (max_seqlen_q, max_seqlen_k) and FlashInfer's plan() have them.
 
-Imported into the Census-FI subset from `flashinfer-ai/flashinfer-trace` at `da915083d4c7c5e61aa3005e3d17ae488e0fc71c` (`definitions/gqa_paged/gqa_paged_prefill_causal_h16_kv1_d128_ps64.json`, Apache-2.0).
-The definition's model tags: qwen3-235b.
+## Census origin
 
-**Interface.** The task adds two int32 scalars to the definition's inputs, `max_qo_len` and
+- Census record: subset `fi`, definition `gqa_paged_prefill_causal_h16_kv1_d128_ps64`.
+- Imported from `flashinfer-ai/flashinfer-trace` at `da915083d4c7c5e61aa3005e3d17ae488e0fc71c` (`definitions/gqa_paged/gqa_paged_prefill_causal_h16_kv1_d128_ps64.json`, Apache-2.0).
+- The definition's model tags: qwen3-235b.
+
+## Interface
+
+The task adds two int32 scalars to the definition's inputs, `max_qo_len` and
 `max_kv_len`: the batch's largest query and KV lengths, which flash-attn's varlen API and
 FlashInfer's `plan()` also have on the host. A graph-captured kernel needs them to size its
 work without reading the tables back. Each case sets them; the reference checks them.
 
-**Baseline.** The reference loops over sequences on the host, which a captured graph cannot replay,
+## Baseline
+
+The reference loops over sequences on the host, which a captured graph cannot replay,
 so the baseline computes the same float32 math over tiles of one sequence's query rows, each against
 that sequence's keys padded to `max_kv_len`. On the published cases the padding costs at most 2.63x
 the reference's per-sequence products, on the added ones at most 36.85x.
 
-**Reference.** The definition's reference in float64 (`torch.float32` and `torch.bfloat16` become
+## Reference
+
+The definition's reference in float64 (`torch.float32` and `torch.bfloat16` become
 `torch.float64`, floating inputs are promoted), so `output` and `lse` are unrounded.
 
-**Bounds.** `output` uses the default `baseline_relative` bound (`k: 2`). `lse` uses `sqnr` with
+## Comparison
+
+`output` uses the default `baseline_relative` bound (`k: 2`). `lse` uses `sqnr` with
 `min_db: 110`, against the reference rounded to float32; until 2026-12-10 it used
 `baseline_relative` with `k: 8` and `max_violation_fraction: 0.0001`, as the importer set it. That
 bound allows each `lse` element 8 times the baseline's own error there, or its row's RMS over the 16
@@ -50,7 +61,9 @@ error confined to a share s of its elements passes while its RMS there stays bel
 sqrt(s) of the case's `lse` RMS, so an `lse` defect confined to a few rows of a large case passes
 when `output` is right there.
 
-**Workloads.** 20 published workloads, one per distinct axes, are correctness cases, each naming its
+## Workloads
+
+20 published workloads, one per distinct axes, are correctness cases, each naming its
 workload UUID. `inputs.py` reproduces each one's recorded tables exactly. In every recorded table
 `qo_indptr` equals `kv_indptr` (each sequence lists as many pages as it has queries), both start at
 0 and end at `total_q`, which equals `num_kv_indices`, and every sequence's `kv_last_page_len` is 1

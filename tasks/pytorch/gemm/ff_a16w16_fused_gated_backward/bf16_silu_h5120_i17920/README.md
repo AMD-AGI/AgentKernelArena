@@ -25,6 +25,7 @@ from `x`, as activation recomputation does. The forward's output is not needed.
 
 ## Census origin
 
+- Census record: subset `model`, model `phi_4`, phase `train`, direction `backward`, block `Phi3MLP`.
 - Model: `phi_4` (`microsoft/phi-4` at revision `2db69c1c3e91a05d2c64a3185acfbaf36f744e25`, `config.json`):
   `hidden_size` 5120, `intermediate_size` 17920, `hidden_act` "silu", 40 decoder layers.
 - Block: `model.layers.*.mlp`, class `Phi3MLP`, `src/transformers/models/phi3/modeling_phi3.py` lines 49-64 of

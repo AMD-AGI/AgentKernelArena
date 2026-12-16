@@ -60,9 +60,3 @@ compare:
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]
-census:
-  subset: model
-  models: [phi_4]
-  phase: train
-  direction: backward
-  block: Phi3MLP

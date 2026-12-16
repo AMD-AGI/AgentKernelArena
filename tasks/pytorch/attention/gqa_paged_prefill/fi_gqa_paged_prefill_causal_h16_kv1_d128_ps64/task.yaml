@@ -162,6 +162,3 @@ workloads: workloads.json
 platform_support:
   required_arch:
   - gfx950
-census:
-  subset: fi
-  definition: gqa_paged_prefill_causal_h16_kv1_d128_ps64

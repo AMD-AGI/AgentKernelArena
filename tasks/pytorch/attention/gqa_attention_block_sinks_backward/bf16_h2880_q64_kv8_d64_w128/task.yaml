@@ -167,9 +167,3 @@ compare:
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]
-census:
-  subset: model
-  models: [gpt_oss_120b]
-  phase: train
-  direction: backward
-  block: GptOssAttention
