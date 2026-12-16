@@ -11,6 +11,28 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- Kernel tasks are scored by progress toward a roofline
+  ([Scoring](api-reference.md#scoring)). Every schema-v3 task now ships a
+  [`roofline.json`](../how-to/add-task.md#rooflinejson): per performance case on
+  MI355X, an estimate of the time a well-built kernel should reach and a hard
+  lower bound. `score` is how far the candidate moved each case from the
+  baseline, measured beside it, toward the estimate on a log scale (0 at the
+  baseline, 1 at the estimate), averaged over the cases, discounted when the
+  slowest case falls below 0.95× of the baseline, and capped at 1. A correct
+  candidate written from an empty template starts at 0.10. This replaces
+  `max(0, 1 - 1.05 / speedup)` for these tasks, so their scores are not
+  comparable with earlier releases; `speedup_ratio` and the timing fields are
+  unchanged. `task_result.yaml` gains `score_method`, `roofline`,
+  `candidate_initial_state` and `roofline_score`, and the candidate's
+  instructions explain the score. The serving tasks, held-out evaluation and a
+  task evaluated on another GPU architecture than its roofline's keep the
+  speedup score. A report from an earlier run keeps its fields when it is
+  post-processed again; run reports count tasks by scoring method, and
+  `compare_runs.py` says when two runs were scored by different methods.
+  `agentx_workloads propose --write` leaves a task whose `roofline.json` names
+  other performance cases than the proposal, and task repair may not change the
+  roofline. Adding the file changes every task's package digest, so earlier QA
+  reports are stale.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could
@@ -99,25 +121,24 @@ This topic summarizes the features available in each AgentKernelArena release. F
   (`baseline.language: pytorch`, under `tasks/pytorch/`) when no production
   kernel exists, and a kernel-language task can time a PyTorch implementation
   beside its baseline (`pytorch_baseline/`), reported as
-  `pytorch_baseline_speedup` without changing the score. The new blocking QA
-  check `QA-PYTORCH-BASELINE` keeps such code to eager PyTorch and the standard
-  library. See [Task definition, schema, and authoring](../how-to/add-task.md).
-- A task may carry a `census` block recording the model and module an
-  AKA-Census task was taken from; the framework validates it and does not act
-  on it.
-- A single-GPU task's performance actions get four times its `timeout_s`
-  (default 3600 s). Amortized timing checks every timed call, fully whenever an
-  implementation's outputs are not bitwise reproducible; a slow eager backward
-  baseline used 3596 s of the 3600 s deadline.
+  `pytorch_baseline_speedup` without changing the score. A failure of that
+  PyTorch implementation does not fail the baseline: `task_result.yaml` lists
+  the cases as `pytorch_baseline_failures` and omits
+  `pytorch_baseline_speedup`. The new blocking QA check `QA-PYTORCH-BASELINE`
+  keeps such code to eager PyTorch and the standard library and reports such a
+  failure. See [Task definition, schema, and authoring](../how-to/add-task.md).
+- A single-GPU task may set its own performance limit, `performance_timeout_s`
+  in `task.yaml`: its baseline and candidate performance actions get it, and
+  its other actions keep `timeout_s`. Amortized timing checks every timed call,
+  fully whenever an implementation's outputs are not bitwise reproducible; a
+  slow eager backward baseline used 3596 s of the 3600 s default. Tasks without
+  the key are unchanged.
 - The QA review asks for counterexamples in the candidate's language. For a
   PyTorch or TileLang baseline it asked for that language, which the candidate
   rules reject, so `QA-COUNTEREXAMPLE` could never fire on such tasks.
 - A sanitizer lane's failure keeps its kind (`environment`, `unsupported`,
   ...) instead of `execution_error`: the lane runner imported the evaluator a
   second time, whose `ActionFailure` the runner did not catch.
-- Several runs can share one Slurm allocation, each on its own GPUs
-  (`AKA_SLURM_GPUS`, `AKA_CONTAINER_HOME`, `AKA_CACHE_SUFFIX`). See
-  [Run on Slurm/Spur GPU nodes](../how-to/slurm-run.md).
 - The QA rubric stays `2026-12-01.2`. `QA-PYTORCH-BASELINE` and the review's
   counterexample language change only audits of tasks with a PyTorch or
   TileLang baseline: no existing task has a PyTorch baseline, and one has a
@@ -155,6 +176,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
   a numerical mismatch could not be told apart from a timing failure without
   rerunning the task. The rubric and its pass rule are unchanged. See
   [Reading a QA-INITIAL failure](../how-to/qa-auditor.md#reading-a-qa-initial-failure).
+- An integer `index` input of a task may declare `empty_id`, the id of a slot
+  that selects nothing, such as an expert-parallel rank's off-rank slot. The
+  evaluator does not act on it; the roofline counts no pair for such a slot of
+  the `fused_moe` family. See [Inputs](../how-to/add-task.md#inputs).
 
 ## AgentKernelArena 1.0.0
 

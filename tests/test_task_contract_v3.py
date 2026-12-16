@@ -61,7 +61,8 @@ def test_task_spec_round_trips_the_contract_record():
     contract = spec.contract
     assert contract["schema_version"] == 3 and contract["task_file"] == "task.yaml"
     assert contract["target_language"] == "hip" and contract["baseline_language"] == "triton"
-    assert set(contract) <= {"schema_version", "task_file", "target_language", "baseline_language", "operator"}
+    assert set(contract) <= {"schema_version", "task_file", "target_language", "baseline_language", "operator",
+                             "roofline"}
     mapping = spec.to_mapping()
     assert mapping["contract"] == contract
     again = TaskSpec.from_mapping(mapping, task_id=PILOT_ID)
@@ -207,24 +208,21 @@ def test_provenance_and_baseline_entry_are_required():
         _validate(bad, workloads)
 
 
-def test_census_block_names_its_subset_models_and_phase():
+def test_performance_timeout_is_a_single_gpu_tasks_own_limit():
     raw, workloads = _raw()
-    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "train", "direction": "backward",
-                     "block": "model.layers.3.mlp"}
-    _validate(raw, workloads)
-    raw["census"] = {"subset": "fi", "definition": "fused_add_rmsnorm_h7168"}
-    _validate(raw, workloads)
-    for census, message in [
-        ({"subset": "bench"}, "census.subset"),
-        ({"subset": "serve", "models": ["kimi_k2_5"]}, "census.phase is required"),
-        ({"subset": "model", "models": [], "phase": "decode"}, "nonempty list"),
-        ({"subset": "model", "models": ["glm_4_7"], "phase": "decode", "direction": "backward"}, "train phase"),
-        ({"subset": "serve", "models": ["glm_5_2"], "phase": "decode", "definition": "x"}, "only the fi subset"),
-        ({"subset": "fi"}, "census.definition"),
-    ]:
-        raw["census"] = census
-        with pytest.raises(TaskConfigError, match=message):
+    raw["performance_timeout_s"] = 7200
+    assert _validate(raw, workloads).raw["performance_timeout_s"] == 7200
+    for value in (59, 7200.0, "7200", True):
+        raw["performance_timeout_s"] = value
+        with pytest.raises(TaskConfigError, match="performance_timeout_s must be an integer >= 60"):
             _validate(raw, workloads)
+
+
+def test_a_census_block_is_not_part_of_the_task_schema():
+    raw, workloads = _raw()
+    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "train"}
+    with pytest.raises(TaskConfigError, match="census"):
+        _validate(raw, workloads)
 
 
 def test_seeds_are_framework_derived_and_distinct():
@@ -292,3 +290,19 @@ def test_package_digest_ignores_umask_bits_but_not_the_executable_bit(tmp_path):
     assert digest(tmp_path / "a") == digest(tmp_path / "b")
     (tmp_path / "b" / "reference.py").chmod(0o775)
     assert digest(tmp_path / "a") != digest(tmp_path / "b")
+
+
+def test_an_integer_index_input_may_declare_the_id_that_selects_nothing():
+    raw, workloads = _raw()
+    ids = {"kind": "tensor", "shape": ["n_tokens"], "dtype": "int32", "role": "index",
+           "distribution": {"kind": "randint", "low": 0, "high": 9}, "empty_id": "hidden_size // 1024"}
+    raw["interface"]["inputs"]["ids"] = ids
+    _validate(raw, workloads)
+    ids["empty_id"] = -1
+    _validate(raw, workloads)
+    for change, message in [({"empty_id": "num_experts"}, "unknown axes"), ({"empty_id": 1.5}, "integer or an axis"),
+                            ({"role": "activation"}, "integer index input"), ({"dtype": "float32",
+                             "distribution": {"kind": "normal"}}, "integer index input")]:
+        raw["interface"]["inputs"]["ids"] = {**ids, "empty_id": 8, **change}
+        with pytest.raises(TaskConfigError, match=message):
+            _validate(raw, workloads)

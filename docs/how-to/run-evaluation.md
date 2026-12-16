@@ -244,7 +244,9 @@ processes per arm, and the task's speedup is the geometric mean of its
 performance cases' speedups (a task with
 [case weights](add-task.md#case-weights) uses the serving-weighted speedup,
 the ratio of total weighted times). `interleaved_statistics` records each case's
-run-to-run spread and a paired 95% speedup interval.
+run-to-run spread and a paired 95% speedup interval. The `score` is the
+candidate's progress from that baseline toward the task's roofline
+([Scoring](../reference/api-reference.md#scoring)).
 
 Candidate code runs in the evaluator's process, so the static audit cannot rule
 out every reflective change to the code that times and judges it. The evaluator

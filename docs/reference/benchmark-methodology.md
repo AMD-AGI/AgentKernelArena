@@ -240,8 +240,10 @@ sample and after timing.
 
 The final evaluation measures each arm of a single-GPU task in four fresh
 processes, interleaved in balanced blocks (baseline, candidate, candidate,
-baseline, twice), and scores
-the per-case mean of each arm. `interleaved_statistics` in the result records,
+baseline, twice). The task's `speedup_ratio` is computed from
+the per-case mean of each arm; the [roofline progress score](api-reference.md#roofline-progress)
+takes each case's speedup as the median of the paired processes' time ratios and
+its baseline time as the median over the baseline processes. `interleaved_statistics` in the result records,
 per case, each arm's coefficient of variation over its processes, a
 `high_variance` flag above 5%, and a paired 95% interval of the speedup (the
 k-th baseline process paired with the k-th candidate process). With a

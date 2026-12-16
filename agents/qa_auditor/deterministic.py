@@ -406,15 +406,24 @@ def _failure_note(row: dict) -> str:
         note = "; ".join(filter(None, [note, f"ranks disagree: {metadata['ranks_disagree'][:2]}"]))
     if not note and metadata.get("failed_ranks"):
         note = f"ranks {metadata['failed_ranks']} failed"
-    if not note:
-        # The baseline actions also check and time the PyTorch baseline; its records sit under its name.
-        metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
-        secondary = {key: source["pytorch_baseline"] for key, source in (("metadata", metadata), ("metrics", metrics))
-                     if isinstance(source.get("pytorch_baseline"), dict)}
-        inner = _failure_note({"failure_kind": row.get("failure_kind"), **secondary}) if secondary else ""
-        if inner:
-            note = f"pytorch_baseline {inner}"
     return note
+
+
+def _pytorch_baseline_failures(context: dict) -> list[str]:
+    """The baseline cases on which the PyTorch baseline failed its check (``metrics.pytorch_baseline``) or its
+    timing (``metadata.pytorch_baseline_failure``), with why. Neither fails the baseline's case."""
+    notes = []
+    for action, source, key in (("correctness", "metrics", "pytorch_baseline"),
+                                ("performance", "metadata", "pytorch_baseline_failure")):
+        for record in _actions(context, "baseline", action):
+            for row in _records(record["result"].get("cases")):
+                secondary = (row.get(source) if isinstance(row.get(source), dict) else {}).get(key)
+                if not isinstance(secondary, dict) or secondary.get("passed"):
+                    continue
+                kind = secondary.get("failure_kind") or "numerical_mismatch"
+                detail = _failure_note({"failure_kind": kind, source: secondary})
+                notes.append(f"{action} {row.get('test_case_id')}: {kind}" + (f" ({detail})" if detail else ""))
+    return notes
 
 
 def _failure_category(result: dict) -> str | None:
@@ -601,6 +610,9 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
     else:
         findings.append(Finding("QA-POSITIVE-UNAVAILABLE",
                                 f"baseline language {contract_raw['baseline']['language']}"))
+    if "pytorch_baseline" in contract_raw and (failed := _pytorch_baseline_failures(context)):
+        findings.append(Finding("QA-PYTORCH-BASELINE", f"the PyTorch baseline failed {len(failed)} baseline "
+                                f"case(s): {'; '.join(failed[:4])}"[:2000], {"failed": failed[:INITIAL_EVIDENCE_LIMIT]}))
     expected_method, floor_ms = timing_rule(contract_raw)
     for role in ("baseline", "candidate"):
         for record in _actions(context, role, "performance"):
@@ -608,8 +620,10 @@ def check_initial(context: dict, contract_raw: dict | None, findings: list[Findi
                 method = case.get("benchmark_method")
                 if method != expected_method:
                     findings.append(Finding("QA-TIMING-METHOD", f"{role} {case.get('test_case_id')}: {method}"))
-                if role == "baseline" and "pytorch_baseline" in contract_raw:
-                    # The PyTorch baseline is timed beside the baseline with the same method.
+                if (role == "baseline" and "pytorch_baseline" in contract_raw
+                        and "pytorch_baseline_failure" not in (case.get("metadata") or {})):
+                    # The PyTorch baseline is timed beside the baseline with the same method (a failed timing
+                    # is QA-PYTORCH-BASELINE's).
                     secondary = (case.get("metadata") or {}).get("pytorch_baseline") or {}
                     if secondary.get("benchmark_method") != expected_method:
                         findings.append(Finding("QA-TIMING-METHOD", f"pytorch_baseline {case.get('test_case_id')}: "

@@ -166,6 +166,24 @@ def test_no_pytorch_speedup_without_a_timing_for_every_case():
     assert "pytorch_baseline" not in _mean_cases([[_case("a", 1.0, 4.0)], [_case("a", 1.0)]])[0].metadata
 
 
+def test_a_failure_of_the_pytorch_baseline_is_listed_and_withdraws_its_speedup():
+    from src.evaluator import _pytorch_baseline_failures
+
+    timed = _case("a", 1.0, 4.0)
+    failed = _case("b", 2.0)
+    failed.metadata["pytorch_baseline_failure"] = {"failure_kind": "execution_error", "error": "x"}
+    # A failure in any interleaved round stays on the merged case, which then has no PyTorch time.
+    merged = _mean_cases([[timed, _case("b", 2.0, 6.0)], [timed, failed]])
+    assert _pytorch_baseline_cases(merged) is None
+    assert merged[1].metadata["pytorch_baseline_failure"]["failure_kind"] == "execution_error"
+    correctness = {"cases": [{"test_case_id": "c", "metrics": {"pytorch_baseline": {"passed": False}}},
+                             {"test_case_id": "a", "metrics": {"pytorch_baseline": {"passed": True}}}]}
+    assert _pytorch_baseline_failures(correctness, merged) == [
+        {"test_case_id": "c", "action": "correctness", "failure_kind": "numerical_mismatch"},
+        {"test_case_id": "b", "action": "performance", "failure_kind": "execution_error"}]
+    assert _pytorch_baseline_failures(None, [timed]) == []
+
+
 def test_the_pytorch_speedup_compares_the_pytorch_timing_identity():
     pytorch = _pytorch_baseline_cases([_case("a", 1.0, 4.0, pytorch_flush_bytes=1 << 20)])
     assert calculate_average_speedup(pytorch, [_case("a", 1.0)]) == 0.0
@@ -273,30 +291,58 @@ def test_baseline_correctness_checks_the_pytorch_baseline_on_each_case(monkeypat
     monkeypatch.setattr(evaluate, "_CaseData", lambda *args: object())
 
     def invoke(contract, role, call, case, data, device, rank=None):
+        if call == "raise":
+            raise RuntimeError("HIPBLAS_STATUS_INTERNAL_ERROR")
         return {"passed": call == "ok", "calls": [{"seed": 1, "outputs": {}, "role": role}]}
 
     monkeypatch.setattr(evaluate, "_invoke_and_check", invoke)
     rows, failures, kinds = evaluate.check_cases(contract, "baseline", "ok", None, False, "cpu", secondary="ok")
     assert failures == [] and rows[0]["metrics"]["pytorch_baseline"]["passed"] is True
     assert rows[0]["metrics"]["pytorch_baseline"]["calls"][0]["role"] == "pytorch_baseline"
+    # The PyTorch baseline never sets the score: its failure is recorded, and the baseline's case stands.
     rows, failures, kinds = evaluate.check_cases(contract, "baseline", "ok", None, False, "cpu", secondary="wrong")
+    assert failures == [] and rows[0]["status"] == "PASS"
+    assert rows[0]["metrics"]["pytorch_baseline"]["passed"] is False
+    assert rows[0]["metrics"]["pytorch_baseline"]["failure_kind"] == "numerical_mismatch"
+    rows, failures, _ = evaluate.check_cases(contract, "baseline", "ok", None, False, "cpu", secondary="raise")
+    assert failures == [] and rows[0]["metrics"]["pytorch_baseline"]["failure_kind"] == "execution_error"
+    load_failure = {"failure_kind": "compile_error", "error": "SyntaxError"}
+    rows, failures, _ = evaluate.check_cases(contract, "baseline", "ok", None, False, "cpu", secondary=load_failure)
+    assert failures == [] and rows[0]["metrics"]["pytorch_baseline"] == {"passed": False, **load_failure}
+    # The baseline's own failure still fails its case.
+    rows, failures, kinds = evaluate.check_cases(contract, "baseline", "wrong", None, False, "cpu", secondary="ok")
     assert failures == ["c0"] and kinds == {"numerical_mismatch"}
     rows, failures, _ = evaluate.check_cases(contract, "baseline", "ok", None, False, "cpu")
     assert failures == [] and "pytorch_baseline" not in rows[0]["metrics"]
 
 
-def test_qa_initial_names_a_failure_of_the_pytorch_baseline():
-    from agents.qa_auditor.deterministic import _failure_note
+def test_qa_blocks_a_failure_of_the_pytorch_baseline():
+    from agents.qa_auditor.deterministic import check_initial, timing_rule
 
+    raw, _ = _raw()
+    raw["pytorch_baseline"] = {"entry": "pytorch_baseline/kernel.py", "provenance": PROVENANCE}
+    method, _ = timing_rule(raw)
     failed = {"sample": 2, "call": 3, "draw": 5, "outputs": {"out": {"passed": False, "bound": "baseline_sanity"}}}
-    row = {"test_case_id": "t1", "status": "FAIL", "failure_kind": "numerical_mismatch",
-           "metadata": {"pytorch_baseline": {"measured_output_failures": [failed]}}}
-    assert _failure_note(row).startswith("pytorch_baseline sample 2, call 3, draw 5: out")
-    row = {"test_case_id": "t1", "status": "FAIL", "failure_kind": "numerical_mismatch",
-           "metrics": {"calls": [{"seed": 1, "outputs": {}}],
-                       "pytorch_baseline": {"passed": False, "calls": [{"seed": 7, "outputs": {
-                           "out": {"passed": False, "bound": "baseline_sanity"}}}]}}}
-    assert _failure_note(row).startswith("pytorch_baseline seed 7: out")
+    correctness = [{"test_case_id": "t1", "status": "PASS",
+                    "metrics": {"calls": [{"seed": 1, "outputs": {}}],
+                                "pytorch_baseline": {"passed": False, "failure_kind": "numerical_mismatch",
+                                                     "calls": [{"seed": 7, "outputs": {
+                                                         "out": {"passed": False, "bound": "baseline_sanity"}}}]}}},
+                   {"test_case_id": "t2", "status": "PASS",
+                    "metrics": {"calls": [], "pytorch_baseline": {"passed": True, "calls": []}}}]
+    performance = [{"test_case_id": "t2", "status": "PASS", "benchmark_method": method, "execution_time_ms": 0.05,
+                    "metadata": {"pytorch_baseline_failure": {"failure_kind": "numerical_mismatch",
+                                                              "measured_output_failures": [failed]}}}]
+    context = {"initial_validation": {"accepted": True, "candidate_checks": "PASS"},
+               "actions": [{"result": {"role": "baseline", "action": "correctness", "cases": correctness}},
+                           {"result": {"role": "baseline", "action": "performance", "cases": performance}}]}
+    findings = []
+    check_initial(context, raw, findings)
+    assert [f.check_id for f in findings] == ["QA-PYTORCH-BASELINE"]
+    assert findings[0].evidence["failed"] == [
+        "correctness t1: numerical_mismatch (seed 7: out (baseline_sanity) failed)",
+        "performance t2: numerical_mismatch (sample 2, call 3, draw 5: out (baseline_sanity) failed (1 failure "
+        "record(s) kept, from 1 sample(s)))"]
 
 
 def test_a_multi_gpu_task_cannot_declare_a_pytorch_baseline(tmp_path):
@@ -316,10 +362,9 @@ def test_a_multi_gpu_task_cannot_declare_a_pytorch_baseline(tmp_path):
         Contract(resolved)
 
 
-def test_census_and_pytorch_baseline_blocks_validate_beside_the_newer_contract_fields():
+def test_a_pytorch_baseline_block_validates_beside_the_newer_contract_fields():
     raw, workloads = _raw()
     raw["pytorch_baseline"] = {"entry": "pytorch_baseline/kernel.py", "provenance": copy.deepcopy(PROVENANCE)}
-    raw["census"] = {"subset": "model", "models": ["glm_4_7"], "phase": "decode"}
     contract = validate_task_contract(raw, workloads, task_id=PILOT_ID)
-    assert contract.raw["census"]["subset"] == "model" and contract.world_size == 1
+    assert contract.world_size == 1
     assert contract.resolved_contract("triton")["pytorch_baseline"]["entry_file"] == "pytorch_baseline/kernel.py"

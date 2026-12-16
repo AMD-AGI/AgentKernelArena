@@ -51,11 +51,6 @@ Environment overrides:
   AKA_SLURM_NODELIST           Optional node restriction
   AKA_SLURM_EXCLUSIVE          Set to 1/true/yes for exclusive-node allocation
   AKA_SLURM_LOG_DIR            Batch log directory (default: logs/slurm)
-
-Inside an allocation (_inside modes), several runs can share one job:
-  AKA_SLURM_GPUS               Comma-separated allocated GPU IDs this run uses (default: all)
-  AKA_CONTAINER_HOME           Container home; kept when set (default: per job and mode)
-  AKA_CACHE_SUFFIX             Container cache suffix; kept when set (default: per job and mode)
 EOF
 }
 
@@ -94,28 +89,6 @@ load_allocated_gpus() {
     if [[ -n "${AKA_SLURM_EXPECTED_GPUS:-}" && "${#ALLOCATED_GPUS[@]}" -ne "$AKA_SLURM_EXPECTED_GPUS" ]]; then
         die "Requested $AKA_SLURM_EXPECTED_GPUS GPU(s), but allocation exposes ${#ALLOCATED_GPUS[@]}: ${ALLOCATED_GPUS[*]}"
     fi
-    select_allocated_gpus
-}
-
-# Several runs can share one allocation, each on its own GPUs (AKA_SLURM_GPUS) and
-# with its own AKA_CONTAINER_HOME and AKA_CACHE_SUFFIX.
-select_allocated_gpus() {
-    [[ -n "${AKA_SLURM_GPUS:-}" ]] || return 0
-    local -a selected=()
-    local requested allocated found
-    for requested in ${AKA_SLURM_GPUS//,/ }; do
-        found=0
-        for allocated in "${ALLOCATED_GPUS[@]}"; do
-            [[ "$requested" == "$allocated" ]] && found=1
-        done
-        [[ "$found" == 1 ]] || die "AKA_SLURM_GPUS names GPU $requested, which the allocation does not expose: ${ALLOCATED_GPUS[*]}"
-        for allocated in "${selected[@]:-}"; do
-            [[ "$requested" != "$allocated" ]] || die "AKA_SLURM_GPUS names GPU $requested twice"
-        done
-        selected+=("$requested")
-    done
-    [[ "${#selected[@]}" -gt 0 ]] || die "AKA_SLURM_GPUS names no GPU"
-    ALLOCATED_GPUS=("${selected[@]}")
 }
 
 configure_allocated_runtime() {
@@ -127,7 +100,7 @@ configure_allocated_runtime() {
     export AKA_SKIP_DEV_MEM=1
     export AGENT_HOME_ISOLATION="${AGENT_HOME_ISOLATION:-1}"
     export AKA_CONTAINER_HOME="${AKA_CONTAINER_HOME:-/tmp/aka-home-slurm-${job_id}-${mode}}"
-    export AKA_CACHE_SUFFIX="${AKA_CACHE_SUFFIX:-slurm-${job_id}-${mode}}"
+    export AKA_CACHE_SUFFIX="slurm-${job_id}-${mode}"
 }
 
 require_docker() {

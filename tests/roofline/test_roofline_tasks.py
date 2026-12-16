@@ -14,6 +14,7 @@ from src.roofline.bytes_model import g1_bytes, generic_bytes
 from src.roofline.floor import case_floor, task_floors
 from src.roofline.interface import case_shapes, performance_cases
 from src.task_contract import TASK_FILE, load_task_contract
+from tests.roofline.pending_tasks import task_file
 
 ROOT = Path(__file__).resolve().parents[2]
 TASK_IDS = cli.discover_tasks()
@@ -21,7 +22,7 @@ PEAKS = load_peaks("mi355x_datasheet")
 
 
 def contract(task_id):
-    return load_task_contract(ROOT / "tasks" / task_id / TASK_FILE, task_id=task_id)
+    return load_task_contract(task_file(task_id), task_id=task_id)
 
 
 def test_discovery_finds_the_v3_kernel_tasks_only():
@@ -88,6 +89,30 @@ def test_memory_bound_operator_floor_matches_the_worked_example():
     floor = case_floor(task, case, PEAKS)
     assert (floor["bytes_rule"], floor["bound"], floor["tier"]) == ("G1", "memory", "estimated")
     assert floor["t_floor_us"] == pytest.approx(100663296 / 8192e3)  # bytes / (8192 GB/s), in us
+
+
+def test_offset_weight_rms_norm_is_memory_bound_like_rms_norm():
+    # Gemma 3's RMSNorm scales by 1 + weight, an elementwise epilogue: x [4093, 5376] read and out written once in
+    # bf16, plus the weight, at the datasheet bandwidth.
+    task = contract("pytorch/normalization/rms_norm_offset_weight/bf16_h5376")
+    case = next(c for c in performance_cases(task) if c["axes"]["n_tokens"] == 4093)
+    floor = case_floor(task, case, PEAKS)
+    assert (floor["bytes_rule"], floor["bound"], floor["tier"]) == ("G1", "memory", "estimated")
+    assert floor["flops_matrix"] == 0
+    assert floor["bytes_min"] == 2 * (4093 * 5376 * 2) + 5376 * 2
+    assert floor["t_floor_us"] == pytest.approx(floor["bytes_min"] / 8192e3)
+
+
+def test_offset_weight_rms_norm_backward_is_memory_bound():
+    # Gemma 3's RMSNorm backward: x and grad_out [4093, 5376] read and grad_x written once in bf16, plus the weight
+    # read and its gradient written; rsigma is recomputed from x, so nothing else need be read.
+    task = contract("pytorch/normalization/rms_norm_offset_weight_backward/bf16_h5376")
+    case = next(c for c in performance_cases(task) if c["axes"]["n_tokens"] == 4093)
+    floor = case_floor(task, case, PEAKS)
+    assert (floor["bytes_rule"], floor["bound"], floor["tier"]) == ("G1", "memory", "estimated")
+    assert floor["flops_matrix"] == 0
+    assert floor["bytes_min"] == 3 * (4093 * 5376 * 2) + 2 * (5376 * 2)
+    assert floor["t_floor_us"] == pytest.approx(floor["bytes_min"] / 8192e3)
 
 
 def test_output_inside_the_repository_is_refused():

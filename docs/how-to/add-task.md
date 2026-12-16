@@ -22,6 +22,7 @@ candidate must implement it:
 | Reference | `reference.py` | High-precision PyTorch (float32/float64) used **only** to judge correctness. |
 | Baseline | `baseline/` | The implementation to beat, in any supported language, vendored into the task. |
 | Workloads | `workloads.json` | The correctness and performance cases, taken from production use. |
+| Roofline | `roofline.json` | How fast each performance case can run on the target GPU; the score measures progress toward it. |
 | Inputs | `inputs.py` (optional) | Task-owned generators and layout transforms for inputs a built-in distribution cannot express. |
 
 **The task never names the candidate's language.** The run configuration selects
@@ -37,6 +38,7 @@ for example `tasks/triton/gemm/gemm_a8w8/n4096_k4096/` and `.../n1280_k8192/`.
 tasks/<baseline_language>/<category>/<operator>/<scenario>/
   task.yaml
   workloads.json
+  roofline.json
   reference.py
   inputs.py            # optional
   baseline/
@@ -113,6 +115,8 @@ compare:
   out: {bound: baseline_relative}        # one entry per output and mutable input
 workloads: workloads.json
 platform_support: {required_arch: [gfx950]}
+timeout_s: 3600                          # optional: each action's limit in seconds
+performance_timeout_s: 7200              # optional: the performance actions' limit (see "Evaluation")
 ```
 
 ### Axes and shapes
@@ -139,6 +143,15 @@ and a `distribution`:
 | `generator` | | Produced by the task's `generator` function. |
 
 `role` is `activation` (default), `weight`, `state`, `index` or `metadata`.
+
+An integer `index` input may declare `empty_id`, an integer or an expression
+over the axes: the id of a slot that selects nothing. One expert-parallel rank's
+local routing, for example, gives a slot whose expert is on another rank the id
+`num_experts`, so its `topk_ids` declare `empty_id: num_experts`. The evaluator
+does not act on it; tools that count an operator's work do (the
+[roofline](roofline-floors.md) counts no pair for such a slot of the `fused_moe`,
+`fused_moe_clamped`, `fused_moe_backward` and `fused_moe_clamped_backward`
+operators).
 
 Inputs that a built-in distribution cannot express (quantized codes with
 scales, routing tables, `cu_seqlens`, paged KV caches) use `generator`. The
@@ -240,25 +253,6 @@ non-finite or unwritten element, and SQNR against the reference of at least
 `baseline_min_sqnr_db` (default 25 dB). Without it a wrong baseline would loosen
 every candidate's bound.
 
-### Census metadata
-
-Tasks imported by AKA-Census, which records the kernels that open models run in
-serving and training, add a `census` block saying where the task came from. The
-framework validates the block and does not act on it.
-
-```yaml
-census:
-  subset: model                 # serve | model | fi
-  models: [glm_4_7]             # Census model names
-  phase: train                  # prefill | decode | train
-  direction: backward           # forward (default) | backward, train only
-  block: model.layers.3.mlp     # optional: the module the kernel was recorded from
-```
-
-`serve` and `model` tasks need `models` and `phase`. An `fi` task names the
-FlashInfer Trace definition it was imported from (`definition:
-fused_add_rmsnorm_h7168`); `models` and `phase` are optional there.
-
 ## `reference.py`
 
 ```python
@@ -323,15 +317,21 @@ so its speedup is the one a model sees. A task carries one in either of two ways
   stays the baseline: it sets the speedup, the score and the
   `baseline_relative` bound. The baseline's correctness and performance actions
   also check `pytorch_baseline/kernel.py` with the baseline sanity rule and time
-  it, case by case, exactly as they time the baseline: amortized cold-cache
-  CUDA-graph timing on the same draws, with the same flush, warm-up and
-  repetitions, single-call samples and consistency bound, and every measured
-  output checked. Its time is recorded under the baseline case's
-  `metadata.pytorch_baseline`; if it fails, the baseline case fails. The final
-  evaluation remeasures it in each baseline round, and `task_result.yaml`
-  reports `pytorch_baseline_speedup`: the candidate's speedup over the PyTorch
-  times, computed like the score (geometric mean, or the serving-weighted
-  speedup of a weighted task). Use this whenever a production kernel exists.
+  it, after the baseline's own cases, exactly as they time the baseline:
+  amortized cold-cache CUDA-graph timing on the same draws, with the same
+  flush, warm-up and repetitions, single-call samples and consistency bound,
+  and every measured output checked. Its time is recorded under the baseline
+  case's `metadata.pytorch_baseline`. The final evaluation remeasures it in
+  each baseline round, and `task_result.yaml` reports
+  `pytorch_baseline_speedup`: the candidate's speedup over the PyTorch times,
+  computed like the score (geometric mean, or the serving-weighted speedup of
+  a weighted task). It never sets the score, so its failure does not fail the
+  baseline: its check's result is recorded under the case's
+  `metrics.pytorch_baseline` and a failed timing under
+  `metadata.pytorch_baseline_failure`; `task_result.yaml` then lists the cases
+  as `pytorch_baseline_failures` and omits `pytorch_baseline_speedup`, and the
+  QA auditor blocks the task (`QA-PYTORCH-BASELINE`). Use this whenever a
+  production kernel exists.
   A multi-GPU task (`distributed`) cannot declare one: its ranks' synchronized
   timing has no secondary implementation.
 - **As the baseline** (`baseline.language: pytorch`, filed under
@@ -346,11 +346,17 @@ Either way the implementation is eager PyTorch and the standard library:
 - no `torch.compile`, `torch.ops`, `torch._C`, `torch.library`, Triton or
   production packages, and only Python source (plus `LICENSE` or `README`) in
   its directory;
-- graph-capturable: no host synchronization (`.item()`, `nonzero`, boolean
-  masks), or the cold-cache timing fails (a failed capture also leaves the
-  later cases of that action unmeasured). Route MoE tokens with fixed-shape
-  operations (for example `torch._grouped_mm` over sorted tokens), not
-  per-expert Python loops.
+- graph-capturable: no host synchronization (`.item()`, `.cpu()`, `nonzero`,
+  boolean masks), or the cold-cache timing fails (a failed capture also leaves
+  the later timings of that action unmeasured). Route MoE tokens with
+  fixed-shape operations, not per-expert Python loops. `torch._grouped_mm` with
+  an `offs` tensor is not one on ROCm: PyTorch 2.11 (the MI355X image's)
+  copies the offsets to the host and runs one matrix product per group, unless
+  it was built with Composable Kernel grouped GEMM and `ROCM_ALLOW_GROUP_GEMM_CK=1`
+  is set, which the framework does not do. Instead, sort the token-expert pairs
+  by expert, pad each expert's rows to whole blocks of a fixed size, and
+  multiply every block by its expert's weights with one `torch.bmm`; the number
+  of blocks is fixed by the shapes.
 
 The QA auditor checks the imports and the timing method (`QA-PYTORCH-BASELINE`,
 `QA-TIMING-METHOD`). Record its provenance like the baseline's; model code from
@@ -542,6 +548,61 @@ The example is abbreviated; a task still needs 4 to 16 performance cases.
   [Derive task workloads from AgentX traces](agentx-workloads.md) produces
   them from a serving capture.
 
+## `roofline.json`
+
+The roofline says how fast each performance case can run on the target GPU.
+A candidate is scored by its progress from the baseline toward it
+([Scoring](../reference/api-reference.md#roofline-progress)), so a task with
+little room and a task with much room are scored on one scale.
+
+```json
+{
+ "schema": "roofline/1",
+ "version": "2026-12-10.2",
+ "arch": "gfx950",
+ "method": "analytical_model",
+ "cases": {
+  "m32": {"estimate_us": 7.87, "bound_us": 4.74},
+  "m16384": {"estimate_us": 222.21, "bound_us": 213.33},
+  "t4096": {"estimate_us": 85.3, "bound_us": 61.9, "data_dependent": true}
+ }
+}
+```
+
+- `schema` is `roofline/1`. Unknown fields are rejected, here and in a case.
+- `version` names the build of the numbers. Changed numbers get a new version;
+  results record it, and scores from different versions are not comparable.
+- `arch` is the GPU architecture the times hold for. It must be one of the
+  task's `platform_support.required_arch`. A task that also runs on another
+  architecture keeps the speedup score there.
+- `method` is a short label of how the numbers were made.
+- `cases` has exactly the task's performance cases. Times are microseconds per
+  timed call, the quantity the performance action reports for the case.
+  - `estimate_us`: the time a well-built kernel should reach: one fused
+    kernel that does only the work the operator needs, at the rates the GPU
+    sustains for that shape.
+  - `bound_us`: a hard lower bound, `0 < bound_us <= estimate_us`. No correct
+    kernel is faster: it is the largest of the launch overhead, the bytes the
+    operator must move at the memory bandwidth, and its useful arithmetic at
+    the best rate.
+  - `data_dependent: true` marks a case whose work depends on the generated
+    input values (routing, lengths, sparsity). Its times describe typical
+    inputs and the evaluation draws its own, so a time under the bound is not
+    reported as an alert.
+
+The file is read-only task material. The workspace gets a copy for the
+candidate to read, and `_aka_eval/CANDIDATE.md` explains the score; scoring
+uses the record resolved from the task package, not the workspace copy.
+
+The numbers of this repository's tasks come from an analytical performance
+model of the target GPU, which is not part of the repository, and are supplied
+by the maintainers. Every task under `tasks/` must have the file
+(`tests/test_task_roofline.py`): when you add a task or change its performance
+cases, ask for its roofline in the pull request. A task package without the
+file still loads and runs, and is scored by plain speedup. The floors of
+[`src.roofline`](roofline-floors.md) are a separate, looser bound at datasheet
+rates and are not used for the score.
+
 ## The candidate interface
 
 Every implementation, in every language, is one call:
@@ -625,18 +686,27 @@ python3 -m _aka_eval.evaluate candidate {compile|correctness|performance}
   `single_call_cold_ms`. See the
   [benchmark methodology](../reference/benchmark-methodology.md#schema-v3-kernel-tasks).
 - **Deadlines.** Each action must finish within `timeout_s` (a top-level `task.yaml` key, default
-  3600 s). A single-GPU task's performance actions get four times that: they time up to 32 calls per
-  sample and check every call, fully whenever an implementation's outputs are not bitwise reproducible.
+  3600 s). Performance actions time up to 32 calls per sample and check every call, fully whenever an
+  implementation's outputs are not bitwise reproducible, so a slow task's performance actions can take
+  several times as long as its correctness actions. Such a task sets `performance_timeout_s` (an integer,
+  at least 60 s): the limit of its baseline and candidate performance actions, while the other actions
+  keep `timeout_s`. Set it only when the baseline's measured performance action needs it, with some room
+  above that time; a hung candidate holds the GPU until the limit. Multi-GPU tasks cannot set it: their
+  rank launcher keeps `timeout_s` for every action.
 - **Scoring.** The per-case speedup is baseline time over candidate time; the
   task's speedup is their geometric mean. For a weighted task it is the
   serving-weighted speedup, `Σ wᵢ·t_baselineᵢ / Σ wᵢ·t_candidateᵢ`; `baseline_perf.yaml` and
   `optimized_perf.yaml` record each case's `weight`, and `task_result.yaml`
   records `case_weights`. Any failed correctness case scores 0. The final
   evaluation remeasures the baseline next to the candidate in alternating
-  runs and scores each case's mean; `task_result.yaml` records those runs'
-  case times as `interleaved_rounds`. A task with a `pytorch_baseline` also
-  reports the candidate's speedup over it (`pytorch_baseline_speedup`, from the
-  same runs and with the same case weights); that number never sets the score.
+  runs; `task_result.yaml` records those runs' case times as
+  `interleaved_rounds`. The score is the candidate's
+  [progress toward the task's roofline](../reference/api-reference.md#roofline-progress),
+  computed per case from those runs and the task's [`roofline.json`](#rooflinejson);
+  a task without one is scored from the task's speedup. A task with a
+  `pytorch_baseline` also reports the candidate's speedup over it
+  (`pytorch_baseline_speedup`, from the same runs and with the same case
+  weights); that number never sets the score.
 - **Sanitizers.** On MI355X the final evaluation also runs the default
   sanitizers between correctness and performance (see
   [Default sanitizers for schema-v3 tasks](use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).

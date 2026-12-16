@@ -45,10 +45,13 @@ CHECKS = {check.check_id: check for check in (
     Check("QA-PROVENANCE", BLOCKING, "The baseline records its upstream source and license",
           "Fill baseline.provenance with the real source, revision, path and license; add baseline/LICENSE "
           "for a license other than Apache-2.0."),
-    Check("QA-PYTORCH-BASELINE", BLOCKING, "A PyTorch baseline is eager PyTorch and the standard library",
+    Check("QA-PYTORCH-BASELINE", BLOCKING, "A PyTorch baseline is eager PyTorch and the standard library, "
+          "and passes every baseline case",
           "Use only torch and standard-library modules in the PyTorch implementation; no torch.compile, "
           "torch.ops, torch._C, torch.library, Triton or production packages, and only Python source "
-          "(plus LICENSE or README) in its directory. Keep it graph-capturable: no host synchronization."),
+          "(plus LICENSE or README) in its directory. Keep it graph-capturable: no host synchronization. "
+          "A pytorch_baseline that fails a baseline case's check or timing does not fail the baseline, but "
+          "it must be fixed."),
     Check("QA-INITIAL", BLOCKING, "Framework initial validation accepted the task",
           "Make validate-task and baseline compile/correctness/performance pass; see the captured "
           "action evidence."),

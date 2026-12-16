@@ -114,6 +114,10 @@ def _avgpool_linear(shapes: CaseShapes) -> Estimate:
 SIMPLE = {
     # Plain and quantized GEMMs: out[M, N] = A[M, K] Wᵀ.
     "gemm_a16w16": [mm("m", "n", "k", "a|x", "b|w")],
+    # C[M, N] = A[M, K] Bᵀ: the FlashInfer Trace GEMMs and the model subset's language-model heads.
+    "gemm": [mm("M", "N", "K", "A", "B")],
+    # Its backward: grad_A[M, K] = grad_C B and grad_B[N, K] = grad_Cᵀ A. The forward product is not needed.
+    "gemm_backward": [mm("M", "K", "N", "grad_C", "B"), mm("N", "K", "M", "grad_C", "A")],
     "gemm_f32": [mm("m", "n", "k", "a", "b")],
     "skinny_gemm_a16w16": [mm("tokens", "n_out", "k", "x", "weight")],
     "gemv_f32": [mm("m", "1", "k", "a", "x")],
@@ -155,14 +159,96 @@ SIMPLE = {
     "matmul_swish_scale": [mm("batch", "out_features", "in_features", "x", "weight")],
     "linear_log_softmax": [mm("n_tokens", "vocab_size", "hidden_size", "x", "weight")],
     "fused_moe_router_softcap": [mm("n_tokens", "n_experts", "hidden_size", "x", "router_weight")],
+    # The module casts its bfloat16 operands to float32, whose products of bfloat16 values are exact: a bf16
+    # product with float32 accumulation computes the same logits. A scenario with a float32 weight is charged at
+    # the bf16 peak of its bfloat16 hidden states and marked precision-sensitive.
+    "biased_grouped_topk_router": [mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight")],
+    # Its backward: the gate product again (the grouped choice needs every logit; the forward's outputs are not
+    # given), then the input and weight gradients over each token's top_k chosen experts only, since the other
+    # logits get no gradient. The float32 grad_logits meet bfloat16 operands, charged at the bf16 peak.
+    "biased_grouped_topk_router_backward": [
+        mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight"),
+        mm("n_tokens", "hidden_size", "top_k", "grad_topk_weights", "weight"),
+        mm("top_k", "hidden_size", "n_tokens", "hidden_states", "grad_topk_weights")],
+    # The bfloat16 gate product; the softmax, the top-k and the renormalization are vector work.
+    "topk_softmax_router": [mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight")],
+    # The same with the gate's bias, which is added in the product's epilogue (vector work).
+    "topk_softmax_router_linear_bias": [mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight")],
+    # Its backward: the gate product again (the choice of experts needs every logit; the forward's outputs are
+    # not given), then the input and weight gradients over each token's top_k chosen experts only, since the
+    # other logits get no gradient.
+    "topk_softmax_router_backward": [mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight"),
+                                     mm("n_tokens", "hidden_size", "top_k", "grad_topk_weights", "weight"),
+                                     mm("top_k", "hidden_size", "n_tokens", "hidden_states", "grad_topk_weights")],
+    # The same with the gate's bias: its gradient is a sum of grad_logits over the tokens (vector work).
+    "topk_softmax_router_linear_bias_backward": [
+        mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight"),
+        mm("n_tokens", "hidden_size", "top_k", "grad_topk_weights", "weight"),
+        mm("top_k", "hidden_size", "n_tokens", "hidden_states", "grad_topk_weights")],
+    # LongCat-Flash's router: the float32 gate product (bfloat16 hidden states against a float32 weight, charged at
+    # the bf16 peak of the lower-precision operand); the softmax, the biased top-k and the scaling are vector work.
+    "biased_topk_softmax_router": [mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight")],
+    # Its backward: the gate product again (the softmax and the choice need every logit; the forward's outputs are
+    # not given), then the input and weight gradients over all n_experts logits: without renormalization over the
+    # chosen experts, the softmax's backward gives every logit a gradient (p * (a - sum(a * p))), so both are dense
+    # products. The float32 grad_logits meet the float32 weight and the bfloat16 hidden states.
+    "biased_topk_softmax_router_backward": [
+        mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight"),
+        mm("n_tokens", "hidden_size", "n_experts", "grad_topk_weights", "weight"),
+        mm("n_experts", "hidden_size", "n_tokens", "hidden_states", "grad_topk_weights")],
+    # DeepSeek-V4's top-k router: the bfloat16 gate product; the sqrt-softplus scores, the biased top-k and the
+    # renormalization are vector work.
+    "biased_topk_sqrtsoftplus_router": [mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight")],
+    # DeepSeek-V4's hash router: the tid2eid table, not the logits, chooses each token's top_k experts, so only
+    # those top_k logits enter the outputs: top_k dot products per token, not the product with all n_experts rows.
+    "hash_sqrtsoftplus_router": [mm("n_tokens", "top_k", "hidden_size", "hidden_states", "weight")],
+    # Their backwards: the top-k router's gate product again (the choice of experts needs every logit; the forward's
+    # outputs are not given), the hash router's top_k looked-up logits again, then the input and weight gradients over
+    # each token's top_k experts only, since the other logits get no gradient.
+    "biased_topk_sqrtsoftplus_router_backward": [
+        mm("n_tokens", "n_experts", "hidden_size", "hidden_states", "weight"),
+        mm("n_tokens", "hidden_size", "top_k", "grad_topk_weights", "weight"),
+        mm("top_k", "hidden_size", "n_tokens", "hidden_states", "grad_topk_weights")],
+    "hash_sqrtsoftplus_router_backward": [mm("n_tokens", "top_k", "hidden_size", "hidden_states", "weight"),
+                                          mm("n_tokens", "hidden_size", "top_k", "grad_topk_weights", "weight"),
+                                          mm("top_k", "hidden_size", "n_tokens", "hidden_states", "grad_topk_weights")],
     # Two or more dependent products (a nonlinearity between them prevents merging).
     "ff_a16w16_fused_gated": [mm("n_tokens", "up_size", "hidden_size", "x", "w_up"),
                               mm("n_tokens", "hidden_size", "intermediate_size", "x", "w_down")],
+    # The same products with the gate and up projections clamped before the activation (GLM-5.3's swiglu_limit):
+    # elementwise work on the intermediate, so the floor is the gated MLP's.
+    "ff_a16w16_fused_gated_clamped": [mm("n_tokens", "up_size", "hidden_size", "x", "w_up"),
+                                      mm("n_tokens", "hidden_size", "intermediate_size", "x", "w_down")],
+    # Its backward: the gate and up projection again (both enter every gradient elementwise; the forward's
+    # output is not needed), then the input and weight gradients of both forward products.
+    "ff_a16w16_fused_gated_backward": [mm("n_tokens", "up_size", "hidden_size", "x", "w_up"),
+                                       mm("n_tokens", "intermediate_size", "hidden_size", "grad_out", "w_down"),
+                                       mm("intermediate_size", "hidden_size", "n_tokens", "x", "grad_out"),
+                                       mm("n_tokens", "hidden_size", "up_size", "x", "w_up"),
+                                       mm("up_size", "hidden_size", "n_tokens", "x", "w_up")],
+    # The clamped operator's backward: the same products (the clamps' masks are elementwise, and which gradient
+    # elements they zero depends on the data, so nothing is left out).
+    "ff_a16w16_fused_gated_clamped_backward": [mm("n_tokens", "up_size", "hidden_size", "x", "w_up"),
+                                               mm("n_tokens", "intermediate_size", "hidden_size", "grad_out", "w_down"),
+                                               mm("intermediate_size", "hidden_size", "n_tokens", "x", "grad_out"),
+                                               mm("n_tokens", "hidden_size", "up_size", "x", "w_up"),
+                                               mm("up_size", "hidden_size", "n_tokens", "x", "w_up")],
     "fused_swiglu_ffn": [mm("m", "n", "k", "x", "w_gate"), mm("m", "n", "k", "x", "w_up")],
     "llama_ff_rmsnorm_swiglu": [mm("n_tokens", "ffn_size", "hidden_size", "x", "w1"),
                                 mm("n_tokens", "ffn_size", "hidden_size", "x", "w3")],
     "ffn_relu_residual_layernorm": [mm("n_tokens", "d_hidden", "d_model", "x", "w1_weight"),
                                     mm("n_tokens", "d_model", "d_hidden", "x", "w2_weight")],
+    "ffn_gelu_residual_layernorm": [mm("n_tokens", "intermediate_size", "hidden_size", "x", "w_up"),
+                                    mm("n_tokens", "hidden_size", "intermediate_size", "x", "w_down")],
+    # Its backward: both products again (the GELU's derivative needs the pre-activations, the LayerNorm's gradient
+    # needs its input, whose variance needs the down product itself), then the input and weight gradients of both.
+    "ffn_gelu_residual_layernorm_backward": [
+        mm("n_tokens", "intermediate_size", "hidden_size", "x", "w_up"),
+        mm("n_tokens", "hidden_size", "intermediate_size", "x", "w_down"),
+        mm("n_tokens", "intermediate_size", "hidden_size", "grad_out", "w_down"),
+        mm("hidden_size", "intermediate_size", "n_tokens", "x", "grad_out"),
+        mm("n_tokens", "hidden_size", "intermediate_size", "x", "w_up"),
+        mm("intermediate_size", "hidden_size", "n_tokens", "x", "w_up")],
     "conv1x1_ffn_gelu": [mm("n_tokens", "filter_size", "hidden_size", "x", "conv_weight"),
                          mm("n_tokens", "hidden_size", "filter_size", "x", "linear_weight")],
     "feedforward_vstack_mlp": [mm("2 * n_rows", "hidden_size", "in_features", "x", "fc1_weight"),
@@ -207,6 +293,35 @@ def _ungated_ffn(shapes: CaseShapes) -> Estimate:
     return result
 
 
+def _gaussian_topk_ffn(shapes: CaseShapes) -> Estimate:
+    """out = (gelu(relu(gate - cutoff)) * up) W_down with gate = x W_gateᵀ, up = x W_upᵀ and each token's cutoff
+    its gate row's mean plus a multiple of its standard deviation. Every gate value enters the cutoff, so the gate
+    product is counted whole. The up and down products are needed only for units above the cutoff, a set the data
+    decides (about one unit in twenty for a normal gate row, none when a row's gates are equal), so neither is
+    counted. Bytes: x, the gate half of w_up and the output; a unit's up row and down row are read only when the
+    unit is active in some token."""
+    result = Estimate(notes=["up_and_down_products_not_counted: active units depend on the data"])
+    add_product(shapes, result, mm("n_tokens", "intermediate_size", "hidden_size", "x", "w_up"))
+    w_up = shapes.tensor("w_up")
+    result.bytes_override = shapes.tensor("x").nbytes + w_up.nbytes // 2 + sum(t.nbytes for t in shapes.outputs)
+    return result
+
+
+def _gaussian_topk_ffn_backward(shapes: CaseShapes) -> Estimate:
+    """Its backward. The gate product again, counted whole as in the forward: every gate enters its token's cutoff,
+    which decides the active units. The rest depends on that set, which the data decides. grad_h, the up product and
+    the gradients of the up and down products are needed only for the active units. The gate's gradient is the active
+    units' part plus, in every unit, a per-token multiple of 1 and of (gate - mean) whose coefficient is the sum of the
+    active units' part: its input and weight gradients reduce to products with the gate weights' Gram matrix and with
+    the tokens' weighted second moments (hidden_size x hidden_size), and vanish when no unit is active, so none of
+    them is counted. Bytes: x and the gate half of w_up, and every output written."""
+    result = Estimate(notes=["only_the_gate_product_counted: active units depend on the data"])
+    add_product(shapes, result, mm("n_tokens", "intermediate_size", "hidden_size", "x", "w_up"))
+    w_up = shapes.tensor("w_up")
+    result.bytes_override = shapes.tensor("x").nbytes + w_up.nbytes // 2 + sum(t.nbytes for t in shapes.outputs)
+    return result
+
+
 def _grouped_gemm(shapes: CaseShapes) -> Estimate:
     """Group sizes sum to m, so 2*m*n*k FLOPs; a group with no rows needs no weights, so only one
     group's slice of rhs is counted without the generated group sizes. Of group_sizes a kernel may
@@ -221,6 +336,19 @@ def _grouped_gemm(shapes: CaseShapes) -> Estimate:
 
 
 register("ff_a16w16_ungated", OperatorModel("gemm/ff_a16w16_ungated", 2, _ungated_ffn))
+# Its backward: the up projection again (act(x W_upᵀ) and its derivative enter every gradient; the forward's output is
+# not needed), then the input and weight gradients of both forward products. Every scenario has an activation, so the
+# weights cannot be merged as in the forward's no-activation scenario (a test pins the scenarios).
+register("ff_a16w16_ungated_backward", OperatorModel("gemm/ff_a16w16_ungated_backward", 1, products(
+    mm("n_tokens", "intermediate_size", "hidden_size", "x", "w_up"),
+    mm("n_tokens", "intermediate_size", "hidden_size", "grad_out", "w_down"),
+    mm("hidden_size", "intermediate_size", "n_tokens", "x", "grad_out"),
+    mm("n_tokens", "hidden_size", "intermediate_size", "x", "w_up"),
+    mm("intermediate_size", "hidden_size", "n_tokens", "x", "w_up"))))
+register("ff_a16w16_fused_gated_gaussian_topk",
+         OperatorModel("gemm/ff_a16w16_fused_gated_gaussian_topk", 1, _gaussian_topk_ffn))
+register("ff_a16w16_fused_gated_gaussian_topk_backward",
+         OperatorModel("gemm/ff_a16w16_fused_gated_gaussian_topk_backward", 1, _gaussian_topk_ffn_backward))
 register("gemm_mixed_cast", OperatorModel("gemm/gemm_mixed_cast", 1, _mixed_cast))
 register("grouped_gemm", OperatorModel("gemm/grouped_gemm", 2, _grouped_gemm))
 for _name, _specs in SIMPLE.items():

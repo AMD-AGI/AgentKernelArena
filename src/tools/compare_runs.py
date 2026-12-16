@@ -85,6 +85,24 @@ def _execution_comparison(stats1: Dict[str, Any], stats2: Dict[str, Any]) -> lis
     return lines
 
 
+def _score_methods(run_data: Dict[str, Any]) -> tuple:
+    """(methods, mixed): how a run's tasks were scored, and whether one measurement group mixes methods.
+
+    A report from before the field existed used the speedup score.
+    """
+    groups = run_data.get('measurement_groups')
+    counts = [group.get('score_methods') or {} for group in (groups.values() if isinstance(groups, dict) else ())
+              if isinstance(group, dict)]
+    methods = sorted({name for group in counts for name in group}) or ['speedup']
+    return methods, any(len(group) > 1 for group in counts)
+
+
+def _scores_comparable(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> bool:
+    """Whether the two runs' scores are on one scale: the same single method in every measurement group."""
+    (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
+    return methods1 == methods2 and not mixed1 and not mixed2
+
+
 def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
     """
     Compare overall statistics between two runs.
@@ -122,6 +140,9 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
         ('P90 Speedup', 'p90_speedup', False),
     ]
     
+    (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
+    scores_comparable = _scores_comparable(run1_data, run2_data)
+
     for label, key, is_percentage in metrics:
         val1 = overall1.get(key, 0.0)
         val2 = overall2.get(key, 0.0)
@@ -161,10 +182,19 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
                 indicator = "="
         else:
             indicator = ""
+        if key == 'average_score' and not scores_comparable:
+            # A difference between scores on different scales is neither better nor worse.
+            indicator = ""
         
         lines.append(f"{label:<40} {fmt1:<15} {fmt2:<15} {diff_str:<20} {indicator}")
     
     lines.extend(_execution_comparison(overall1, overall2))
+    if not scores_comparable:
+        lines.append("")
+        lines.append(f"Note: the scores of these runs are not comparable (scoring methods, run 1: "
+                     f"{', '.join(methods1)}; run 2: {', '.join(methods2)}"
+                     + ("; a run mixes methods within a measurement group" if mixed1 or mixed2 else "")
+                     + "). Compare the speedups.")
     lines.append("")
     return lines
 
@@ -182,6 +212,7 @@ def compare_task_types(
     """
     types1 = run1_data.get(key, {})
     types2 = run2_data.get(key, {})
+    scores_comparable = _scores_comparable(run1_data, run2_data)
     
     # Get all unique task types from both runs
     all_types = set(types1.keys()) | set(types2.keys())
@@ -274,6 +305,9 @@ def compare_task_types(
                     else:
                         indicator = "= (same)"
             else:
+                indicator = ""
+            if key == 'average_score' and not scores_comparable:
+                # A difference between scores on different scales is neither better nor worse.
                 indicator = ""
             
             if count1 == 0:

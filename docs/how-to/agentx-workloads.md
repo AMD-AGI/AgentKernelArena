@@ -285,7 +285,10 @@ python3 -m src.tools.agentx_workloads propose tasks/<...>/<scenario> \
 time, the share of the time whose shapes fell outside the task's axis bounds
 and were clamped to them (`clamped_to_axis_bounds_share`), the grouping, the dropped shapes and the const axes the matcher could
 not check. `<task>.workloads.json` is written only for a valid proposal;
-`--write` also replaces the task's `workloads.json`.
+`--write` also replaces the task's `workloads.json`. It leaves the task as it
+is, and exits with status 1, when the task's
+[`roofline.json`](add-task.md#rooflinejson) names other performance cases than
+the proposal: such a proposal needs new roofline numbers in the same change.
 
 ### Matchers
 

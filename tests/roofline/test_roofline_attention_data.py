@@ -115,6 +115,89 @@ def test_batch_prefill_reads_kv_lengths_from_pages_and_last_page_lens():
     assert estimate.bytes_override == (20 + 4) * 128 * 2 * 2 + 2 * 7 * 8 * 128 * 2
 
 
+def test_flashinfer_gqa_paged_decode_counts_listed_keys_and_reads_shared_pages_once():
+    case = shapes("gqa_paged_decode", {"num_qo_heads": 8, "num_kv_heads": 2, "head_dim": 16, "page_size": 4}, [
+        tensor("q", (2, 8, 16)), tensor("k_cache", (6, 4, 2, 16)), tensor("v_cache", (6, 4, 2, 16)),
+        tensor("output", (2, 8, 16), direction="output"),
+        tensor("lse", (2, 8), dtype="float32", direction="output")])
+    # Sequence 0: pages 3, 1 (last holds 2) -> 6 keys; sequence 1: pages 3, 5, 1 (last holds 3) -> 11 keys.
+    # Distinct tokens: page 3 full (4), page 5 full (4), page 1 at its fullest use (3) -> 11.
+    estimate = run("gqa_paged_decode", case, {"kv_indptr": [0, 2, 5], "kv_indices": [3, 1, 3, 5, 1],
+                                              "kv_last_page_len": [2, 3]})
+    assert estimate.flops_matrix == {"matrix_bf16": 4 * 16 * 8 * (6 + 11)}
+    outputs = 2 * 8 * 16 * 2 + 2 * 8 * 4
+    assert estimate.bytes_override == 11 * 2 * 16 * (2 + 2) + 2 * 8 * 16 * 2 + outputs
+    # Without kv_last_page_len every listed page is full.
+    assert run("gqa_paged_decode", case, {"kv_indptr": [0, 2, 5], "kv_indices": [3, 1, 3, 5, 1]}).flops_matrix == {
+        "matrix_bf16": 4 * 16 * 8 * 5 * 4}
+
+
+def test_flashinfer_mla_paged_decode_counts_latent_and_rope_products():
+    case = shapes("mla_paged_decode", {"num_qo_heads": 4, "head_dim_ckv": 32, "head_dim_kpe": 8, "page_size": 1}, [
+        tensor("q_nope", (2, 4, 32)), tensor("q_pe", (2, 4, 8)), tensor("ckv_cache", (9, 1, 32)),
+        tensor("kpe_cache", (9, 1, 8)), tensor("output", (2, 4, 32), direction="output"),
+        tensor("lse", (2, 4), dtype="float32", direction="output")])
+    # Sequence 0 lists 3 tokens, sequence 1 lists 2 of which token 7 is shared: 5 keys, 4 distinct.
+    estimate = run("mla_paged_decode", case, {"kv_indptr": [0, 3, 5], "kv_indices": [7, 0, 2, 7, 4]})
+    assert estimate.flops_matrix == {"matrix_bf16": 4 * 5 * (2 * (32 + 8) + 2 * 32)}
+    queries = 2 * 4 * 32 * 2 + 2 * 4 * 8 * 2
+    assert estimate.bytes_override == 4 * (32 + 8) * 2 + queries + 2 * 4 * 32 * 2 + 2 * 4 * 4
+
+
+def test_flashinfer_gqa_paged_prefill_counts_causal_pairs_and_shared_pages_once():
+    case = shapes("gqa_paged_prefill", {"num_qo_heads": 4, "num_kv_heads": 2, "head_dim": 8, "page_size": 4}, [
+        tensor("q", (3, 4, 8)), tensor("k_cache", (5, 4, 2, 8)), tensor("v_cache", (5, 4, 2, 8)),
+        tensor("output", (3, 4, 8), direction="output"), tensor("lse", (3, 4), dtype="float32", direction="output")])
+    # Sequence 0: 2 queries over pages 3, 1 (last holds 2) -> 6 keys, rows see 5 and 6 (11 pairs).
+    # Sequence 1: 1 query over page 3 (holds 3) -> 3 pairs. Distinct tokens: page 3 full (4) + page 1 (2).
+    estimate = run("gqa_paged_prefill", case, {"qo_indptr": [0, 2, 3], "kv_indptr": [0, 2, 3],
+                                               "kv_indices": [3, 1, 3], "kv_last_page_len": [2, 3]})
+    assert estimate.flops_matrix == {"matrix_bf16": 4 * 8 * 4 * (11 + 3)}
+    assert estimate.bytes_override == 6 * 2 * 8 * (2 + 2) + 3 * 4 * 8 * 2 + 3 * 4 * 8 * 2 + 3 * 4 * 4
+
+
+def test_flashinfer_mla_ragged_prefill_counts_separate_key_and_value_widths():
+    case = shapes("mla_ragged_prefill", {"num_qo_heads": 2, "num_kv_heads": 2, "qk_dim": 6, "vo_dim": 4}, [
+        tensor("q", (4, 2, 6)), tensor("k", (6, 2, 6)), tensor("v", (6, 2, 4)),
+        tensor("output", (4, 2, 4), direction="output"), tensor("lse", (4, 2), dtype="float32", direction="output")])
+    # Sequence 0: 3 queries over 5 keys (rows see 3, 4, 5); sequence 1: 1 query over 1 key.
+    estimate = run("mla_ragged_prefill", case, {"qo_indptr": [0, 3, 4], "kv_indptr": [0, 5, 6]})
+    assert estimate.flops_matrix == {"matrix_bf16": 2 * 2 * 13 * (6 + 4)}
+    assert estimate.bytes_override == 6 * 2 * (6 * 2 + 4 * 2) + 4 * 2 * 6 * 2 + 4 * 2 * 4 * 2 + 4 * 2 * 4
+
+
+def test_flashinfer_gqa_ragged_prefill_counts_causal_pairs_over_each_sequences_keys():
+    case = shapes("gqa_ragged_prefill", {"num_qo_heads": 4, "num_kv_heads": 2, "head_dim": 8}, [
+        tensor("q", (4, 4, 8)), tensor("k", (7, 2, 8)), tensor("v", (7, 2, 8)),
+        tensor("output", (4, 4, 8), direction="output"), tensor("lse", (4, 4), dtype="float32", direction="output")])
+    # Sequence 0: 3 queries over 5 keys, rows see 3, 4 and 5 (12 pairs, all 5 keys seen); sequence 1: 1 query over
+    # 2 keys (2 pairs). QK^T and PV per pair and query head: 2*4*14*(8 + 8). Bytes: the 7 seen keys' k and v for both
+    # KV heads, 7*2*(8*2 + 8*2), q 4*4*8*2, output 4*4*8*2 and lse 4*4*4.
+    estimate = run("gqa_ragged_prefill", case, {"qo_indptr": [0, 3, 4], "kv_indptr": [0, 5, 7]})
+    assert estimate.flops_matrix == {"matrix_bf16": 2 * 4 * 14 * (8 + 8)}
+    assert estimate.bytes_override == 7 * 2 * (8 * 2 + 8 * 2) + 4 * 4 * 8 * 2 + 4 * 4 * 8 * 2 + 4 * 4 * 4 == 1024
+
+
+def test_flashinfer_mla_paged_prefill_counts_latent_products_and_shared_tokens_once():
+    case = shapes("mla_paged_prefill", {"num_qo_heads": 2, "head_dim_ckv": 16, "head_dim_kpe": 4, "page_size": 1}, [
+        tensor("q_nope", (3, 2, 16)), tensor("q_pe", (3, 2, 4)), tensor("ckv_cache", (8, 1, 16)),
+        tensor("kpe_cache", (8, 1, 4)), tensor("output", (3, 2, 16), direction="output"),
+        tensor("lse", (3, 2), dtype="float32", direction="output")])
+    # Pages of one token. Sequence 0: 2 queries over tokens 5, 0, 2, 7, rows see 3 and 4 (7 pairs); sequence 1:
+    # 1 query over tokens 5, 3 (2 pairs). Per pair and head: QK^T over the latent and rope widths, 2*(16 + 4), and
+    # PV over the latent, 2*16. Bytes: 5 distinct tokens (5 is shared) of ckv and kpe, 5*(16*2 + 4*2); q_nope
+    # 3*2*16*2 and q_pe 3*2*4*2; output 3*2*16*2 and lse 3*2*4.
+    estimate = run("mla_paged_prefill", case, {"qo_indptr": [0, 2, 3], "kv_indptr": [0, 4, 6],
+                                               "kv_indices": [5, 0, 2, 7, 5, 3]})
+    assert estimate.flops_matrix == {"matrix_bf16": 2 * 9 * (2 * (16 + 4) + 2 * 16)}
+    assert estimate.bytes_override == 5 * (16 * 2 + 4 * 2) + (3 * 2 * 16 * 2 + 3 * 2 * 4 * 2) + 3 * 2 * 16 * 2 + 3 * 2 * 4
+
+
+def test_visible_page_tokens_stops_at_each_sequences_visible_keys():
+    # One sequence lists pages 0, 1, 2 of 4 tokens but sees only 6 keys: page 0 full, page 1 half.
+    assert attention_data.visible_page_tokens(4, [0, 3], [0, 1, 2], [6]) == 6
+
+
 def test_prefix_prefill_counts_cached_and_causal_new_pairs():
     case = shapes("prefix_prefill_attention", {}, [
         tensor("q", (5, 4, 8)), tensor("k", (5, 2, 8)), tensor("v", (5, 2, 8)),
