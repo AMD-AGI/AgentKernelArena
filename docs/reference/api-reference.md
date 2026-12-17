@@ -555,11 +555,13 @@ searched under a different [budget](../how-to/agents.md#agent-budgets) (mode,
 agent time limit or output-token limit, compared within each measurement
 group): a longer search finds more, so neither the scores nor the speedups of
 such runs are like for like, and no line of the comparison, overall or per task
-type, is marked as better or worse. The same holds unless every task of both
-runs ran in the same target languages from the same task package in both, as
-the reports list them: under another package the task's instructions or checks
-changed, and in another target language the candidate starts from another
-state and the progress score from another base. A score difference is not
+type, is marked as better or worse. The same holds unless both runs hold the
+same tasks and each ran in the same target languages from the same task
+package in both, as the reports list them: under another package the task's
+instructions or checks changed, in another target language the candidate
+starts from another state and the progress score from another base, and a task
+that only one run has moves that run's sums and rates while no result of both
+runs changed. A score difference is not
 marked either when a result of both runs was scored against two roofline
 versions, or when a report names no version for a result it scored by roofline
 progress.

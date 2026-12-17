@@ -126,9 +126,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   constructed by calling an operation class of a FlyDSL dialect, such as
   `llvm.FPExtOp` (`op.operation.attributes["fastmathFlags"] = value`). The
   receiver, and the import the decorator or constructor is reached through,
-  are looked up in the scope where they are used and must have no other
-  binding there. The same lines on a parameter, an imported name, an alias or
-  the result of any other call, in a class body or in a file with a star
+  are looked up in the scope where they are used, under the name Python
+  compiles there (a private `__name` inside a class is `_Class__name`), and
+  must have no other binding there. The same lines on a parameter, an
+  imported name, an alias or the result of any other call, in a class body
+  or in a file with a star
   import, through a name the file imports anywhere, a kernel name in a file
   that assigns a `_func` attribute of any object (`self._func = f` included:
   a method's `self` is whatever its caller passes), an operation attribute in
@@ -155,13 +157,16 @@ This topic summarizes the features available in each AgentKernelArena release. F
   framework's record of the workspace). A package is the task as the agent and
   the evaluator had it: instructions, inputs, checks and tolerances.
   `compare_runs.py` marks no line as better or worse, the pass rates and
-  speedups included, unless every task of both runs ran in the same target
-  languages from the same package in both: a candidate that fails one
-  package's checks can pass another's, as between a run of this release and
-  an earlier run of a task these notes change, and a candidate in another
-  target language starts from another state and its score from another base.
-  A report that names no package for a shared task gets no verdict either;
-  post-process an earlier run again to record its packages.
+  speedups included, unless both runs hold the same tasks and each ran in the
+  same target languages from the same package in both: a candidate that fails
+  one package's checks can pass another's, as between a run of this release
+  and an earlier run of a task these notes change, a candidate in another
+  target language starts from another state and its score from another base,
+  and a task that only one run has moves that run's sums and rates (a run
+  without the task the other failed shows a higher pass rate). The lines
+  still print both runs' numbers. A report that names no package for a task
+  gets no verdict either; post-process an earlier run again to record its
+  packages.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

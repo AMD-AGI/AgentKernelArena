@@ -207,35 +207,43 @@ def _roofline_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) 
 
 
 def _package_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
-    """Why the two runs' tasks are not the same tasks: a package or a target language differs, or no record names it.
+    """Why the two runs did not run the same tasks: one run lacks a task, a package or a target language differs, or no record names it.
 
     A task package is the task as the agent and the evaluator had it: instructions, inputs,
     checks and tolerances. A candidate that fails the checks of one package can pass those of
     another, and a candidate in another target language starts from another state (the working
     baseline or an empty template) and its progress score from another base. So a task of both
     runs counts as the same task only where both ran it in the same target languages, each from
-    the same package; otherwise neither the scores, the pass rates nor the speedups are like for
-    like. Tasks that only one run has do not count. A report from before runs recorded the
-    packages cannot show which ones its tasks ran from; post-processing the run again writes a
-    report that lists them.
+    the same package. Every line of the comparison is a sum, a rate or a spread over all results
+    of a run, so a task that only one run has moves a line while no result of both runs changed:
+    a run without the task the other failed shows a higher pass rate. Unless both runs hold the
+    same tasks, each the same task in both, neither the scores, the pass rates nor the speedups
+    are like for like. A report from before runs recorded the packages cannot show which ones
+    its tasks ran from; post-processing the run again writes a report that lists them.
     """
     packages1, packages2 = _recorded(run1_data, 'task_packages'), _recorded(run2_data, 'task_packages')
     unrecorded = [f"run {number}" for number, packages in ((1, packages1), (2, packages2)) if packages is None]
     if unrecorded:
         return [f"task packages not recorded in the report of {' and '.join(unrecorded)}"]
+    differences = []
+    only1, only2 = packages1.keys() - packages2.keys(), packages2.keys() - packages1.keys()
+    if only1 or only2:
+        differences.append(f"{len(only1)} task(s) only run 1 has and {len(only2)} task(s) only run 2 has, "
+                           f"for example {min(only1 | only2)}")
     tasks = sorted(task for task in packages1.keys() & packages2.keys()
                    if packages1[task] != packages2[task] or not all(packages1[task].values()))
-    if not tasks:
-        return []
-    return [f"task package or target languages of {len(tasks)} task(s) both runs have differ or are not recorded, "
-            f"for example {tasks[0]}"]
+    if tasks:
+        differences.append(f"task package or target languages of {len(tasks)} task(s) both runs have differ "
+                           f"or are not recorded, for example {tasks[0]}")
+    return differences
 
 
 def _unlike_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
     """Why no number of the two runs compares, the speedups and the pass rates included.
 
-    The agents searched under different budgets, or a task of both runs is not the same task in
-    both: another package, or other target languages.
+    The agents searched under different budgets, or the runs did not run the same tasks: one
+    lacks a task of the other, or a task of both ran from another package or in other target
+    languages.
     """
     return _budget_differences(run1_data, run2_data) + _package_differences(run1_data, run2_data)
 
@@ -245,8 +253,8 @@ def _scores_comparable(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> 
 
     One scale is the same single scoring method in every measurement group and the same roofline
     version for every result both runs scored against one; one budget is the same budget mode,
-    agent time limit and output-token limit; the same tasks are, for every task of both runs, the
-    same target languages from the same package.
+    agent time limit and output-token limit; the same tasks are the same task names in both runs,
+    each in the same target languages from the same package.
     """
     (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
     return (methods1 == methods2 and not mixed1 and not mixed2
@@ -338,8 +346,8 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
             # A difference between scores on different scales is neither better nor worse.
             indicator = ""
         if unlike:
-            # Nor is any difference between searches under different budgets or between tasks
-            # from different packages: the speedups and the pass rates are not like for like either.
+            # Nor is any difference between searches under different budgets or between runs of
+            # different tasks: the speedups and the pass rates are not like for like either.
             indicator = ""
         
         lines.append(f"{label:<40} {fmt1:<15} {fmt2:<15} {diff_str:<20} {indicator}")
@@ -356,7 +364,7 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
         reasons.extend(budget_differences + package_differences)
         unlike_in = " and ".join(part for part, present in (
             ("the agents searched under different budgets", budget_differences),
-            ("the runs' shared tasks are not known to be the same packages in the same target languages",
+            ("the runs are not known to hold the same tasks, each in the same target languages from the same package",
              package_differences)) if present)
         lines.append("")
         lines.append(f"Note: the scores of these runs are not comparable ({'; '.join(reasons)}). "

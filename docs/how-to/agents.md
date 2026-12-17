@@ -884,11 +884,13 @@ a task of both runs came from (its instructions, inputs, checks and
 tolerances, by the digest the run report lists). Where the methods or roofline
 versions differ it does not mark the score difference as better or worse, nor
 where a report names no version for a task it scored by roofline progress.
-Where the budgets differ, or a task of both runs did not run in the same
-target languages from the same package in both (or a report names no package
-for it), it marks no line, the speedups, pass rates and per-type breakdown
-included. A report from before the versions and packages were recorded lists
-neither; post-process that run again to record them.
+Where the budgets differ, a task is in one run only, or a task of both runs
+did not run in the same target languages from the same package in both (or a
+report names no package for it), it marks no line, the speedups, pass rates
+and per-type breakdown included: every line is a sum or a rate over all
+results of a run. The numbers of both runs are still printed. A report from
+before the versions and packages were recorded lists neither; post-process
+that run again to record them.
 
 The resulting `task_result.yaml` files expose compilation, correctness, timing,
 speedup, and score fields that an external RL system can consume as reward

@@ -352,9 +352,17 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     verdicts = ("↑", "↓", "improved", "regressed", "(same)")
     first = report("first", {"gemm/x": "a", "gemm/y": "b"})
     assert first["task_packages"] == {"gemm/x": {"": "a" * 64}, "gemm/y": {"": "b" * 64}}
-    # The same packages: every line gets its verdict. A task only one run has does not count.
-    again = report("again", {"gemm/x": "a", "gemm/y": "b", "moe/w": "c"})
+    # The same tasks from the same packages: every line gets its verdict.
+    again = report("again", {"gemm/x": "a", "gemm/y": "b"})
     assert not note(first, again) and [line for line in lines(first, again) if any(mark in line for mark in verdicts)]
+    # A task only one run has moves that run's sums and rates while no result of both runs
+    # changed, so no line says better or worse.
+    more = report("more", {"gemm/x": "a", "gemm/y": "b", "moe/w": "c"})
+    assert "0 task(s) only run 1 has and 1 task(s) only run 2 has, for example moe/w" in note(first, more)
+    assert "1 task(s) only run 1 has and 0 task(s) only run 2 has, for example moe/w" in note(more, first)
+    for run1, run2 in ((first, more), (more, first)):
+        assert "not like for like" in note(run1, run2)
+        assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)]
     # A task of both runs from another package: its checks may differ, so a candidate that failed
     # one can pass the other. No line says better or worse, a pass rate's and a speedup's included.
     changed = report("changed", {"gemm/x": "a", "gemm/y": "d"})
@@ -378,7 +386,7 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     # same task in two runs only where both ran it in the same languages from the same package.
     two = report("two", {"gemm/x@triton": "a", "gemm/x@gluon": "a"})
     assert two["task_packages"] == {"gemm/x": {"triton": "a" * 64, "gluon": "a" * 64}}
-    same = report("same", {"gemm/x@triton": "a", "gemm/x@gluon": "a", "gemm/z@triton": "c"})
+    same = report("same", {"gemm/x@triton": "a", "gemm/x@gluon": "a"})
     assert not note(two, same) and [line for line in lines(two, same) if any(mark in line for mark in verdicts)]
     for name, other in {
             # Another package in one language, and the two revisions swapped between the languages.
@@ -411,6 +419,42 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     unreadable = json.loads((run / "reports/task_type_breakdown.json").read_text())
     assert unreadable["task_packages"] == {"gemm/x": {"": "e" * 64}}
     assert "for example gemm/x" in note(first, unreadable)
+
+
+def test_a_run_without_the_task_the_other_failed_is_not_marked_as_better(tmp_path):
+    def report(name, results):
+        run = tmp_path / f"workspace_MI355X_{name}" / "run_20261217_140000"
+        workspaces = []
+        for task, passed in results.items():
+            workspace = run / task.replace("/", "_")
+            workspace.mkdir(parents=True)
+            (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
+                task_name=task, measurement_kind="kernel", pass_compilation=True, pass_correctness=passed,
+                base_execution_time=100, best_optimized_execution_time=50, benchmark_method_consistent=True,
+                speedup_ratio=2.0)))
+            _materialized(workspace, "a" * 64)
+            workspaces.append(str(workspace))
+        general_post_processing(workspaces, logger=None)
+        return json.loads((run / "reports/task_type_breakdown.json").read_text())
+
+    both, kept = report("both", {"gemm/x": True, "gemm/y": False}), report("kept", {"gemm/x": True})
+    assert both["overall"]["correctness_pass_rate"] < kept["overall"]["correctness_pass_rate"]
+    compared = compare_overall(both, kept) + compare_task_types(both, kept)
+    assert not [line for line in compared if any(mark in line for mark in ("↑", "↓", "improved", "regressed", "(same)"))]
+    assert "1 task(s) only run 1 has and 0 task(s) only run 2 has, for example gemm/y" in "".join(compared)
+
+
+def test_a_result_that_names_no_task_or_language_as_text_is_listed_under_its_workspace():
+    from src.postprocessing import _by_task_and_language
+
+    rows = [dict(task_name=["gemm", "x"], workspace_path="/run/gemm_x_1", task_package_sha256="a" * 64),
+            dict(task_name="gemm/y", target_language=["triton"], workspace_path="/run/gemm_y_1",
+                 task_package_sha256="b" * 64),
+            dict(task_name={"a": 1}, package_task_id="gemm/z", target_language="triton",
+                 workspace_path="/run/gemm_z_1", task_package_sha256="c" * 64),
+            dict(task_name="", workspace_path="", task_package_sha256="d" * 64)]
+    assert _by_task_and_language(rows, "task_package_sha256") == {
+        "gemm_x_1": {"": None}, "gemm_y_1": {"": None}, "gemm/z": {"triton": "c" * 64}, "": {"": None}}
 
 
 def test_reports_say_why_each_search_ended_and_what_it_used(tmp_path):
@@ -559,6 +603,7 @@ def test_runs_compare_only_under_the_same_budget_mode_and_limits(tmp_path):
                 "benchmark_method_consistent": True, "speedup_ratio": 2.0,
                 "agent_execution": {"status": "NOT_RUN"}}))
             _finished(workspace, "normalization/rms_norm/idle")
+            _materialized(workspace)
             workspaces.append(str(workspace))
         general_post_processing(workspaces, logger=None)
         return json.loads((run / "reports/task_type_breakdown.json").read_text())
@@ -577,8 +622,13 @@ def test_runs_compare_only_under_the_same_budget_mode_and_limits(tmp_path):
         "modes": {"limits": 1}, "time_limits_s": {"28800": 1}, "output_token_limits": {"500000": 1}}
     assert again["measurement_groups"]["kernel"]["agent_budgets"] == \
         standard["measurement_groups"]["kernel"]["agent_budgets"]
-    # The same mode and limits: the scores compare, with or without a task that was never launched.
-    assert not notes(standard, again) and mark(standard, again) == "=" and "= (same)" in breakdown(standard, again)
+    # The same mode and limits: the scores compare. A task that was never launched names no other
+    # budget; a run that lacks that task is another set of tasks, which is all the note then says.
+    twin, idle = report("twin"), report("idle", idle=True)
+    assert not notes(standard, twin) and mark(standard, twin) == "=" and "= (same)" in breakdown(standard, twin)
+    assert not notes(again, idle) and mark(again, idle) == "=" and "= (same)" in breakdown(again, idle)
+    note, = notes(standard, again)
+    assert "1 task(s) only run 2 has" in note and "budget mode" not in note and "agent time limit" not in note
 
     shorter = report("shorter", limit_s=7200)
     note, = notes(standard, shorter)

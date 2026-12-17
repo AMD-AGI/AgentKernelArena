@@ -583,15 +583,31 @@ _LABEL_PARTS = {"_func": "kernel", "operation": "operation"}
 class _Scope:
     """One lexical scope and how it binds each of its names: "import", "kernel", "operation" or "other"."""
 
-    def __init__(self, parent: "_Scope | None" = None, kind: str = "function"):
+    def __init__(self, parent: "_Scope | None" = None, kind: str = "function", class_name: str | None = None):
         self.parent, self.kind, self.kinds, self.imports, self.made = parent, kind, {}, {}, []
+        # Names bound here by a statement whose kind is decided after the walk.
+        self.making: set[str] = set()
+        # The class whose body this scope lies in, the innermost one.
+        self.class_name = class_name if kind == "class" else parent.class_name if parent is not None else None
+
+    def name(self, written: str | None) -> str | None:
+        """The name Python binds or looks up where code of this scope writes ``written``.
+
+        Inside a class body, the functions in it included, a private name (`__name`) is compiled
+        as `_Class__name`: it is another name than the same spelling outside that class.
+        """
+        owner = (self.class_name or "").lstrip("_")
+        if not written or not owner or not written.startswith("__") or written.endswith("__") or "." in written:
+            return written
+        return f"_{owner}{written}"
 
     def bind(self, name: str | None, kind: str = "other") -> None:
+        """Bind ``name``, given as Python has it (see ``name``)."""
         if name:
             self.kinds.setdefault(name, set()).add(kind)
 
     def owner_of(self, name: str) -> "_Scope | None":
-        """The scope where code of this scope finds ``name``."""
+        """The scope where code of this scope finds ``name``, given as Python has it."""
         scope, first = self, True
         while scope is not None:
             # A class body's names are not visible from the scopes inside it.
@@ -613,13 +629,15 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
     nonlocals: list[tuple[_Scope, str]] = []
     replaced: set[str] = set()
 
-    def enter(parent: _Scope | None, kind: str = "function") -> _Scope:
-        every.append(_Scope(parent, kind))
+    def enter(parent: _Scope | None, kind: str = "function", class_name: str | None = None) -> _Scope:
+        every.append(_Scope(parent, kind, class_name))
         return every[-1]
 
     def make(scope: _Scope, name: str, kind: str, maker: ast.AST) -> None:
         # Decided after the walk, when every binding of the name ``maker`` starts at is known.
+        name = scope.name(name)
         scope.kinds.setdefault(name, set())
+        scope.making.add(name)
         scope.made.append((name, kind, maker))
 
     def flydsl(scope: _Scope, kind: str, maker: ast.AST) -> bool:
@@ -633,10 +651,13 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             return False
         # The name it starts at has to be, in the scope that code here finds it in, an import and
         # nothing else, and of one thing. Imports under that name in other scopes do not matter.
-        owner = scope.owner_of(root.id)
-        if owner is None or owner.kinds[root.id] != {"import"} or len(owner.imports.get(root.id, ())) != 1:
+        # A statement of that scope that is still to be decided binds the name to something else.
+        name = scope.name(root.id)
+        owner = scope.owner_of(name)
+        if (owner is None or name in owner.making or owner.kinds[name] != {"import"}
+                or len(owner.imports.get(name, ())) != 1):
             return False
-        qualified = _qualified_import(maker, {root.id: next(iter(owner.imports[root.id]))}) or ""
+        qualified = _qualified_import(maker, {root.id: next(iter(owner.imports[name]))}) or ""
         if kind == "kernel":
             return qualified in _FLYDSL_KERNEL_DECORATORS
         return bool(_FLYDSL_OPERATION_CLASS.fullmatch(qualified))
@@ -657,7 +678,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                 if len(node.decorator_list) == 1 and scope.kind != "class":
                     make(scope, node.name, "kernel", node.decorator_list[0])
                 else:
-                    scope.bind(node.name)
+                    scope.bind(scope.name(node.name))
                 later(scope, *node.decorator_list, node.returns)
             arguments = node.args
             later(scope, *arguments.defaults, *arguments.kw_defaults)
@@ -665,13 +686,13 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             for item in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                          arguments.vararg, arguments.kwarg]:
                 if item is not None:
-                    inner.bind(item.arg)
+                    inner.bind(inner.name(item.arg))
                     later(scope, item.annotation)
             later(inner, *(node.body if isinstance(node.body, list) else [node.body]))
         elif isinstance(node, ast.ClassDef):
-            scope.bind(node.name)
+            scope.bind(scope.name(node.name))
             later(scope, *node.decorator_list, *node.bases, *node.keywords)
-            later(enter(scope, "class"), *node.body)
+            later(enter(scope, "class", node.name), *node.body)
         elif isinstance(node, _COMPREHENSIONS):
             # Its loop variables are its own; only the first iterable belongs to the enclosing scope.
             inner = enter(scope, "comprehension")
@@ -683,7 +704,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             outer = scope
             while outer.kind == "comprehension":
                 outer = outer.parent
-            outer.bind(node.target.id)
+            outer.bind(outer.name(node.target.id))
             later(scope, node.value)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             resolved = _import_bindings(ast.Module(body=[node], type_ignores=[]))
@@ -691,10 +712,11 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                 if alias.name == "*":
                     star.append(node)
                     continue
-                name = alias.asname or alias.name.split(".")[0]
-                if name in resolved:
+                written = alias.asname or alias.name.split(".")[0]
+                name = scope.name(written)
+                if written in resolved:
                     scope.bind(name, "import")
-                    scope.imports.setdefault(name, set()).add(resolved[name])
+                    scope.imports.setdefault(name, set()).add(resolved[written])
                 else:
                     scope.bind(name)
         else:
@@ -713,28 +735,28 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                 # `name: T` and `self.attr: T` bind and assign nothing. A name still becomes this
                 # scope's own, which in a function hides the kernel of an enclosing scope.
                 if isinstance(node.target, ast.Name):
-                    scope.kinds.setdefault(node.target.id, set())
+                    scope.kinds.setdefault(scope.name(node.target.id), set())
                 else:
                     later(scope, *ast.iter_child_nodes(node.target))
                 later(scope, node.annotation)
                 continue
             if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-                scope.bind(node.id)
+                scope.bind(scope.name(node.id))
             elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and node.attr in _LABEL_PARTS:
                 # Any store to an attribute of that name may replace the part a label is read
                 # through, on whatever object: a method's `self` is whatever the caller passes.
                 replaced.add(_LABEL_PARTS[node.attr])
             elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-                scope.bind(node.name)
+                scope.bind(scope.name(node.name))
             elif isinstance(node, ast.MatchMapping):
-                scope.bind(node.rest)
+                scope.bind(scope.name(node.rest))
             elif isinstance(node, ast.Global):
                 # The module's name is rebound from here; in this scope the name is not its own.
-                for name in node.names:
+                for name in map(scope.name, node.names):
                     scope.bind(name)
                     module.bind(name)
             elif isinstance(node, ast.Nonlocal):
-                for name in node.names:
+                for name in map(scope.name, node.names):
                     scope.bind(name)
                     nonlocals.append((scope, name))
             later(scope, *ast.iter_child_nodes(node))
@@ -779,7 +801,7 @@ def _labels_own_kernel(target: ast.AST, scope: _Scope | None) -> bool:
         chain = chain.value
     # A class body finds a name it binds later in the module instead, so nothing in one is exempt.
     return (isinstance(chain, ast.Name) and scope is not None and scope.kind != "class"
-            and scope.kinds_of(chain.id) == {kind})
+            and scope.kinds_of(scope.name(chain.id)) == {kind})
 
 
 def runtime_patching_sites(source: str) -> Counter:

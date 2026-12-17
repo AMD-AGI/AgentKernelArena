@@ -383,9 +383,50 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
      "assigns op.result.operation.attributes['flags']"),
     ("def build(a):\n    a.b.c = 1\n", "assigns a.b.c"),
     ("import torch as t\ndef build(f):\n    t.Tensor.contiguous = f\n", "assigns t.Tensor.contiguous"),
+    # The decorator's or the constructor's name is also bound by a call or a decorated function of
+    # its scope, wherever that statement stands: the name is not the import alone.
+    (FLYDSL + "llvm = make()\nop = llvm.FPExtOp(1)\nop.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "op = llvm.FPExtOp(1)\nop.operation.attributes['flags'] = 1\nllvm = make()\n",
+     "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(make):\n    global llvm\n    llvm = make()\ndef label():\n    op = llvm.FPExtOp(1)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "flyc = make()\n@flyc.kernel\ndef kernel(a):\n    pass\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    (FLYDSL + "import mod\n@mod.wrap\ndef flyc():\n    pass\n@flyc.kernel\ndef kernel(a):\n    pass\n"
+     "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # Inside a class Python reads a private name as `_Class__name`: not the module's kernel of that spelling.
+    (FLYDSL + "@flyc.kernel\ndef __kernel(a):\n    pass\nclass Build:\n    def label(self):\n"
+     "        __kernel._func.__name__ = 'x'\n", "assigns __kernel._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef _Build__kernel(a):\n    pass\nclass Build:\n    def swap(self, other):\n"
+     "        global __kernel\n        __kernel = other\n_Build__kernel._func.__name__ = 'x'\n",
+     "assigns _Build__kernel._func.__name__"),
+    (FLYDSL + "class Outer:\n    def build(self):\n        @flyc.kernel\n        def __kernel(a):\n            pass\n"
+     "        class Inner:\n            def label(self):\n                __kernel._func.__name__ = 'x'\n"
+     "        return Inner\n", "assigns __kernel._func.__name__"),
+    (FLYDSL + "__llvm = llvm\nclass Build:\n    def label(self, other):\n        global __llvm\n"
+     "        __llvm = other\ndef build():\n    op = _Build__llvm.FPExtOp(1)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    ("class Build:\n    def label(self):\n        from flydsl._mlir.dialects import llvm as __llvm\n"
+     "        from pkg import llvm as _Build__llvm\n        op = __llvm.FPExtOp(1)\n"
+     "        op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
 ])
 def test_assignments_that_only_resemble_a_kernel_label_stay_runtime_patching(source, site):
     assert runtime_patching_sites(source)[site] == 1
+
+
+def test_a_private_name_inside_a_class_is_the_same_name_throughout_that_class():
+    # Python compiles `__name` inside a class as `_Class__name`, in the class's functions too.
+    source = ("class Build:\n    def label(self, flags):\n        from flydsl._mlir.dialects import llvm as __llvm\n"
+              "        import flydsl.compiler as __flyc\n        @__flyc.kernel\n        def __kernel(a):\n"
+              "            __op = __llvm.FPExtOp(a)\n            __op.operation.attributes['flags'] = flags\n"
+              "        __kernel._func.__name__ = 'x'\n        return __kernel\n")
+    assert not runtime_patching_sites(source)
+    # A name that ends in two underscores, and a class named with underscores only, are not rewritten.
+    assert not runtime_patching_sites(FLYDSL + "@flyc.kernel\ndef __kernel__(a):\n    pass\nclass Build:\n"
+                                               "    def label(self):\n        __kernel__._func.__name__ = 'x'\n")
+    assert not runtime_patching_sites(FLYDSL + "@flyc.kernel\ndef __kernel(a):\n    pass\nclass __:\n"
+                                               "    def label(self):\n        __kernel._func.__name__ = 'x'\n")
 
 
 def _launcher(kernel: str, name: str) -> str:
