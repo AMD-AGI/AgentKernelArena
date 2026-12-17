@@ -176,18 +176,18 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
     def marks(run1, run2):
         return next(line for line in compare_overall(run1, run2) if line.startswith("Average Score")).split()[-1]
 
-    earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}, "task_packages": {}}
+    earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}, "task_packages": {}, "harness_policies": {}}
     versions = {"gemm/x": {"triton": "build.1"}, "gemm/y": {"triton": "build.1"}}
-    priced = {"overall": {"average_score": 0.4}, "roofline_versions": versions, "task_packages": {},
+    priced = {"overall": {"average_score": 0.4}, "roofline_versions": versions, "task_packages": {}, "harness_policies": {},
               "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
-    faster = {"overall": {"average_score": 0.6}, "roofline_versions": versions, "task_packages": {},
+    faster = {"overall": {"average_score": 0.6}, "roofline_versions": versions, "task_packages": {}, "harness_policies": {},
               "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
     note, = notes(earlier, priced)
     assert "run 1: speedup; run 2: roofline_progress" in note and "mixes" not in note
     assert marks(earlier, priced) != "↑"
     # One method on both sides: the scores compare, and a higher one is marked as better.
     assert not notes(priced, faster) and marks(priced, faster) == "↑"
-    assert not notes(earlier, {"overall": {}, "task_packages": {}})
+    assert not notes(earlier, {"overall": {}, "task_packages": {}, "harness_policies": {}})
     # The breakdowns by operator category and by target language follow the same rule.
     def breakdown_mark(run1, run2):
         rows = {"gemm": {"count": 2, "average_score": run1["overall"]["average_score"], "average_speedup": 2.0}}
@@ -202,14 +202,18 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
     assert "run 1: roofline_progress, speedup; run 2: roofline_progress, speedup" in note and "mixes methods" in note
 
 
-def _materialized(workspace, package="1" * 64):
-    """The framework's record of the task package a workspace was made from."""
+def _materialized(workspace, package="1" * 64, policy={"enabled": True}):
+    """The framework's records of a finished workspace: the task package it was made from and, in
+    its session's state, the source policy its candidate is checked by."""
     from src import task_materialization
 
     state = task_materialization.materialization_state_directory(workspace)
     state.mkdir(parents=True, exist_ok=True)
     task_materialization._write_record(state, {
         "schema_version": task_materialization._RECORD_SCHEMA, "status": "complete", "task_package_sha256": package})
+    if policy is not None:
+        (_finished(workspace, workspace.name) / "harness.json").write_text(json.dumps(
+            {"effective_guard": {"candidate_source_policy": policy}}))
 
 
 def _finished(workspace, task_name):
@@ -279,7 +283,7 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
     def report(score, versions=None):
         named = {} if versions is None else {
             "roofline_versions": {task: {"triton": version} for task, version in versions.items()}}
-        return {"overall": {"average_score": score}, "measurement_groups": group, "task_packages": {}, **named}
+        return {"overall": {"average_score": score}, "measurement_groups": group, "task_packages": {}, "harness_policies": {}, **named}
 
     def notes(run1, run2):
         return [line for line in compare_overall(run1, run2) if line.startswith("Note:")]
@@ -319,7 +323,7 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
             "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 3}}}}
     assert not notes(older, both) and marks(older, {**both, "overall": {"average_score": 0.6}}) == "↑"
     # A run scored by speedup has no roofline to name.
-    by_speedup = {"overall": {"average_score": 0.4}, "task_packages": {},
+    by_speedup = {"overall": {"average_score": 0.4}, "task_packages": {}, "harness_policies": {},
                   "measurement_groups": {"kernel": {"score_methods": {"speedup": 2}}}}
     assert not notes(by_speedup, {**by_speedup, "overall": {"average_score": 0.6}})
 
@@ -336,6 +340,7 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
                 task_name=task, measurement_kind="kernel", pass_compilation=True, pass_correctness=True,
                 base_execution_time=100, best_optimized_execution_time=50, benchmark_method_consistent=True,
                 speedup_ratio=2.0, **({"target_language": language} if language else {}))))
+            _finished(workspace, task)
             if package:
                 _materialized(workspace, package * 64)
             workspaces.append(str(workspace))
@@ -381,6 +386,20 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     assert "task packages not recorded in the report of run 2" in note(first, before)
     assert "the report of run 1 and run 2" in note(before, before)
     assert not [line for line in lines(first, before) if any(mark in line for mark in verdicts)]
+    # Two results of one task and language are counted twice in the run's sums and listed once:
+    # the entry lists nothing, also where both ran from the same package.
+    twice = report("twice", {"gemm/x": "a", "gemm/y": "b"})
+    extra = tmp_path / "workspace_MI355X_twice" / "run_20261217_130000" / "gemm_x_again"
+    extra.mkdir()
+    (extra / "task_result.yaml").write_text(yaml.safe_dump(dict(
+        task_name="gemm/x", measurement_kind="kernel", pass_compilation=True, pass_correctness=True,
+        base_execution_time=100, best_optimized_execution_time=50, benchmark_method_consistent=True, speedup_ratio=2.0)))
+    _materialized(extra, "a" * 64)
+    general_post_processing([str(extra)], logger=None)
+    twice = json.loads((extra.parent / "reports/task_type_breakdown.json").read_text())
+    assert twice["overall"]["total_tasks"] == 3 and twice["task_packages"]["gemm/x"] == {"": None}
+    assert "for example gemm/x" in note(first, twice)
+    assert not [line for line in lines(first, twice) if any(mark in line for mark in verdicts)]
 
     # A run can hold a result of one task per target language: each is listed, and a task is the
     # same task in two runs only where both ran it in the same languages from the same package.
@@ -423,6 +442,50 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     for run1, run2 in ((unreadable, unreadable), (unreadable, report("alone", {"gemm/x": "e"}))):
         assert "task package or target languages of 1 task(s) both runs have differ or are not recorded" in note(run1, run2)
         assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)]
+
+
+def test_results_checked_by_another_harness_policy_get_no_verdict(tmp_path):
+    def report(name, policy):
+        run = tmp_path / f"workspace_MI355X_{name}" / "run_20261217_150000"
+        workspace = run / "gemm_x"
+        workspace.mkdir(parents=True, exist_ok=True)
+        (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
+            task_name="gemm/x", measurement_kind="kernel", pass_compilation=True, pass_correctness=True,
+            base_execution_time=100, best_optimized_execution_time=50, benchmark_method_consistent=True,
+            speedup_ratio=2.0)))
+        _materialized(workspace, "a" * 64, policy)
+        general_post_processing([str(workspace)], logger=None)
+        return json.loads((run / "reports/task_type_breakdown.json").read_text())
+
+    def lines(run1, run2):
+        return compare_overall(run1, run2) + compare_task_types(run1, run2)
+
+    def note(run1, run2):
+        found = [line for line in lines(run1, run2) if line.startswith("Note:")]
+        return found[0] if found else ""
+
+    verdicts = ("↑", "↓", "improved", "regressed", "(same)")
+    earlier = {"enabled": True, "python_runtime_patching": "bare_qualified_and_import_aliased_calls"}
+    labels = {**earlier, "python_kernel_labels": "own_kernel_not_counted"}
+    one, same, other = report("one", labels), report("same", labels), report("other", earlier)
+    assert len(one["harness_policies"]["gemm/x"][""]) == 64
+    assert one["harness_policies"] == same["harness_policies"] != other["harness_policies"]
+    assert not note(one, same) and [line for line in lines(one, same) if any(mark in line for mark in verdicts)]
+    # The same task, package and budget: a candidate the earlier policy refused the later one may
+    # accept, so no line says better or worse. Post-processing the earlier run again changes nothing.
+    assert report("other", earlier) == other
+    for run1, run2 in ((one, other), (other, one)):
+        assert "harness policy of 1 result(s) both runs have differs or is not recorded, for example gemm/x" \
+            in note(run1, run2)
+        assert "not known to have been checked by the same harness policy" in note(run1, run2)
+        assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)]
+    # A run that kept no session record names no policy, and a report from before runs listed them none at all.
+    unnamed = report("unnamed", None)
+    assert unnamed["harness_policies"] == {"gemm/x": {"": None}}
+    assert "for example gemm/x" in note(unnamed, unnamed)
+    before = {key: value for key, value in one.items() if key != "harness_policies"}
+    assert "harness policies not recorded in the report of run 2" in note(one, before)
+    assert not [line for line in lines(one, before) if any(mark in line for mark in verdicts)]
 
 
 def test_a_run_without_the_task_the_other_failed_is_not_marked_as_better(tmp_path):
@@ -651,7 +714,7 @@ def test_runs_compare_only_under_the_same_budget_mode_and_limits(tmp_path):
     assert "output-token limit, run 1: 500000; run 2: none" in note
 
     # A report from before agents had budget records names none, and does not compare with one that does.
-    earlier = {"overall": {"average_score": 0.4}, "task_packages": {},
+    earlier = {"overall": {"average_score": 0.4}, "task_packages": {}, "harness_policies": {},
                "measurement_groups": {"kernel": {"count": 1, "score_methods": {"speedup": 1}}}}
     note, = notes(earlier, standard)
     assert "budget mode, run 1: not recorded; run 2: limits" in note
@@ -667,7 +730,7 @@ def test_budgets_compare_within_each_measurement_group_and_differing_runs_get_no
         numbers = {"average_score": score, "average_speedup": speedup, "median_speedup": speedup,
                    "p25_speedup": speedup, "p75_speedup": speedup, "p90_speedup": speedup, "std_dev_speedup": 0.1,
                    "compilation_pass_rate": 100.0, "correctness_pass_rate": 50.0 * speedup, "speedup_gt_1_rate": 50.0}
-        return {"overall": {"total_tasks": 4, "total_score": 4 * score, **numbers}, "task_packages": {},
+        return {"overall": {"total_tasks": 4, "total_score": 4 * score, **numbers}, "task_packages": {}, "harness_policies": {},
                 "measurement_groups": {"kernel": group(kernel_limit_s), "serving": group(serving_limit_s)},
                 "task_types": {"gemm": {"count": 4, **numbers}}}
 

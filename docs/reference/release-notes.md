@@ -167,6 +167,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
   still print both runs' numbers. A report that names no package for a task
   gets no verdict either; post-process an earlier run again to record its
   packages.
+- A run report also lists the candidate source policy each result's session
+  began under (`harness_policies`, a digest of the policy description in the
+  session's `harness.json`). `compare_runs.py` marks no line as better or
+  worse where a result of both runs was checked by another policy or no
+  session record names one: a candidate that the earlier rules refused, such
+  as the FlyDSL candidates above, is accepted by the later ones with nothing
+  else changed. Post-processing an earlier run again reads that run's own
+  records, so its results never count as checked by the current policy.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

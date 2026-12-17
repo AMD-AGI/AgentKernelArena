@@ -1215,6 +1215,8 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
         }
     return {
         "enforced_during_optimization": True,
+        # Run reports compare results by this description (`harness_policies`): change it whenever
+        # a rule changes which candidates are refused.
         "candidate_source_policy": {
             "enabled": snapshot.initial_patching is not None,
             "comparison": "per_file_initial_site_counts",

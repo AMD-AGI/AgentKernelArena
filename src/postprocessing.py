@@ -1,6 +1,7 @@
 # Copyright(C) [2026] Advanced Micro Devices, Inc. All rights reserved.
 import logging
 import csv
+import hashlib
 import json
 import sys
 import statistics
@@ -667,11 +668,31 @@ def _task_package(workspace: Path) -> tuple:
     return (task if isinstance(task, str) and task else None), (digest if isinstance(digest, str) and digest else None)
 
 
+def _harness_policy(workspace: Path) -> Optional[str]:
+    """Digest of the candidate source policy a task's session began under; None where no session record names one.
+
+    A session's ``harness.json`` (``<run>/.task-sessions/<workspace>/``, the framework's own)
+    describes the rules a candidate's sources are checked by (``src/harness_guard.py``). A
+    candidate that one policy refuses another can accept, so two results of one task under two
+    policies are not like for like. The policy is the one in force when the session was created;
+    post-processing a run again reads the same record and never names today's policy instead.
+    """
+    try:
+        saved = json.loads((workspace.parent / ".task-sessions" / workspace.name / "harness.json").read_text())
+        policy = saved["effective_guard"]["candidate_source_policy"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if not isinstance(policy, dict):
+        return None
+    return hashlib.sha256(json.dumps(policy, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def _by_task_and_language(task_details: list, field: str, listed=lambda task: True) -> Dict[str, Dict[str, Any]]:
     """{task name: {target language: value of ``field``}} over the results that ``listed`` accepts.
 
     A run can hold one result of a task per target language, so each is listed under its language,
-    "" for a result that names none. Two results of one task and language that disagree list None.
+    "" for a result that names none. Two results of one task and language list None, also where
+    they agree: a run's sums count both, and the table names one.
     A result whose report could not be read is listed under the task its workspace was made from.
     Its target language is then not known (no framework record names it), so it lists None: it is
     not known to be the same task as any result of another run. A report can hold anything where
@@ -689,7 +710,7 @@ def _by_task_and_language(task_details: list, field: str, listed=lambda task: Tr
         if not names or not isinstance(language, str):
             names, language, value = [Path(str(task.get('workspace_path') or '')).name], '', None
         entry = table.setdefault(names[0], {})
-        entry[language] = value if entry.get(language, value) == value else None
+        entry[language] = None if language in entry else value
     return table
 
 
@@ -820,6 +841,7 @@ def general_post_processing(
         }
 
         task_info['package_task_id'], task_info['task_package_sha256'] = _task_package(workspace)
+        task_info['harness_policy'] = _harness_policy(workspace)
         # Until the framework's report is read, nothing names the result's target language.
         task_info['report_read'] = False
         unfinished = _unfinished_task(workspace)
@@ -1014,6 +1036,9 @@ def general_post_processing(
             # The package each result ran from, None where no record names it. Results of one task
             # from two packages are not like for like: the instructions or the checks changed.
             'task_packages': _by_task_and_language(task_details, 'task_package_sha256'),
+            # The source policy each result's candidate was checked by, None where no session
+            # record names it: a candidate one policy refuses another can accept.
+            'harness_policies': _by_task_and_language(task_details, 'harness_policy'),
         }
         if mixed_measurements:
             for key in list(json_data['overall']):

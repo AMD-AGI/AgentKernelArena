@@ -537,9 +537,12 @@ file counts the tasks of each group by the budget their agents searched under
 `output_token_limits`; a task whose agent was never launched is not counted).
 It also lists, by task and target language (`""` for a result that names
 none), the roofline version of each result scored by roofline progress
-(`roofline_versions`; `null` where the scorer refused the roofline) and the
-digest of the package each result ran from (`task_packages`; `null` where no
-record names it).
+(`roofline_versions`; `null` where the scorer refused the roofline), the
+digest of the package each result ran from (`task_packages`) and the digest
+of the candidate source policy its session began under (`harness_policies`,
+from the session's `harness.json`); the last two are `null` where no record
+names the value, for a result whose report cannot be read and for two results
+of one task and language.
 
 For an A/B pair, compare completed run directories with:
 
@@ -561,7 +564,9 @@ package in both, as the reports list them: under another package the task's
 instructions or checks changed, in another target language the candidate
 starts from another state and the progress score from another base, and a task
 that only one run has moves that run's sums and rates while no result of both
-runs changed. A score difference is not
+runs changed. Nor is a line marked when a result of both runs was checked by
+another harness policy, or no session record names its policy: a candidate
+that one set of source rules refuses another accepts. A score difference is not
 marked either when a result of both runs was scored against two roofline
 versions, or when a report names no version for a result it scored by roofline
 progress.

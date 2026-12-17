@@ -238,14 +238,38 @@ def _package_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -
     return differences
 
 
+def _policy_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
+    """Why the two runs' candidates were not checked by the same rules: a harness policy differs, or no record names it.
+
+    The harness policy is the set of rules a candidate's sources are checked by; a run report
+    lists, per result, the digest of the policy its session began under. A candidate that one
+    policy refuses another accepts, so the same candidate's result can change from rejected to
+    accepted between two runs with nothing else changed. Results that only one run has do not
+    count here (the task packages name them). A report from before runs recorded the policies,
+    or of a run that kept no session records, cannot show which policy its results were checked
+    by.
+    """
+    policies1, policies2 = _recorded(run1_data, 'harness_policies'), _recorded(run2_data, 'harness_policies')
+    unrecorded = [f"run {number}" for number, policies in ((1, policies1), (2, policies2)) if policies is None]
+    if unrecorded:
+        return [f"harness policies not recorded in the report of {' and '.join(unrecorded)}"]
+    differing = [task for task, language in _shared_results(policies1, policies2)
+                 if policies1[task][language] != policies2[task][language] or not policies1[task][language]]
+    if not differing:
+        return []
+    return [f"harness policy of {len(differing)} result(s) both runs have differs or is not recorded, "
+            f"for example {differing[0]}"]
+
+
 def _unlike_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
     """Why no number of the two runs compares, the speedups and the pass rates included.
 
-    The agents searched under different budgets, or the runs did not run the same tasks: one
-    lacks a task of the other, or a task of both ran from another package or in other target
-    languages.
+    The agents searched under different budgets, the runs did not run the same tasks (one lacks
+    a task of the other, or a task of both ran from another package or in other target
+    languages), or their candidates were not checked by the same harness policy.
     """
-    return _budget_differences(run1_data, run2_data) + _package_differences(run1_data, run2_data)
+    return (_budget_differences(run1_data, run2_data) + _package_differences(run1_data, run2_data)
+            + _policy_differences(run1_data, run2_data))
 
 
 def _scores_comparable(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> bool:
@@ -254,7 +278,8 @@ def _scores_comparable(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> 
     One scale is the same single scoring method in every measurement group and the same roofline
     version for every result both runs scored against one; one budget is the same budget mode,
     agent time limit and output-token limit; the same tasks are the same task names in both runs,
-    each in the same target languages from the same package.
+    each in the same target languages from the same package, its candidate checked by the same
+    harness policy.
     """
     (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
     return (methods1 == methods2 and not mixed1 and not mixed2
@@ -361,11 +386,14 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
         reasons.extend(_roofline_differences(run1_data, run2_data))
         budget_differences = _budget_differences(run1_data, run2_data)
         package_differences = _package_differences(run1_data, run2_data)
-        reasons.extend(budget_differences + package_differences)
+        policy_differences = _policy_differences(run1_data, run2_data)
+        reasons.extend(budget_differences + package_differences + policy_differences)
         unlike_in = " and ".join(part for part, present in (
             ("the agents searched under different budgets", budget_differences),
             ("the runs are not known to hold the same tasks, each in the same target languages from the same package",
-             package_differences)) if present)
+             package_differences),
+            ("the candidates are not known to have been checked by the same harness policy",
+             policy_differences)) if present)
         lines.append("")
         lines.append(f"Note: the scores of these runs are not comparable ({'; '.join(reasons)}). "
                      + (f"{unlike_in[0].upper()}{unlike_in[1:]}, so the pass rates and the speedups are not "
