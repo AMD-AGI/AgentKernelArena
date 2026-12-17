@@ -20,7 +20,7 @@ import hashlib
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Iterable
+from typing import Collection, Iterable
 
 import yaml
 
@@ -1210,10 +1210,17 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
     }
 
 
-def initial_patching_sites(root: Path, spec: TaskSpec) -> dict[str, dict[str, int]]:
-    """The patching sites of the editable files of the starting package at ``root``."""
+def initial_patching_sites(
+    root: Path, spec: TaskSpec, only: Collection[str] | None = None
+) -> dict[str, dict[str, int]]:
+    """The patching sites of the editable files of the starting package at ``root``.
+
+    With ``only``, no other file is opened: a resumed session passes the files of its verified
+    baseline manifest, so that nothing a task action left in the tree is read or parsed.
+    """
     return {relative: dict(sites) for relative in _editable_checked_files(root, spec)
-            if (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
+            if (only is None or relative in only)
+            and (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
 
 
 def snapshot_workspace_harness(

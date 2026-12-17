@@ -5,8 +5,10 @@ import shutil
 import pytest
 import yaml
 
+import src.harness_guard as harness_guard
 from src.harness_guard import (
-    describe_workspace_harness, runtime_patching_sites, snapshot_workspace_harness, verify_workspace_harness,
+    describe_workspace_harness, initial_patching_sites, runtime_patching_sites, snapshot_workspace_harness,
+    verify_workspace_harness,
 )
 
 
@@ -27,6 +29,20 @@ def workspace(tmp_path, *, symbols=False, helpers=False, tree=False):
     (root / "evaluate.py").write_text("# protected custom evaluation runner\n")
     (root / "inputs.bin").write_bytes(b"task-specific inputs")
     return root, source
+
+
+def test_starting_patching_sites_open_only_the_named_files(tmp_path, monkeypatch):
+    root, _ = workspace(tmp_path, tree=True)
+    spec = snapshot_workspace_harness(root).task_spec
+    # Left in the editable tree by a task action after the session began: not part of the verified package.
+    (root / "source/generated.py").write_text("import mod\nmod.attr.name = 1\n")
+    assert set(initial_patching_sites(root, spec)) == {"source/kernel.py", "source/generated.py"}
+    opened = []
+    counted = harness_guard._patching_sites_of
+    monkeypatch.setattr(harness_guard, "_patching_sites_of",
+                        lambda path, language=None: opened.append(path.name) or counted(path, language))
+    assert initial_patching_sites(root, spec, only={"source/kernel.py"}) == {"source/kernel.py": {}}
+    assert opened == ["kernel.py"]
 
 
 def test_file_edits_leave_all_non_candidate_task_material_protected(tmp_path):

@@ -147,8 +147,8 @@ class TaskSession:
         session.harness = WorkspaceSnapshot(
             workspace, saved_harness["digests"], spec,
             {key: frozenset(names) for key, names in saved_harness["initial_symbols"].items()},
-            ({relative: sites for relative, sites in initial_patching_sites(session.baseline_workspace, spec).items()
-              if relative in sources}   # only what verify_baseline_sources has just checked
+            # Only the files verify_baseline_sources has just checked are opened.
+            (initial_patching_sites(session.baseline_workspace, spec, only=sources)
              if saved_harness.get("initial_patching") is not None else None),
         )
         session.verify_candidate_harness(discard_added=not read_only)
