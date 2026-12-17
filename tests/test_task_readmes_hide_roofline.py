@@ -19,7 +19,6 @@ KEYS = ("estimate_us", "bound_us")
 # "bytes / 4.5 TB/s + flops at 2 PFLOP/s + 4 us": a time at the device's peak bandwidth or matrix rate.
 # A measured rate is refused as well: the estimate is the operator's work at the rates the device sustains.
 DEVICE_RATE = re.compile(r"\d\s*[TG]B/s|[PTG]FLOP/s|[PTG]FLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
-PENDING = {"flydsl/moe/minimax_m31_flash_ffn/tp4"}
 STATED_LIMIT = re.compile(
     r"\bideal\b|lower bounds? of|(?:matrix|MFMA|HBM) peak|peak (?:HBM|MFMA)|far from peak|near-peak|achievable HBM|"
     r"(?:at|below) (?:the )?(?:full |HBM )?bandwidth\b|bandwidth (?:roofline|limit|estimate|model|formula)", re.I)
@@ -80,8 +79,7 @@ def test_no_task_readme_states_a_time_of_its_own_roofline():
 
 
 def test_no_task_readme_computes_a_time_from_the_device_s_peak_rates():
-    # One README still gives the read rate behind its estimate; drop it from PENDING with that sentence.
-    assert {line.rsplit(":", 1)[0] for line in _lines(DEVICE_RATE)} == PENDING
+    assert _lines(DEVICE_RATE) == []
 
 
 def test_no_workload_evidence_states_a_device_rate():

@@ -95,7 +95,7 @@ This topic summarizes the features available in each AgentKernelArena release. F
   version. The package digests of these tasks change, so their earlier QA
   reports are stale.
 - Task READMEs no longer state a roofline time or a figure it follows from.
-  The READMEs of 118 tasks gave the time of a case at the device's peak
+  The READMEs of 119 tasks gave the time of a case at the device's peak
   bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
   time, or said how far the baseline is from it; an agent reads the README, so
   each of these gave away what hiding the roofline withholds. The work of a
@@ -119,10 +119,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   are looked up in the scope where they are used and must have no other
   binding there. The same lines on a parameter, an imported name, an alias or
   the result of any other call, in a class body or in a file with a star
-  import, through a name the file imports anywhere, deletions and every other
-  assignment through an attribute chain are still counted. A resumed session
-  counts the starting file's sites again with the current rule instead of
-  using the counts it saved.
+  import, through a name the file imports anywhere, after the file has
+  assigned the kernel's `_func` or the operation's `operation`, deletions and
+  every other assignment through an attribute chain are still counted. A
+  resumed session counts the starting file's sites again with the current
+  rule instead of using the counts it saved.
 - `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`: the smallest
   case's `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction
   admits whole elements, and 0.0001 of the case's 4096 elements admitted

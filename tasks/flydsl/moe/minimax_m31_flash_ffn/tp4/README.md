@@ -20,7 +20,7 @@ Per step of S rows, on rank r (`task.yaml` describes it in full; `ffn_numerics.p
 5. **Experts** on the rank's intermediate slice (768 of 3072): the routed experts in MXFP4 (E2M1 codes, low
    nibble first, E8M0 scale per 32; AITER `shuffle_weight (16, 16)` codes and `e8m0_shuffle` scales) and the
    shared expert in the checkpoint's MXFP8 (E4M3, E8M0 per 32; the launch's a16w8 lane layout). gate | up =
-   xn . w13^T, SwiGLU-OAI min(g, 7) sigmoid(1.702 min(g, 7)) (clamp(u, -7, 7) + 1) to bf16, then . w2^T;
+   xn . w13^T, `swigluoai` min(g, 7) sigmoid(1.702 min(g, 7)) (clamp(u, -7, 7) + 1) to bf16, then . w2^T;
    the rank's partial = bf16(shared + route-weighted routed outputs).
 6. **MoE all-reduce**: `out` = the 4 partials summed in rank order, bf16.
 
@@ -74,7 +74,7 @@ all-reduced rows, so every rank writes the same values, bitwise (`ranks_agree`).
 
 `reference.py` (via `ffn_numerics.py`) is independent float64 PyTorch. It applies the operator's own
 roundings (per-token E4M3 of the attention output, bf16 o_proj partials, the bf16 attention all-reduce, the
-bf16 normalized input, the bf16 SwiGLU-OAI intermediate, each rank's bf16 MoE partial) and computes the
+bf16 normalized input, the bf16 `swigluoai` intermediate, each rank's bf16 MoE partial) and computes the
 routed experts from their exact MXFP4 values (E2M1 x 2^(e8m0 - 127)) and the shared expert from its MXFP8
 values; it does not call AITER's fused MoE, which sgl-amd-mono's own test uses as the routed-expert
 reference. Both outputs use the default `baseline_relative` bound: the baseline's own error (its
@@ -123,11 +123,10 @@ axis), so the cases are the minimum four builds; rows 2 (15.1%) and 4 (12.3%) ar
 and 15 rows is checked (those builds take the code paths of the 16-row one: no XN in LDS and the 4-wave
 o_proj split). Prefill shapes do not apply: the kernel serves decode and verify steps only.
 
-Estimated baseline time (bytes read once from HBM at ~5 TB/s; the dependent stages and two cross-GPU
-hand-offs add latency on top): fixed 31.7 MB a rank (o_proj 12.6 MB, router 3.1 MB, shared expert 15.9 MB)
-plus 7.5 MB a distinct routed expert (about 4, 19, 28.7 and 50 distinct experts for 1, 5, 8 and 16
-rows of random routing): ~12 (rows 1), 35 (5), 50 (8) and 82 us (16). Rows 1 is the case closest to the
-10 us floor.
+Bytes the baseline reads once from HBM (the dependent stages and two cross-GPU hand-offs add latency on
+top): fixed 31.7 MB a rank (o_proj 12.6 MB, router 3.1 MB, shared expert 15.9 MB) plus 7.5 MB a distinct
+routed expert (about 4, 19, 28.7 and 50 distinct experts for 1, 5, 8 and 16 rows of random routing). Rows 1
+is the case with the least work.
 
 ## Unverified (no GPU was available when the task was written)
 

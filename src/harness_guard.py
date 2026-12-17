@@ -574,6 +574,8 @@ def _store_targets(node: ast.AST):
 _FLYDSL_KERNEL_DECORATORS = frozenset({"flydsl.compiler.kernel"})
 _FLYDSL_OPERATION_CLASS = re.compile(r"flydsl\._mlir\.dialects\.\w+\.[A-Z]\w*Op")
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# The attributes a label goes through. A file that assigns one of them has put another object there.
+_LABEL_PARTS = frozenset({"_func", "operation"})
 
 
 class _Scope:
@@ -607,6 +609,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
     every: list[_Scope] = []
     star: list[ast.AST] = []
     nonlocals: list[tuple[_Scope, str]] = []
+    replaced: list[tuple[_Scope, str]] = []
 
     def enter(parent: _Scope | None, kind: str = "function") -> _Scope:
         every.append(_Scope(parent, kind))
@@ -706,6 +709,9 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                 continue
             if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
                 scope.bind(node.id)
+            elif (isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load)
+                  and node.attr in _LABEL_PARTS and isinstance(node.value, ast.Name)):
+                replaced.append((scope, node.value.id))
             elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
                 scope.bind(node.name)
             elif isinstance(node, ast.MatchMapping):
@@ -728,6 +734,11 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             outer = outer.parent
         if outer is not None:
             outer.bind(name)
+    for scope, name in replaced:
+        # `kernel._func = other` or `op.operation = other`: what a label would reach is not what the file made.
+        owner = scope.owner_of(name)
+        if owner is not None:
+            owner.bind(name)
     for scope in every:
         for name, kind, maker in scope.made:
             # A star import can rebind any name of the module, so with one nothing is known.

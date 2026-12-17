@@ -220,6 +220,11 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
     # assignment through an imported name in whatever scope, so the guard keeps counting it.
     (FLYDSL + "@flyc.kernel\ndef kernel(a):\n    pass\nkernel._func.__name__ = 'x'\n"
      "def other():\n    import math as kernel\n    return kernel\n", "assigns kernel._func.__name__"),
+    # The function or the operation behind the label was replaced.
+    (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    kernel._func = other\n"
+     "    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "def build(other):\n    op = llvm.FPExtOp(1)\n    op.operation = other\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
     # Rebound from an inner function through a nonlocal declaration.
     (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    def swap():\n"
      "        nonlocal kernel\n        kernel = other\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
