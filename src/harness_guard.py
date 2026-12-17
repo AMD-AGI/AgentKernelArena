@@ -569,9 +569,10 @@ def _store_targets(node: ast.AST):
 
 
 # What a FlyDSL candidate makes itself: a kernel is a function under the compiler's
-# decorator, an MLIR operation the result of a dialect's constructor.
+# decorator, an MLIR operation the result of calling an operation class of a dialect
+# (`llvm.FPExtOp(...)`). A dialect's other callables may hand back an operation that exists.
 _FLYDSL_KERNEL_DECORATORS = frozenset({"flydsl.compiler.kernel"})
-_FLYDSL_OPERATION_MODULES = ("flydsl._mlir.dialects.",)
+_FLYDSL_OPERATION_CLASS = re.compile(r"flydsl\._mlir\.dialects\.\w+\.[A-Z]\w*Op")
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
@@ -605,6 +606,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
     scopes: dict[int, _Scope] = {}
     every: list[_Scope] = []
     star: list[ast.AST] = []
+    nonlocals: list[tuple[_Scope, str]] = []
 
     def enter(parent: _Scope | None, kind: str = "function") -> _Scope:
         every.append(_Scope(parent, kind))
@@ -616,7 +618,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
         scope.made.append((name, kind, maker))
 
     def flydsl(scope: _Scope, kind: str, maker: ast.AST) -> bool:
-        """Whether ``maker`` is FlyDSL's kernel decorator or one of its operation constructors."""
+        """Whether ``maker`` is FlyDSL's kernel decorator or the call of one of its operation classes."""
         if isinstance(maker, ast.Call):
             maker = maker.func
         root = maker
@@ -632,9 +634,17 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
         qualified = _qualified_import(maker, {root.id: next(iter(owner.imports[root.id]))}) or ""
         if kind == "kernel":
             return qualified in _FLYDSL_KERNEL_DECORATORS
-        return qualified.startswith(_FLYDSL_OPERATION_MODULES)
+        return bool(_FLYDSL_OPERATION_CLASS.fullmatch(qualified))
 
-    def visit(node: ast.AST, scope: _Scope) -> None:
+    module = enter(None, "module")
+    # An explicit stack: a candidate's expression can nest deeper than Python recurses.
+    pending: list[tuple[ast.AST, _Scope]] = [(tree, module)]
+
+    def later(scope: _Scope, *nodes: ast.AST | None) -> None:
+        pending.extend((node, scope) for node in nodes if node is not None)
+
+    while pending:
+        node, scope = pending.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             if not isinstance(node, ast.Lambda):
                 # Under a second decorator the name is whatever that one returned. A class body
@@ -643,52 +653,34 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                     make(scope, node.name, "kernel", node.decorator_list[0])
                 else:
                     scope.bind(node.name)
-                for item in [*node.decorator_list, node.returns]:
-                    if item is not None:
-                        visit(item, scope)
+                later(scope, *node.decorator_list, node.returns)
             arguments = node.args
-            for item in [*arguments.defaults, *arguments.kw_defaults]:
-                if item is not None:
-                    visit(item, scope)
+            later(scope, *arguments.defaults, *arguments.kw_defaults)
             inner = enter(scope)
             for item in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                          arguments.vararg, arguments.kwarg]:
                 if item is not None:
                     inner.bind(item.arg)
-                    if item.annotation is not None:
-                        visit(item.annotation, scope)
-            for item in (node.body if isinstance(node.body, list) else [node.body]):
-                visit(item, inner)
-            return
-        if isinstance(node, ast.ClassDef):
+                    later(scope, item.annotation)
+            later(inner, *(node.body if isinstance(node.body, list) else [node.body]))
+        elif isinstance(node, ast.ClassDef):
             scope.bind(node.name)
-            for item in [*node.decorator_list, *node.bases, *node.keywords]:
-                visit(item, scope)
-            inner = enter(scope, "class")
-            for item in node.body:
-                visit(item, inner)
-            return
-        if isinstance(node, _COMPREHENSIONS):
+            later(scope, *node.decorator_list, *node.bases, *node.keywords)
+            later(enter(scope, "class"), *node.body)
+        elif isinstance(node, _COMPREHENSIONS):
             # Its loop variables are its own; only the first iterable belongs to the enclosing scope.
             inner = enter(scope, "comprehension")
-            visit(node.generators[0].iter, scope)
+            later(scope, node.generators[0].iter)
             for index, generator in enumerate(node.generators):
-                visit(generator.target, inner)
-                if index:
-                    visit(generator.iter, inner)
-                for condition in generator.ifs:
-                    visit(condition, inner)
-            for item in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]):
-                visit(item, inner)
-            return
-        if isinstance(node, ast.NamedExpr):
+                later(inner, generator.target, *generator.ifs, generator.iter if index else None)
+            later(inner, *([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]))
+        elif isinstance(node, ast.NamedExpr):
             outer = scope
             while outer.kind == "comprehension":
                 outer = outer.parent
             outer.bind(node.target.id)
-            visit(node.value, scope)
-            return
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            later(scope, node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
             resolved = _import_bindings(ast.Module(body=[node], type_ignores=[]))
             for alias in node.names:
                 if alias.name == "*":
@@ -700,37 +692,42 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                     scope.imports.setdefault(name, set()).add(resolved[name])
                 else:
                     scope.bind(name)
-            return
-        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
-            scopes[id(node)] = scope
-        target = None
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target = node.targets[0]
-        elif isinstance(node, ast.AnnAssign) and node.simple:
-            target = node.target
-        if isinstance(target, ast.Name) and isinstance(node.value, ast.Call) and scope.kind != "class":
-            make(scope, target.id, "operation", node.value)
-            if isinstance(node, ast.AnnAssign):
-                visit(node.annotation, scope)
-            visit(node.value, scope)
-            return
-        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            scope.bind(node.id)
-        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-            scope.bind(node.name)
-        elif isinstance(node, ast.MatchMapping):
-            scope.bind(node.rest)
-        elif isinstance(node, (ast.Global, ast.Nonlocal)):
-            # The name is rebound from here: its owner is unknown in every scope that can see it.
-            outer = scope
-            while outer is not None:
+        else:
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
+                scopes[id(node)] = scope
+            target = None
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target = node.targets[0]
+            elif isinstance(node, ast.AnnAssign) and node.simple:
+                target = node.target
+            if isinstance(target, ast.Name) and isinstance(node.value, ast.Call) and scope.kind != "class":
+                make(scope, target.id, "operation", node.value)
+                later(scope, node.annotation if isinstance(node, ast.AnnAssign) else None, node.value)
+                continue
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                scope.bind(node.id)
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+                scope.bind(node.name)
+            elif isinstance(node, ast.MatchMapping):
+                scope.bind(node.rest)
+            elif isinstance(node, ast.Global):
+                # The module's name is rebound from here; in this scope the name is not its own.
                 for name in node.names:
-                    outer.bind(name)
-                outer = outer.parent
-        for child in ast.iter_child_nodes(node):
-            visit(child, scope)
+                    scope.bind(name)
+                    module.bind(name)
+            elif isinstance(node, ast.Nonlocal):
+                for name in node.names:
+                    scope.bind(name)
+                    nonlocals.append((scope, name))
+            later(scope, *ast.iter_child_nodes(node))
 
-    visit(tree, enter(None))
+    for scope, name in nonlocals:
+        # The name of the nearest enclosing function that binds it is rebound from the inner one.
+        outer = scope.parent
+        while outer is not None and (outer.kind != "function" or name not in outer.kinds):
+            outer = outer.parent
+        if outer is not None:
+            outer.bind(name)
     for scope in every:
         for name, kind, maker in scope.made:
             # A star import can rebind any name of the module, so with one nothing is known.
@@ -806,9 +803,11 @@ def runtime_patching_sites(source: str) -> Counter:
             if target is root:
                 if node in tree.body and root.id in bindings:
                     sites[f"rebinds module {root.id}"] += 1
-            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}
-                                         and (isinstance(node, ast.Delete)
-                                              or not _labels_own_kernel(target, scopes.get(id(node))))):
+            elif not isinstance(node, ast.Delete) and _labels_own_kernel(target, scopes.get(id(node))):
+                # Looked up in the statement's own scope: an import under the receiver's name
+                # somewhere else in the file is another object.
+                continue
+            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}):
                 # A chain like `t.Tensor.contiguous` reaches a module through an alias.
                 sites[f"assigns {ast.unparse(target)}"] += 1
     return sites

@@ -111,13 +111,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
   no longer counted: the name of a kernel the file itself defines with
   FlyDSL's `kernel` decorator and no other (`kernel._func.__name__`), and an
   attribute with a literal key of an MLIR operation the file itself
-  constructed from a FlyDSL dialect
-  (`op.operation.attributes["fastmathFlags"] = value`). The receiver, and the
-  import the decorator or constructor is reached through, are looked up in
-  the scope where they are used and must have no other binding there. The
-  same lines on a parameter, an imported name, an alias or the result of any
-  other call, in a class body or in a file with a star import, deletions and
-  every other assignment through an attribute chain are still counted.
+  constructed by calling an operation class of a FlyDSL dialect, such as
+  `llvm.FPExtOp` (`op.operation.attributes["fastmathFlags"] = value`). The
+  receiver, and the import the decorator or constructor is reached through,
+  are looked up in the scope where they are used and must have no other
+  binding there. The same lines on a parameter, an imported name, an alias or
+  the result of any other call, in a class body or in a file with a star
+  import, deletions and every other assignment through an attribute chain are
+  still counted.
 - `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`: the smallest
   case's `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction
   admits whole elements, and 0.0001 of the case's 4096 elements admitted

@@ -171,9 +171,15 @@ def test_labelling_an_own_kernel_or_operation_is_not_runtime_patching(label, sta
     # A comprehension's loop variable is its own, also when it reuses the kernel's name in the kernel's scope.
     assert not runtime_patching_sites(source.replace("    return launch\n",
                                                      "    names = [kernel for kernel in value]\n    return launch\n"))
-    # An import under the decorator's or the constructor's name in a scope that code here cannot see.
+    # An import under the decorator's, the constructor's or the receiver's name in a scope that code here cannot see.
     assert not runtime_patching_sites(source + "def other():\n    import mod as llvm\n    from pkg import flyc\n"
-                                               "    return llvm, flyc\n")
+                                               "    import math as kernel\n    import math as product\n"
+                                               "    return llvm, flyc, kernel, product\n")
+    # A nonlocal or global declaration of another variable with the kernel's name.
+    assert not runtime_patching_sites(source + "def counter():\n    kernel = product = 0\n    def bump():\n"
+                                               "        nonlocal kernel, product\n        kernel += 1\n    return bump\n")
+    # An expression nested deeper than Python recurses.
+    assert not runtime_patching_sites(source + "def total(a):\n    return " + " + ".join(["a"] * 1100) + "\n")
 
 
 def test_an_annotated_operation_is_an_own_operation():
@@ -211,6 +217,9 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
      "assigns kernel._func.__name__"),
     ("import flydsl.compiler as flyc\nimport mod as flyc\n@flyc.kernel\ndef kernel():\n    pass\n"
      "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # Rebound from an inner function through a nonlocal declaration.
+    (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    def swap():\n"
+     "        nonlocal kernel\n        kernel = other\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
     # A star import can rebind the kernel's name.
     (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nfrom pkg import *\nkernel._func.__name__ = 'x'\n",
      "assigns kernel._func.__name__"),
@@ -249,6 +258,13 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
      "assigns op.operation.attributes[key]"),
     (FLYDSL + "@flyc.kernel\ndef op():\n    pass\nop.operation.attributes['flags'] = 1\n",
      "assigns op.operation.attributes['flags']"),
+    # A callable of a dialect that is not one of its operation classes may return an operation that exists.
+    (FLYDSL + "def build(block):\n    op = llvm.first_operation(block)\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(text):\n    op = llvm.FPExtOp.parse(text)\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    ("from flydsl._mlir import dialects\ndef build(block):\n    op = dialects.FPExtOp(block)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
     # Another attribute, a longer chain or a deletion, on an own kernel or operation too.
     (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__code__ = kernel.__code__\n",
      "assigns kernel._func.__code__"),
