@@ -176,17 +176,18 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
     def marks(run1, run2):
         return next(line for line in compare_overall(run1, run2) if line.startswith("Average Score")).split()[-1]
 
-    earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}}
-    priced = {"overall": {"average_score": 0.4}, "roofline_versions": {"gemm/x": "build.1"},
+    earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}, "task_packages": {}}
+    versions = {"gemm/x": "build.1", "gemm/y": "build.1"}
+    priced = {"overall": {"average_score": 0.4}, "roofline_versions": versions, "task_packages": {},
               "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
-    faster = {"overall": {"average_score": 0.6}, "roofline_versions": {"gemm/x": "build.1"},
+    faster = {"overall": {"average_score": 0.6}, "roofline_versions": versions, "task_packages": {},
               "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
     note, = notes(earlier, priced)
     assert "run 1: speedup; run 2: roofline_progress" in note and "mixes" not in note
     assert marks(earlier, priced) != "↑"
     # One method on both sides: the scores compare, and a higher one is marked as better.
     assert not notes(priced, faster) and marks(priced, faster) == "↑"
-    assert not notes(earlier, {"overall": {}})
+    assert not notes(earlier, {"overall": {}, "task_packages": {}})
     # The breakdowns by operator category and by target language follow the same rule.
     def breakdown_mark(run1, run2):
         rows = {"gemm": {"count": 2, "average_score": run1["overall"]["average_score"], "average_speedup": 2.0}}
@@ -199,6 +200,16 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
     # A run that mixes methods within a group does not compare, even with itself.
     note, = notes(data, data)
     assert "run 1: roofline_progress, speedup; run 2: roofline_progress, speedup" in note and "mixes methods" in note
+
+
+def _materialized(workspace, package="1" * 64):
+    """The framework's record of the task package a workspace was made from."""
+    from src import task_materialization
+
+    state = task_materialization.materialization_state_directory(workspace)
+    state.mkdir(parents=True, exist_ok=True)
+    task_materialization._write_record(state, {
+        "schema_version": task_materialization._RECORD_SCHEMA, "status": "complete", "task_package_sha256": package})
 
 
 def _finished(workspace, task_name):
@@ -230,6 +241,7 @@ def _budget_workspace(run, name, *, stop_reason, category=None, used_s=3600.0, o
         "agent_execution": {"status": "COMPLETED", "candidate_changed": True, "budget": budget},
     }))
     state = _finished(workspace, name)
+    _materialized(workspace)
     if points:
         (state / "agent_evaluations.jsonl").write_text("".join(json.dumps(point) + "\n" for point in points))
     return str(workspace)
@@ -254,12 +266,14 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
     data = json.loads((run / "reports/task_type_breakdown.json").read_text())
     # Only a task scored against a roofline has a version.
     assert data["roofline_versions"] == {"priced/sample": "fixture.1"}
+    # No record names the package these workspaces were made from.
+    assert data["task_packages"] == {"unpriced/sample": None, "priced/sample": None}
 
     group = {"kernel": {"score_methods": {"roofline_progress": 2}}}
 
     def report(score, versions=None):
         named = {} if versions is None else {"roofline_versions": versions}
-        return {"overall": {"average_score": score}, "measurement_groups": group, **named}
+        return {"overall": {"average_score": score}, "measurement_groups": group, "task_packages": {}, **named}
 
     def notes(run1, run2):
         return [line for line in compare_overall(run1, run2) if line.startswith("Note:")]
@@ -284,10 +298,66 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
     note, = notes(older, report(0.6))
     assert "roofline versions not recorded in the report of run 2" in note and marks(older, report(0.6)) != "↑"
     note, = notes(report(0.4), report(0.6))
-    assert "the report of run 1 and run 2" in note
+    assert "the report of run 1; roofline versions not recorded in the report of run 2" in note
+    # Nor can a report that names no version for a task it scored by roofline progress: the task
+    # whose roofline the evaluator could not read, or one the list leaves out.
+    for partial in ({"gemm/x": "build.1", "gemm/y": None}, {"gemm/x": "build.1"}):
+        note, = notes(report(0.4, partial), older)
+        assert "roofline version of 1 task(s) not recorded in the report of run 1" in note
+        assert marks(report(0.4, partial), older) != "↑"
     # A run scored by speedup has no roofline to name.
-    by_speedup = {"overall": {"average_score": 0.4}, "measurement_groups": {"kernel": {"score_methods": {"speedup": 2}}}}
+    by_speedup = {"overall": {"average_score": 0.4}, "task_packages": {},
+                  "measurement_groups": {"kernel": {"score_methods": {"speedup": 2}}}}
     assert not notes(by_speedup, {**by_speedup, "overall": {"average_score": 0.6}})
+
+
+def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_verdict(tmp_path):
+    def report(name, packages):
+        run = tmp_path / f"workspace_MI355X_{name}" / "run_20261217_130000"
+        workspaces = []
+        for task, package in packages.items():
+            workspace = run / task.replace("/", "_")
+            workspace.mkdir(parents=True)
+            (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
+                task_name=task, measurement_kind="kernel", pass_compilation=True, pass_correctness=True,
+                base_execution_time=100, best_optimized_execution_time=50, benchmark_method_consistent=True,
+                speedup_ratio=2.0)))
+            if package:
+                _materialized(workspace, package * 64)
+            workspaces.append(str(workspace))
+        general_post_processing(workspaces, logger=None)
+        return json.loads((run / "reports/task_type_breakdown.json").read_text())
+
+    def lines(run1, run2):
+        return compare_overall(run1, run2) + compare_task_types(run1, run2)
+
+    def note(run1, run2):
+        found = [line for line in lines(run1, run2) if line.startswith("Note:")]
+        return found[0] if found else ""
+
+    verdicts = ("↑", "↓", "improved", "regressed", "(same)")
+    first = report("first", {"gemm/x": "a", "gemm/y": "b"})
+    assert first["task_packages"] == {"gemm/x": "a" * 64, "gemm/y": "b" * 64}
+    # The same packages: every line gets its verdict. A task only one run has does not count.
+    again = report("again", {"gemm/x": "a", "gemm/y": "b", "moe/w": "c"})
+    assert not note(first, again) and [line for line in lines(first, again) if any(mark in line for mark in verdicts)]
+    # A task of both runs from another package: its checks may differ, so a candidate that failed
+    # one can pass the other. No line says better or worse, a pass rate's and a speedup's included.
+    changed = report("changed", {"gemm/x": "a", "gemm/y": "d"})
+    assert "task package of 1 task(s) both runs have differs or is not recorded, for example gemm/y" in note(first, changed)
+    assert "pass rates and the speedups are not like for like" in note(first, changed)
+    assert not [line for line in lines(first, changed) if any(mark in line for mark in verdicts)]
+    # A workspace with no record of its package, in either run, is not known to be the same task.
+    unnamed = report("unnamed", {"gemm/x": "a", "gemm/y": None})
+    assert unnamed["task_packages"]["gemm/y"] is None
+    for run1, run2 in ((first, unnamed), (unnamed, first), (unnamed, unnamed)):
+        assert "for example gemm/y" in note(run1, run2)
+        assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)]
+    # Nor is any task of a report from before runs listed their packages.
+    before = {key: value for key, value in first.items() if key != "task_packages"}
+    assert "task packages not recorded in the report of run 2" in note(first, before)
+    assert "the report of run 1 and run 2" in note(before, before)
+    assert not [line for line in lines(first, before) if any(mark in line for mark in verdicts)]
 
 
 def test_reports_say_why_each_search_ended_and_what_it_used(tmp_path):
@@ -474,7 +544,7 @@ def test_runs_compare_only_under_the_same_budget_mode_and_limits(tmp_path):
     assert "output-token limit, run 1: 500000; run 2: none" in note
 
     # A report from before agents had budget records names none, and does not compare with one that does.
-    earlier = {"overall": {"average_score": 0.4},
+    earlier = {"overall": {"average_score": 0.4}, "task_packages": {},
                "measurement_groups": {"kernel": {"count": 1, "score_methods": {"speedup": 1}}}}
     note, = notes(earlier, standard)
     assert "budget mode, run 1: not recorded; run 2: limits" in note
@@ -490,7 +560,7 @@ def test_budgets_compare_within_each_measurement_group_and_differing_runs_get_no
         numbers = {"average_score": score, "average_speedup": speedup, "median_speedup": speedup,
                    "p25_speedup": speedup, "p75_speedup": speedup, "p90_speedup": speedup, "std_dev_speedup": 0.1,
                    "compilation_pass_rate": 100.0, "correctness_pass_rate": 50.0 * speedup, "speedup_gt_1_rate": 50.0}
-        return {"overall": {"total_tasks": 4, "total_score": 4 * score, **numbers},
+        return {"overall": {"total_tasks": 4, "total_score": 4 * score, **numbers}, "task_packages": {},
                 "measurement_groups": {"kernel": group(kernel_limit_s), "serving": group(serving_limit_s)},
                 "task_types": {"gemm": {"count": 4, **numbers}}}
 

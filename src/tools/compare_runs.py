@@ -156,15 +156,27 @@ def _roofline_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) 
 
     A version names one build of a roofline's numbers, so the same timings score differently under
     another. Tasks that only one run has do not count. A report from before runs recorded the
-    versions cannot show that its tasks were scored against the other run's, so a run scored by
-    roofline progress whose report lists none does not compare either; post-processing the run
-    again writes a report that lists them.
+    versions cannot show that its tasks were scored against the other run's, and neither can a
+    report that names no version for a task it scored by roofline progress (one whose roofline
+    the evaluator could not read scores 0). Such a run does not compare either; post-processing a
+    run from before the versions were recorded writes a report that lists them.
     """
     versions1, versions2 = run1_data.get('roofline_versions'), run2_data.get('roofline_versions')
-    unrecorded = [f"run {number}" for number, run, versions in ((1, run1_data, versions1), (2, run2_data, versions2))
-                  if not isinstance(versions, dict) and 'roofline_progress' in _score_methods(run)[0]]
+    unrecorded = []
+    for number, run, versions in ((1, run1_data, versions1), (2, run2_data, versions2)):
+        groups = run.get('measurement_groups')
+        scored = sum((group.get('score_methods') or {}).get('roofline_progress', 0)
+                     for group in (groups.values() if isinstance(groups, dict) else ()) if isinstance(group, dict))
+        if not isinstance(versions, dict):
+            if scored or 'roofline_progress' in _score_methods(run)[0]:
+                unrecorded.append(f"roofline versions not recorded in the report of run {number}")
+            continue
+        unknown = max(sum(1 for version in versions.values() if not version),
+                      scored - sum(1 for version in versions.values() if version))
+        if unknown > 0:
+            unrecorded.append(f"roofline version of {unknown} task(s) not recorded in the report of run {number}")
     if unrecorded:
-        return [f"roofline versions not recorded in the report of {' and '.join(unrecorded)}"]
+        return unrecorded
     if not isinstance(versions1, dict) or not isinstance(versions2, dict):
         return []
     tasks = sorted(task for task in versions1.keys() & versions2.keys() if versions1[task] != versions2[task])
@@ -175,17 +187,48 @@ def _roofline_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) 
             f"for example {first}: run 1: {versions1[first]}; run 2: {versions2[first]}"]
 
 
+def _package_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
+    """Why the two runs' tasks are not the same tasks: a package differs, or no record names it.
+
+    A task package is the task as the agent and the evaluator had it: instructions, inputs,
+    checks and tolerances. A candidate that fails the checks of one package can pass those of
+    another, so where a task of both runs came from two packages, neither the pass rates nor the
+    speedups are like for like. Tasks that only one run has do not count. A report from before
+    runs recorded the packages cannot show which ones its tasks ran from; post-processing the run
+    again writes a report that lists them.
+    """
+    packages1, packages2 = run1_data.get('task_packages'), run2_data.get('task_packages')
+    unrecorded = [f"run {number}" for number, packages in ((1, packages1), (2, packages2))
+                  if not isinstance(packages, dict)]
+    if unrecorded:
+        return [f"task packages not recorded in the report of {' and '.join(unrecorded)}"]
+    tasks = sorted(task for task in packages1.keys() & packages2.keys()
+                   if not packages1[task] or packages1[task] != packages2[task])
+    if not tasks:
+        return []
+    return [f"task package of {len(tasks)} task(s) both runs have differs or is not recorded, "
+            f"for example {tasks[0]}"]
+
+
+def _unlike_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
+    """Why no number of the two runs compares, the speedups and the pass rates included.
+
+    The agents searched under different budgets, or a task of both runs came from two packages.
+    """
+    return _budget_differences(run1_data, run2_data) + _package_differences(run1_data, run2_data)
+
+
 def _scores_comparable(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> bool:
-    """Whether the two runs' scores compare: one scale and one search budget.
+    """Whether the two runs' scores compare: one scale, one search budget and the same tasks.
 
     One scale is the same single scoring method in every measurement group and the same roofline
     version for every task both runs scored against one; one budget is the same budget mode, agent
-    time limit and output-token limit.
+    time limit and output-token limit; the same tasks are the same package for every task of both.
     """
     (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
     return (methods1 == methods2 and not mixed1 and not mixed2
             and not _roofline_differences(run1_data, run2_data)
-            and not _budget_differences(run1_data, run2_data))
+            and not _unlike_differences(run1_data, run2_data))
 
 
 def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
@@ -227,7 +270,7 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
     
     (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
     scores_comparable = _scores_comparable(run1_data, run2_data)
-    budgets_differ = bool(_budget_differences(run1_data, run2_data))
+    unlike = bool(_unlike_differences(run1_data, run2_data))
 
     for label, key, is_percentage in metrics:
         val1 = overall1.get(key, 0.0)
@@ -271,9 +314,9 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
         if key == 'average_score' and not scores_comparable:
             # A difference between scores on different scales is neither better nor worse.
             indicator = ""
-        if budgets_differ:
-            # Nor is any difference between searches under different budgets: the speedups and
-            # the pass rates are not like for like either.
+        if unlike:
+            # Nor is any difference between searches under different budgets or between tasks
+            # from different packages: the speedups and the pass rates are not like for like either.
             indicator = ""
         
         lines.append(f"{label:<40} {fmt1:<15} {fmt2:<15} {diff_str:<20} {indicator}")
@@ -286,11 +329,15 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
                            + ("; a run mixes methods within a measurement group" if mixed1 or mixed2 else ""))
         reasons.extend(_roofline_differences(run1_data, run2_data))
         budget_differences = _budget_differences(run1_data, run2_data)
-        reasons.extend(budget_differences)
+        package_differences = _package_differences(run1_data, run2_data)
+        reasons.extend(budget_differences + package_differences)
+        unlike_in = " and ".join(part for part, present in (
+            ("the agents searched under different budgets", budget_differences),
+            ("the runs' tasks are not known to be the same packages", package_differences)) if present)
         lines.append("")
         lines.append(f"Note: the scores of these runs are not comparable ({'; '.join(reasons)}). "
-                     + ("The agents searched under different budgets, so the speedups are not like for like "
-                        "either." if budget_differences else "Compare the speedups."))
+                     + (f"{unlike_in[0].upper()}{unlike_in[1:]}, so the pass rates and the speedups are not "
+                        "like for like either." if unlike_in else "Compare the speedups."))
     lines.append("")
     return lines
 
@@ -309,7 +356,7 @@ def compare_task_types(
     types1 = run1_data.get(key, {})
     types2 = run2_data.get(key, {})
     scores_comparable = _scores_comparable(run1_data, run2_data)
-    budgets_differ = bool(_budget_differences(run1_data, run2_data))
+    unlike = bool(_unlike_differences(run1_data, run2_data))
     
     # Get all unique task types from both runs
     all_types = set(types1.keys()) | set(types2.keys())
@@ -406,9 +453,9 @@ def compare_task_types(
             if key == 'average_score' and not scores_comparable:
                 # A difference between scores on different scales is neither better nor worse.
                 indicator = ""
-            if budgets_differ:
-                # Nor is any difference between searches under different budgets: no line of the
-                # breakdown says improved or regressed.
+            if unlike:
+                # Nor is any difference between searches under different budgets or between tasks
+                # from different packages: no line of the breakdown says improved or regressed.
                 indicator = ""
             
             if count1 == 0:

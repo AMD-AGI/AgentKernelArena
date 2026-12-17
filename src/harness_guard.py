@@ -584,10 +584,15 @@ class _Scope:
 
     def __init__(self, parent: "_Scope | None" = None, kind: str = "function"):
         self.parent, self.kind, self.kinds, self.imports, self.made = parent, kind, {}, {}, []
+        # The first parameter of an undecorated function of a class body, and how often each name
+        # is bound here: a receiver bound once, as the parameter, is the method's own instance.
+        self.receiver: str | None = None
+        self.bound: dict[str, int] = {}
 
     def bind(self, name: str | None, kind: str = "other") -> None:
         if name:
             self.kinds.setdefault(name, set()).add(kind)
+            self.bound[name] = self.bound.get(name, 0) + 1
 
     def owner_of(self, name: str) -> "_Scope | None":
         """The scope where code of this scope finds ``name``."""
@@ -610,6 +615,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
     every: list[_Scope] = []
     star: list[ast.AST] = []
     nonlocals: list[tuple[_Scope, str]] = []
+    member_stores: list[tuple[_Scope, ast.Attribute]] = []
     replaced: set[str] = set()
 
     def enter(parent: _Scope | None, kind: str = "function") -> _Scope:
@@ -619,6 +625,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
     def make(scope: _Scope, name: str, kind: str, maker: ast.AST) -> None:
         # Decided after the walk, when every binding of the name ``maker`` starts at is known.
         scope.kinds.setdefault(name, set())
+        scope.bound[name] = scope.bound.get(name, 0) + 1
         scope.made.append((name, kind, maker))
 
     def flydsl(scope: _Scope, kind: str, maker: ast.AST) -> bool:
@@ -661,6 +668,9 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             arguments = node.args
             later(scope, *arguments.defaults, *arguments.kw_defaults)
             inner = enter(scope)
+            positional = [*arguments.posonlyargs, *arguments.args]
+            if scope.kind == "class" and not isinstance(node, ast.Lambda) and not node.decorator_list and positional:
+                inner.receiver = positional[0].arg
             for item in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                          arguments.vararg, arguments.kwarg]:
                 if item is not None:
@@ -720,13 +730,8 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
                 scope.bind(node.id)
             elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and node.attr in _LABEL_PARTS:
-                # An attribute of the same name on the candidate's own instance (`self._func = f`)
-                # is not the kernel's: chains that start at self or cls are not counted either.
-                root = node.value
-                while isinstance(root, (ast.Attribute, ast.Subscript)):
-                    root = root.value
-                if not (isinstance(root, ast.Name) and root.id in {"self", "cls"}):
-                    replaced.add(_LABEL_PARTS[node.attr])
+                # Decided after the walk, when every binding of the name it is stored through is known.
+                member_stores.append((scope, node))
             elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
                 scope.bind(node.name)
             elif isinstance(node, ast.MatchMapping):
@@ -749,6 +754,15 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             outer = outer.parent
         if outer is not None:
             outer.bind(name)
+    for scope, store in member_stores:
+        # `self._func = f` in a method sets an attribute of the candidate's own instance, which is
+        # not the kernel's. A store through anything else may replace the part a label is read
+        # through: a longer chain, a name that is not the method's first parameter, or one that
+        # the method binds again.
+        through = store.value.id if isinstance(store.value, ast.Name) else None
+        owner = scope.owner_of(through) if through else None
+        if owner is None or owner.receiver != through or owner.bound.get(through) != 1:
+            replaced.add(_LABEL_PARTS[store.attr])
     for scope in every:
         for name, kind, maker in scope.made:
             # A star import can rebind any name of the module, so with one nothing is known. Nor is

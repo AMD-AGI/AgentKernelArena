@@ -92,13 +92,13 @@ This topic summarizes the features available in each AgentKernelArena release. F
   bound enters a score only as the limit on a case that has passed its
   estimate, so the scores of such candidates rise a little and every other
   score is unchanged; compare scores only between results of one roofline
-  version. A run report now lists the roofline version of each task
-  (`roofline_versions` in `task_type_breakdown.json`), and `compare_runs.py`
-  marks no score difference as better or worse when a task of both runs was
-  scored against different versions, or when the report of a run scored by
-  roofline progress does not list them (post-process an earlier run again to
-  record them). The package digests of these tasks change, so their earlier
-  QA reports are stale.
+  version. A run report now lists the roofline version of each task scored by
+  roofline progress (`roofline_versions` in `task_type_breakdown.json`), and
+  `compare_runs.py` marks no score difference as better or worse when a task
+  of both runs was scored against different versions, or when a report names
+  no version for a task it scored by roofline progress (post-process an
+  earlier run again to record them). The package digests of these tasks
+  change, so their earlier QA reports are stale.
 - Task READMEs no longer state a roofline time or a figure it follows from.
   The READMEs of 124 tasks gave the time of a case at the device's peak
   bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
@@ -129,11 +129,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
   binding there. The same lines on a parameter, an imported name, an alias or
   the result of any other call, in a class body or in a file with a star
   import, through a name the file imports anywhere, a kernel name in a file
-  that assigns a `_func` attribute of anything but its own instance (`self`,
-  `cls`), an operation attribute in a file that assigns an `operation`
-  attribute of anything but its own instance, deletions and every other
-  assignment through an attribute chain are still counted. A bare annotation
-  (`kernel: object`) assigns nothing and changes none of this. The count stays a check on
+  that assigns a `_func` attribute, an operation attribute in a file that
+  assigns an `operation` attribute, deletions and every other assignment
+  through an attribute chain are still counted. The one such assignment that
+  does not count against a label is an attribute set directly on a method's
+  own instance (`self._func = f`): on the first parameter of an undecorated
+  function of a class body that the method binds nowhere else. A bare
+  annotation (`kernel: object`) assigns nothing and changes none of this. The
+  count stays a check on
   chains written out in one statement, as before, and not a sandbox. A
   resumed session counts the starting file's sites again with the current
   rule instead of using the counts it saved.
@@ -144,7 +147,17 @@ This topic summarizes the features available in each AgentKernelArena release. F
   baseline's own copy included, in about a quarter of the runs. A comparison
   declares one fraction for all cases of an output, so the larger cases admit
   more elements than before (262 instead of 104 at 256 tokens); every admitted
-  element still has to lie within 16 times the bound.
+  element still has to lie within 16 times the bound. A candidate that failed
+  the earlier check can pass this one, so results of this task from before and
+  after the change are not like for like.
+- A run report now lists the package digest of each task (`task_packages` in
+  `task_type_breakdown.json`, read from the framework's record of the
+  workspace). A package is the task as the agent and the evaluator had it:
+  instructions, inputs, checks and tolerances. `compare_runs.py` marks no line
+  as better or worse, the pass rates and speedups included, when a task of
+  both runs came from two packages or a report names no package for it, as
+  between a run of this release and an earlier run of a task these notes
+  change. Post-process an earlier run again to record its packages.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

@@ -649,6 +649,22 @@ def general_log_report(
         logger.info(line)
 
 
+def _task_package(workspace: Path) -> Optional[str]:
+    """The digest of the task package a workspace was made from; None where no framework record names it.
+
+    The record is the framework's own, kept beside the run's workspaces and not inside one
+    (``src/task_materialization.py``). The package is the task as the agent and the evaluator had
+    it, so two results of one task compare only when their packages are the same.
+    """
+    from src.task_materialization import MaterializationError, load_materialization_record
+
+    try:
+        digest = load_materialization_record(workspace).get("task_package_sha256")
+    except (MaterializationError, OSError, ValueError):
+        return None
+    return digest if isinstance(digest, str) and digest else None
+
+
 def _unfinished_task(workspace: Path) -> Optional[str]:
     """Why what is at a workspace's task_result.yaml is not the framework's result; None when it may be.
 
@@ -775,6 +791,7 @@ def general_post_processing(
             'error': None
         }
 
+        task_info['task_package_sha256'] = _task_package(workspace)
         unfinished = _unfinished_task(workspace)
         if unfinished is not None:
             # Neither scored nor read: scoring would also rewrite a file that is not the framework's.
@@ -959,9 +976,13 @@ def general_post_processing(
             'target_languages': language_breakdown,
             'timing_spread': {task.get('task_name', ''): task['timing_spread'] for task in task_details
                               if task.get('timing_spread')},
-            # A roofline's numbers change with its version, and the score of one timing with them.
-            'roofline_versions': {task.get('task_name', ''): task['roofline_version'] for task in task_details
-                                  if task.get('roofline_version')},
+            # A roofline's numbers change with its version, and the score of one timing with them:
+            # every task scored by progress is listed, with None where its report names no version.
+            'roofline_versions': {task.get('task_name', ''): task.get('roofline_version') for task in task_details
+                                  if task.get('score_method') == 'roofline_progress'},
+            # The package each task ran from, None where no record names it. Results of one task
+            # from two packages are not like for like: the instructions or the checks changed.
+            'task_packages': {task.get('task_name', ''): task.get('task_package_sha256') for task in task_details},
         }
         if mixed_measurements:
             for key in list(json_data['overall']):

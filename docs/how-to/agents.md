@@ -878,13 +878,16 @@ python3 src/tools/compare_runs.py \
 
 The comparison says when the two runs differ in scoring method, in the
 [roofline version](add-task.md#rooflinejson) a task of both runs was scored
-against, or in the budget their agents searched under (mode, agent time limit,
-output-token limit, compared within each measurement group). Where the methods
-or roofline versions differ it does not mark the score difference as better or
-worse, nor where a run scored by roofline progress has a report from before
-the versions were recorded (post-process that run again to record them); where
-the budgets differ it marks no line, the speedups, pass rates and per-type
-breakdown included.
+against, in the budget their agents searched under (mode, agent time limit,
+output-token limit, compared within each measurement group), or in the package
+a task of both runs came from (its instructions, inputs, checks and
+tolerances, by the digest the run report lists). Where the methods or roofline
+versions differ it does not mark the score difference as better or worse, nor
+where a report names no version for a task it scored by roofline progress.
+Where the budgets or the packages of a shared task differ, or a report names
+no package for one, it marks no line, the speedups, pass rates and per-type
+breakdown included. A report from before the versions and packages were
+recorded lists neither; post-process that run again to record them.
 
 The resulting `task_result.yaml` files expose compilation, correctness, timing,
 speedup, and score fields that an external RL system can consume as reward

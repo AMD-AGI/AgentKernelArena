@@ -213,13 +213,39 @@ def test_a_bare_annotation_binds_nothing_but_makes_the_name_local():
         == {"assigns kernel._func.__name__": 1}
     # An annotated attribute writes nothing, and an attribute of the candidate's own instance is not the kernel's.
     own_class = ("class Launcher:\n    _func: object\n    def __init__(self, f, name):\n        self._func: object\n"
-                 "        self._func = f\n        self.operation = name\n        self.plan.operation = name\n")
+                 "        self._func = f\n        self.operation = name\n"
+                 "        def arm():\n            self._func = f\n        arm()\n"
+                 "    def reset(this):\n        this._func = [this.operation for _ in range(2)]\n        del this._func\n")
     assert not runtime_patching_sites(kernel + own_class + "kernel._func.__name__ = 'x'\n")
     assert not runtime_patching_sites(FLYDSL + own_class + "def build(flags):\n    op = llvm.FPExtOp(1)\n"
                                                            "    op.operation.attributes['flags'] = flags\n")
     # An annotation with a value is an assignment like any other.
     assert runtime_patching_sites(kernel + "kernel: object = None\nkernel._func.__name__ = 'x'\n") \
         == {"assigns kernel._func.__name__": 1}
+
+
+@pytest.mark.parametrize("store", [
+    # Not a method's first parameter: a plain function, a module-level name, a second parameter.
+    "def swap(self, f):\n    self._func = f\n",
+    "self = kernel\nself._func = print\n",
+    "class Launcher:\n    def swap(self, other, f):\n        other._func = f\n",
+    # The parameter of a decorated function is whatever the decorator passes.
+    "class Launcher:\n    @staticmethod\n    def swap(self, f):\n        self._func = f\n",
+    # The method binds the name again, here or from a function inside it.
+    "class Launcher:\n    def swap(self, f):\n        self = kernel\n        self._func = f\n",
+    "class Launcher:\n    def swap(self, f):\n        def inner():\n            nonlocal self\n            self = kernel\n"
+    "        inner()\n        self._func = f\n",
+    # A function inside the method with a parameter of the same name.
+    "class Launcher:\n    def swap(self, f):\n        def inner(self):\n            self._func = f\n        inner(kernel)\n",
+    # Through the instance, not on it.
+    "class Launcher:\n    def swap(self, f):\n        self.kernel._func = f\n",
+    "class Launcher:\n    def swap(self, f):\n        self.kernels[0]._func = f\n",
+    # A class body is not a method.
+    "class Launcher:\n    self = kernel\n    self._func = print\n",
+])
+def test_a_store_that_is_not_on_a_methods_own_instance_counts_the_label(store):
+    source = FLYDSL + "@flyc.kernel\ndef kernel(a):\n    pass\n" + store + "kernel._func.__name__ = 'x'\n"
+    assert runtime_patching_sites(source).get("assigns kernel._func.__name__") == 1
 
 
 def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():

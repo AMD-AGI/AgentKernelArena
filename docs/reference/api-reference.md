@@ -535,6 +535,9 @@ rule does: the group's total and average score then mix two scales. The same
 file counts the tasks of each group by the budget their agents searched under
 (`measurement_groups.<kind>.agent_budgets`: `modes`, `time_limits_s` and
 `output_token_limits`; a task whose agent was never launched is not counted).
+It also lists, per task, the roofline version of each task scored by roofline
+progress (`roofline_versions`) and the digest of the package the task ran from
+(`task_packages`), each `null` where no record names it.
 
 For an A/B pair, compare completed run directories with:
 
@@ -550,7 +553,12 @@ searched under a different [budget](../how-to/agents.md#agent-budgets) (mode,
 agent time limit or output-token limit, compared within each measurement
 group): a longer search finds more, so neither the scores nor the speedups of
 such runs are like for like, and no line of the comparison, overall or per task
-type, is marked as better or worse.
+type, is marked as better or worse. The same holds when a task of both runs
+came from two task packages, or a report names no package for it: the task's
+instructions or checks changed between the runs. A score difference is not
+marked either when a task of both runs was scored against two roofline
+versions, or a report names no version for a task it scored by roofline
+progress.
 
 ## Agent registry
 
