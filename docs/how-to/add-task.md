@@ -614,7 +614,9 @@ roofline's times, or figures they follow from, in `README.md`, `task.yaml`,
 `workloads.json`, `workload_evidence.json` or the sources. A rate of the
 device is such a figure (a bandwidth in TB/s, an arithmetic rate in TFLOP/s),
 a measured one included: the estimate is the operator's work at the rates the
-device sustains. Give the work of a case and measured times instead. Where a
+device sustains. Give the work of a case and measured times instead; an
+estimate of a case's time that equals a time of the roofline at the digits it
+is written with is refused as well. Where a
 measured time happens to agree with a time of the roofline to four digits,
 record it with its source in `MEASURED` of
 `tests/test_task_readmes_hide_roofline.py` instead of rounding it.

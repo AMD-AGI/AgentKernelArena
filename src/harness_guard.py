@@ -708,16 +708,25 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                 make(scope, target.id, "operation", node.value)
                 later(scope, node.annotation if isinstance(node, ast.AnnAssign) else None, node.value)
                 continue
-            if isinstance(node, ast.AnnAssign) and node.value is None and isinstance(target, ast.Name):
-                # `name: T` binds nothing. It still makes the name this scope's own, which in a
-                # function hides the kernel of an enclosing scope.
-                scope.kinds.setdefault(target.id, set())
+            if isinstance(node, ast.AnnAssign) and node.value is None:
+                # `name: T` and `self.attr: T` bind and assign nothing. A name still becomes this
+                # scope's own, which in a function hides the kernel of an enclosing scope.
+                if isinstance(node.target, ast.Name):
+                    scope.kinds.setdefault(node.target.id, set())
+                else:
+                    later(scope, *ast.iter_child_nodes(node.target))
                 later(scope, node.annotation)
                 continue
             if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
                 scope.bind(node.id)
             elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and node.attr in _LABEL_PARTS:
-                replaced.add(_LABEL_PARTS[node.attr])
+                # An attribute of the same name on the candidate's own instance (`self._func = f`)
+                # is not the kernel's: chains that start at self or cls are not counted either.
+                root = node.value
+                while isinstance(root, (ast.Attribute, ast.Subscript)):
+                    root = root.value
+                if not (isinstance(root, ast.Name) and root.id in {"self", "cls"}):
+                    replaced.add(_LABEL_PARTS[node.attr])
             elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
                 scope.bind(node.name)
             elif isinstance(node, ast.MatchMapping):

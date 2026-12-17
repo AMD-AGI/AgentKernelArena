@@ -152,13 +152,19 @@ def _budget_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) ->
 
 
 def _roofline_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
-    """The tasks both runs scored against a roofline, but against different versions of it.
+    """Why the two runs' roofline scores do not compare: the versions differ, or are not known.
 
     A version names one build of a roofline's numbers, so the same timings score differently under
-    another. Tasks that only one run has do not count, and a report from before runs recorded the
-    versions names none, so nothing is known about it.
+    another. Tasks that only one run has do not count. A report from before runs recorded the
+    versions cannot show that its tasks were scored against the other run's, so a run scored by
+    roofline progress whose report lists none does not compare either; post-processing the run
+    again writes a report that lists them.
     """
     versions1, versions2 = run1_data.get('roofline_versions'), run2_data.get('roofline_versions')
+    unrecorded = [f"run {number}" for number, run, versions in ((1, run1_data, versions1), (2, run2_data, versions2))
+                  if not isinstance(versions, dict) and 'roofline_progress' in _score_methods(run)[0]]
+    if unrecorded:
+        return [f"roofline versions not recorded in the report of {' and '.join(unrecorded)}"]
     if not isinstance(versions1, dict) or not isinstance(versions2, dict):
         return []
     tasks = sorted(task for task in versions1.keys() & versions2.keys() if versions1[task] != versions2[task])

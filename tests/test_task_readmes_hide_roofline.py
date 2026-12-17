@@ -2,8 +2,8 @@
 
 It does not name the roofline, state a time of the task's ``roofline.json``, compute a time from the
 device's peak rates (the roofline's own formula) or call a figure a limit. An estimate of the
-baseline's time that names no rate is not covered. Reads every task README and the ``roofline.json``
-beside it; nothing is run.
+baseline's time that names no rate is refused only where it equals a time of the roofline at the
+digits it is written with. Reads every task README and the ``roofline.json`` beside it; nothing is run.
 """
 from __future__ import annotations
 
@@ -16,6 +16,9 @@ TASKS = ROOT / "tasks"
 READMES = sorted(TASKS.glob("**/README.md"))
 TIME = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(us|µs|μs|ms)\b")
 KEYS = ("estimate_us", "bound_us")
+SENTENCE = re.compile(r"(?<=[.;])\s+|\n\s*\n")
+# The first time of a range: "10 to 12 us", "15-30 us".
+RANGE_START = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:-|to|/|\.\.)\s*(?=\d+(?:\.\d+)?\s*(us|µs|μs|ms)\b)")
 # "bytes / 4.5 TB/s + flops at 2 PFLOP/s + 4 us": a time at the device's peak bandwidth or matrix rate.
 # A measured rate is refused as well: the estimate is the operator's work at the rates the device sustains.
 DEVICE_RATE = re.compile(r"\d\s*[TG]B/s|[PTG]FLOP/s|[PTG]FLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
@@ -65,6 +68,33 @@ def _quoted_roofline_times(text: str, roofline: dict, measured: frozenset[str] =
     return strong.union(*weak.values()) if strong or len(weak) >= 2 else set()
 
 
+def _estimated_roofline_times(text: str, roofline: dict) -> set[str]:
+    """The roofline times that an estimate in ``text`` equals at the digits it is written with.
+
+    An estimate is a time of two or more significant digits in a sentence that says "estimate",
+    unless "measured" comes right before the time. Authors estimated a case's time from its bytes
+    and FLOPs before QA measured it, with much the same arithmetic as the roofline's, so such a
+    figure can be the hidden value. ``10 us`` is the timing floor and is not an estimate.
+    """
+    values = {f"{case}.{key}": float(entry[key]) for case, entry in roofline.get("cases", {}).items()
+              for key in KEYS if isinstance(entry.get(key), (int, float))}
+    stated = set()
+    for sentence in SENTENCE.split(text):
+        if not re.search("estimat", sentence, re.I):
+            continue
+        for match in [*TIME.finditer(sentence), *RANGE_START.finditer(sentence)]:
+            number, unit = match.groups()
+            before = sentence[max(0, match.start() - 40):match.start()].lower()
+            if "measur" in before and "estimat" not in before.rsplit("measur", 1)[1]:
+                continue
+            whole, _, fraction = number.partition(".")
+            if len((whole + fraction).lstrip("0")) < 2 or (number == "10" and unit != "ms"):
+                continue
+            scale = 1000.0 if unit == "ms" else 1.0
+            stated.update(name for name, value in values.items() if f"{value / scale:.{len(fraction)}f}" == number)
+    return stated
+
+
 def test_the_task_readmes_are_found():
     assert len(READMES) > 400
 
@@ -81,6 +111,17 @@ def test_no_task_readme_states_a_time_of_its_own_roofline():
         if roofline.is_file():
             times = _quoted_roofline_times(readme.read_text(encoding="utf-8"), json.loads(roofline.read_text()),
                                            MEASURED.get(_task(readme), frozenset()))
+            if times:
+                stated[_task(readme)] = sorted(times)
+    assert stated == {}
+
+
+def test_no_task_readme_estimates_a_time_of_its_own_roofline():
+    stated = {}
+    for readme in READMES:
+        roofline = readme.parent / "roofline.json"
+        if roofline.is_file():
+            times = _estimated_roofline_times(readme.read_text(encoding="utf-8"), json.loads(roofline.read_text()))
             if times:
                 stated[_task(readme)] = sorted(times)
     assert stated == {}
@@ -143,6 +184,17 @@ def test_a_stated_roofline_time_is_recognised():
     assert _quoted_roofline_times("the baseline measured 4.71 us", shared) == set()
     assert _quoted_roofline_times("from 2.10 us to 4.71 us", shared) == {
         "l1024.bound_us", "l1024.estimate_us", "l16384.estimate_us"}
+    # An estimate needs only two digits: it was made with the roofline's own arithmetic.
+    assert _estimated_roofline_times("the smallest case (M = 64, estimated about 14 us) is tight", roofline) == {
+        "m64.estimate_us"}
+    assert _estimated_roofline_times("the smallest case is estimated at 6.0 to 12 us", roofline) == {"m64.bound_us"}
+    assert _estimated_roofline_times("estimated at about 1.0 ms for the largest case", roofline) == {
+        "m4096.estimate_us", "m4096.bound_us"}
+    # A measurement beside an estimate, the timing floor and a time that no value rounds to are not.
+    assert _estimated_roofline_times("is estimated above 10 us (upstream measures 13.6 to 14 us there)", roofline) == set()
+    assert _estimated_roofline_times("The baseline takes 14 us. The largest case is estimated at 2 ms.", roofline) == set()
+    assert _estimated_roofline_times("upstream measured 9 us, so the case is estimated at 14 us", roofline) == {
+        "m64.estimate_us"}
     close = {"cases": {"m256": {"estimate_us": 12.9832, "bound_us": 5.2}, "m512": {"estimate_us": 12.9999, "bound_us": 6.6}}}
     assert _quoted_roofline_times("the baseline measured 13.0 us, and 13.0 us again", close) == set()
     assert _quoted_roofline_times("about 14 us, 6.0 us and 1000 us", roofline) == set()

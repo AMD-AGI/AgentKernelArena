@@ -211,6 +211,12 @@ def test_a_bare_annotation_binds_nothing_but_makes_the_name_local():
     # In a function it makes the name local, so the label there is not on the module's kernel.
     assert runtime_patching_sites(kernel + "def relabel():\n    kernel: object\n    kernel._func.__name__ = 'x'\n") \
         == {"assigns kernel._func.__name__": 1}
+    # An annotated attribute writes nothing, and an attribute of the candidate's own instance is not the kernel's.
+    own_class = ("class Launcher:\n    _func: object\n    def __init__(self, f, name):\n        self._func: object\n"
+                 "        self._func = f\n        self.operation = name\n        self.plan.operation = name\n")
+    assert not runtime_patching_sites(kernel + own_class + "kernel._func.__name__ = 'x'\n")
+    assert not runtime_patching_sites(FLYDSL + own_class + "def build(flags):\n    op = llvm.FPExtOp(1)\n"
+                                                           "    op.operation.attributes['flags'] = flags\n")
     # An annotation with a value is an assignment like any other.
     assert runtime_patching_sites(kernel + "kernel: object = None\nkernel._func.__name__ = 'x'\n") \
         == {"assigns kernel._func.__name__": 1}

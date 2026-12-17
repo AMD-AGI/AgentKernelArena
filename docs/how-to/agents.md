@@ -881,8 +881,10 @@ The comparison says when the two runs differ in scoring method, in the
 against, or in the budget their agents searched under (mode, agent time limit,
 output-token limit, compared within each measurement group). Where the methods
 or roofline versions differ it does not mark the score difference as better or
-worse; where the budgets differ it marks no line, the speedups, pass rates and
-per-type breakdown included.
+worse, nor where a run scored by roofline progress has a report from before
+the versions were recorded (post-process that run again to record them); where
+the budgets differ it marks no line, the speedups, pass rates and per-type
+breakdown included.
 
 The resulting `task_result.yaml` files expose compilation, correctness, timing,
 speedup, and score fields that an external RL system can consume as reward

@@ -24,5 +24,5 @@ indexer and the ROCm AITER sparse-MLA backend, and `unpack_seq_triton` reverses 
   kernel pads every output tile and then overwrites valid rows (two stores), which is what is shipped.
 - **Workloads.** Total tokens from 2048 to 262144 (128x) are timed; token counts below 2048 are expected to
   run below the 10 us floor and are correctness-only, together with the boundary cases (1, 3, 37, 1000).
-  Estimated baseline time at 2048 tokens: roughly 10 to 20 us (about 17 MB read and 25 MB written
-  twice); this is the case closest to the floor on MI355X.
+  The 2048-token case moves about 17 MB in and 25 MB out, written
+  twice; this is the case closest to the floor on MI355X.

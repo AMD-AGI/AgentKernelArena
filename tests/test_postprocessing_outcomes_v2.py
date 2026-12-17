@@ -177,9 +177,9 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
         return next(line for line in compare_overall(run1, run2) if line.startswith("Average Score")).split()[-1]
 
     earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}}
-    priced = {"overall": {"average_score": 0.4},
+    priced = {"overall": {"average_score": 0.4}, "roofline_versions": {"gemm/x": "build.1"},
               "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
-    faster = {"overall": {"average_score": 0.6},
+    faster = {"overall": {"average_score": 0.6}, "roofline_versions": {"gemm/x": "build.1"},
               "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
     note, = notes(earlier, priced)
     assert "run 1: speedup; run 2: roofline_progress" in note and "mixes" not in note
@@ -280,8 +280,14 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
     # Tasks that only one run has say nothing about the tasks both have.
     other_tasks = report(0.6, {"gemm/x": "build.1", "moe/w": "build.9"})
     assert not notes(older, other_tasks) and marks(older, other_tasks) == "↑"
-    # A report from before runs recorded the versions: nothing is known, nothing is flagged.
-    assert not notes(older, report(0.6)) and not notes(report(0.4), rebuilt)
+    # A report from before runs recorded the versions cannot show what its tasks were scored against.
+    note, = notes(older, report(0.6))
+    assert "roofline versions not recorded in the report of run 2" in note and marks(older, report(0.6)) != "↑"
+    note, = notes(report(0.4), report(0.6))
+    assert "the report of run 1 and run 2" in note
+    # A run scored by speedup has no roofline to name.
+    by_speedup = {"overall": {"average_score": 0.4}, "measurement_groups": {"kernel": {"score_methods": {"speedup": 2}}}}
+    assert not notes(by_speedup, {**by_speedup, "overall": {"average_score": 0.6}})
 
 
 def test_reports_say_why_each_search_ended_and_what_it_used(tmp_path):

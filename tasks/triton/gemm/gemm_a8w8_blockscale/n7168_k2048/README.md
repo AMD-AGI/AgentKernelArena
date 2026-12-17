@@ -33,6 +33,6 @@ lacks. The FlyDSL kernel remains reachable as a candidate language. Upstream low
 gfx950 for Triton releases before 3.7 (a compiler bug in the AMD buffer-ops conversion); the baseline keeps that
 guard. The upstream kernel calls `remap_xcd(pid, GRID_MN)` without using the result (a no-op); it is kept unchanged.
 
-**GPU audit risks.** The smallest performance case (512 tokens) is estimated at about 10-12 us and may be dropped
+**GPU audit risks.** The smallest performance case (512 tokens) is estimated close to the 10 us floor and may be dropped
 if the baseline measures under 10 us; the 65536-token case writes 0.94 GB of bfloat16 and compares against a
 3.8 GB float64 reference.

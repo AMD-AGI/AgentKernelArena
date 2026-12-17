@@ -67,7 +67,7 @@ intermediate is left to candidates.
   reference. The `tl.dot` float32 IEEE path on gfx950 and the compile time of the 64-load
   unrolled pool kernel are unverified.
 - `b32_h32_w32` is estimated at about 25 us, and the other correctness-only cases are estimated
-  below 15 us.
+  to be shorter.
 - The largest case, `b128_h224_w224`, allocates a 5.6 GB intermediate. Its input is 1.2 GB, held
   in several copies by the evaluator.
 - The float64 reference uses PyTorch's native GPU `conv3d` path, because MIOpen has no float64

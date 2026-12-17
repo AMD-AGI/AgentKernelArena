@@ -95,16 +95,20 @@ This topic summarizes the features available in each AgentKernelArena release. F
   version. A run report now lists the roofline version of each task
   (`roofline_versions` in `task_type_breakdown.json`), and `compare_runs.py`
   marks no score difference as better or worse when a task of both runs was
-  scored against different versions. The package digests of these tasks
-  change, so their earlier QA reports are stale.
+  scored against different versions, or when the report of a run scored by
+  roofline progress does not list them (post-process an earlier run again to
+  record them). The package digests of these tasks change, so their earlier
+  QA reports are stale.
 - Task READMEs no longer state a roofline time or a figure it follows from.
-  The READMEs of 120 tasks gave the time of a case at the device's peak
+  The READMEs of 124 tasks gave the time of a case at the device's peak
   bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
-  time, said how far the baseline is from it, or estimated the baseline's time
-  from its bytes at an assumed read rate; an agent reads the README, so
+  time, said how far the baseline is from it, estimated the baseline's time
+  from its bytes at an assumed read rate, or gave an estimate that equals a
+  time of the task's roofline; an agent reads the README, so
   each of these gave away what hiding the roofline withholds. The work of a
   case, measured baseline times and which cases are timed are kept, and a
-  test now refuses a stated limit or device rate. The workload evidence of
+  test now refuses a stated limit, a device rate and an estimated time that
+  equals a roofline time at the digits it is written with. The workload evidence of
   three multi-GPU tasks, which the workspace also receives, no longer names a
   read rate or a time estimated from one. The
   prompt of these tasks changes: compare their scores only between runs with
@@ -125,9 +129,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   binding there. The same lines on a parameter, an imported name, an alias or
   the result of any other call, in a class body or in a file with a star
   import, through a name the file imports anywhere, a kernel name in a file
-  that assigns any `_func` attribute, an operation attribute in a file that
-  assigns any `operation` attribute, deletions and every other assignment
-  through an attribute chain are still counted. The count stays a check on
+  that assigns a `_func` attribute of anything but its own instance (`self`,
+  `cls`), an operation attribute in a file that assigns an `operation`
+  attribute of anything but its own instance, deletions and every other
+  assignment through an attribute chain are still counted. A bare annotation
+  (`kernel: object`) assigns nothing and changes none of this. The count stays a check on
   chains written out in one statement, as before, and not a sandbox. A
   resumed session counts the starting file's sites again with the current
   rule instead of using the counts it saved.

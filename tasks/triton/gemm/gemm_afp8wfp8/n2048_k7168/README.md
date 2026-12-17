@@ -26,7 +26,7 @@ JSON lookup was already removed in the old task and is not part of this baseline
 launcher is `stride_ck` passed as `out.stride(0)` instead of 0 (unused without split-K). `tl.dot_scaled` exists only on
 gfx950, hence `required_arch: [gfx950]`.
 
-**GPU audit risks.** The lowest performance case (M = 512, estimated about 11 us) is close to the 10 us floor; if the
+**GPU audit risks.** The lowest performance case (M = 512) is estimated close to the 10 us floor; if the
 audit measures it below, raise the smallest performance case and keep the 100x span (raise the axis maximum
 if needed). The baseline is Triton, so it also satisfies the Triton candidate rules (`run()` does only views,
 `a.view(uint8)` and the weight transpose view). Bitwise differences from the reference come only from fp32 accumulation order.

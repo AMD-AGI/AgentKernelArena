@@ -18,4 +18,4 @@ copy. This departure from the default bound is intentional.
   removed because this scenario is a bfloat16 NHD cache; the launch configuration is vLLM's ROCm one.
 - Workloads: token counts per step from decode (1 token) to batched prefill (409600 tokens); counts
   below 4096 take less than the 10 us timing floor and are correctness-only (the operator moves 8 KB
-  per token). Timing is tight at 4096 tokens (about 11 us estimated).
+  per token). Timing is tight at 4096 tokens (estimated close to the floor).

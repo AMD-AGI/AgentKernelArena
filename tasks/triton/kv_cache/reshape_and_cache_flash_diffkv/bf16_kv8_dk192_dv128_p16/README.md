@@ -19,4 +19,4 @@ default bound is intentional.
   configuration is vLLM's ROCm one.
 - Workloads: token counts per step from decode to batched prefill (409600 tokens); counts below 4096
   take less than the 10 us timing floor and are correctness-only (10 KB moved per token). Timing is
-  tight at 4096 tokens (about 13 us estimated).
+  tight at 4096 tokens (estimated close to the floor).
