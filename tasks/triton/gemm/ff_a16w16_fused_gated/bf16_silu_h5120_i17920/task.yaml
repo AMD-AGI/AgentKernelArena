@@ -1,0 +1,75 @@
+schema_version: 3
+description: >-
+  Fused gated feed-forward block in bfloat16 (Phi-4's SwiGLU MLP, Transformers Phi3MLP), out = (silu(x @ w_gate^T) *
+  (x @ w_up^T)) @ w_down with x [n_tokens, 5120], the stacked gate_up_proj weight w_up [35840, 5120] (gate rows
+  w_up[:17920] over up rows w_up[17920:]) and the down-projection w_down [17920, 5120] (the transpose of
+  down_proj.weight). The output is bfloat16.
+operator: {name: ff_a16w16_fused_gated, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5120, description: Model width.}
+    up_size: {kind: const, value: 35840, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: unit mean square, per-channel scales, 4 outlier channels
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(5120) with a per-row spread, 35 gate rows 32x larger
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(17920), the 35 large units' rows 4x smaller
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path:
+      - aiter/ops/triton/_triton_kernels/gemm/feed_forward/ff_a16w16_fused_gated.py
+      - aiter/ops/triton/gemm/feed_forward/ff_a16w16_fused_gated.py
+      - aiter/ops/triton/_triton_kernels/activation.py
+      - aiter/ops/triton/utils/_triton/pid_preprocessing.py
+      - aiter/ops/triton/utils/gemm_config_utils.py
+      - aiter/ops/triton/configs/gemm/gfx950-FF-A16W16-fused.json
+    license: MIT
+    modifications: >-
+      Kernel unchanged; its two aiter imports now point at the sibling files of the package. pid_preprocessing.py is a
+      verbatim copy. activation.py keeps only _silu_exp2 and _silu of the upstream activation.py. The launcher is reduced
+      to run(): SiLU gate, the stacked up weight passed as the transposed view, the output zero-filled in place (the
+      upstream wrapper allocates it with torch.zeros because the kernel accumulates into it with atomic adds) instead of
+      allocated. The tuned gfx950 JSON became a Python table, selected with the M_LEQ_x / M_GEQ_x / any order and the
+      bounds of the upstream _get_config; this scenario's 128 tokens and more always select its default row (no
+      N=35840, K=5120 specialization exists). The table's M_LEQ_8 row, which needs more shared memory than gfx950 has,
+      maps to its M_LEQ_4 row; no case of this scenario selects either.
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/phi3/modeling_phi3.py
+    license: Apache-2.0
+    modifications: >-
+      Phi3MLP.forward (lines 58-64 of the class at lines 49-64) as a function of the input and the module's two
+      weights, with nn.Linear calls written as F.linear and ACT2FN["silu"] as F.silu. down_proj.weight is passed as
+      the transpose of the task's w_down, and run() copies the result into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00001}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
