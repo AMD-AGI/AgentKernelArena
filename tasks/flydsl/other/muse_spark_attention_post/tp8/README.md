@@ -101,9 +101,9 @@ non-power-of-two boundary; rows 8 is the minimum). Five compiled widths (8, 16, 
 cases on the one var axis need four distinct widths, and the non-power-of-two boundary a fifth, more than the
 two to three the 10-minute budget guidance asks for.
 
-Estimated baseline time per rank (bytes read from HBM plus ~10-15 us of in-kernel hand-offs; the o_proj shard 16.8
-MB, the router 8.4 MB, the pooler 8.4 MB a rank sharded at 8 / 16 rows or 67 MB whole at 32 / 64 rows):
-r8 ~20 us, r16 ~22 us, r32 ~35 us, r64 ~38 us. The 8- and 16-row cases are the closest to the 10 us floor.
+Work of the baseline per rank: bytes read from HBM plus the in-kernel hand-offs; the o_proj shard 16.8
+MB, the router 8.4 MB, the pooler 8.4 MB a rank sharded at 8 / 16 rows or 67 MB whole at 32 / 64 rows.
+The 8- and 16-row cases are the closest to the 10 us floor.
 
 ## Comparison
 

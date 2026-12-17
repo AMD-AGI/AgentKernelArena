@@ -225,6 +225,10 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
      "    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
     (FLYDSL + "def build(other):\n    op = llvm.FPExtOp(1)\n    op.operation = other\n"
      "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    alias = kernel\n"
+     "    alias._func = other\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "def swap(op, other):\n    op.operation = other\ndef build(other):\n    op = llvm.FPExtOp(1)\n"
+     "    swap(op, other)\n    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
     # Rebound from an inner function through a nonlocal declaration.
     (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    def swap():\n"
      "        nonlocal kernel\n        kernel = other\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),

@@ -95,13 +95,15 @@ This topic summarizes the features available in each AgentKernelArena release. F
   version. The package digests of these tasks change, so their earlier QA
   reports are stale.
 - Task READMEs no longer state a roofline time or a figure it follows from.
-  The READMEs of 119 tasks gave the time of a case at the device's peak
+  The READMEs of 120 tasks gave the time of a case at the device's peak
   bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
-  time, or said how far the baseline is from it; an agent reads the README, so
+  time, said how far the baseline is from it, or estimated the baseline's time
+  from its bytes at an assumed read rate; an agent reads the README, so
   each of these gave away what hiding the roofline withholds. The work of a
   case, measured baseline times and which cases are timed are kept, and a
-  test now refuses such figures. The workload evidence of three multi-GPU
-  tasks, which the workspace also receives, no longer names a read rate. The
+  test now refuses a stated limit or device rate. The workload evidence of
+  three multi-GPU tasks, which the workspace also receives, no longer names a
+  read rate or a time estimated from one. The
   prompt of these tasks changes: compare their scores only between runs with
   the same text.
 - The harness guard no longer refuses a FlyDSL candidate for naming its own
@@ -119,16 +121,21 @@ This topic summarizes the features available in each AgentKernelArena release. F
   are looked up in the scope where they are used and must have no other
   binding there. The same lines on a parameter, an imported name, an alias or
   the result of any other call, in a class body or in a file with a star
-  import, through a name the file imports anywhere, after the file has
-  assigned the kernel's `_func` or the operation's `operation`, deletions and
-  every other assignment through an attribute chain are still counted. A
+  import, through a name the file imports anywhere, a kernel name in a file
+  that assigns any `_func` attribute, an operation attribute in a file that
+  assigns any `operation` attribute, deletions and every other assignment
+  through an attribute chain are still counted. The count stays a check on
+  chains written out in one statement, as before, and not a sandbox. A
   resumed session counts the starting file's sites again with the current
   rule instead of using the counts it saved.
-- `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`: the smallest
-  case's `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction
-  admits whole elements, and 0.0001 of the case's 4096 elements admitted
+- `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`:
+  `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction admits
+  whole elements, and 0.0001 of the smallest case's 4096 elements admitted
   none, so one element outside the bound failed a correct kernel, the
-  baseline's own copy included, in about a quarter of the runs.
+  baseline's own copy included, in about a quarter of the runs. A comparison
+  declares one fraction for all cases of an output, so the larger cases admit
+  more elements than before (262 instead of 104 at 256 tokens); every admitted
+  element still has to lie within 16 times the bound.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

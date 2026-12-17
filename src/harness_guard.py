@@ -574,8 +574,9 @@ def _store_targets(node: ast.AST):
 _FLYDSL_KERNEL_DECORATORS = frozenset({"flydsl.compiler.kernel"})
 _FLYDSL_OPERATION_CLASS = re.compile(r"flydsl\._mlir\.dialects\.\w+\.[A-Z]\w*Op")
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
-# The attributes a label goes through. A file that assigns one of them has put another object there.
-_LABEL_PARTS = frozenset({"_func", "operation"})
+# The attribute a label goes through, per kind. A file that assigns it anywhere, through whatever
+# name, may have put another object behind a kernel or an operation it made.
+_LABEL_PARTS = {"_func": "kernel", "operation": "operation"}
 
 
 class _Scope:
@@ -609,7 +610,7 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
     every: list[_Scope] = []
     star: list[ast.AST] = []
     nonlocals: list[tuple[_Scope, str]] = []
-    replaced: list[tuple[_Scope, str]] = []
+    replaced: set[str] = set()
 
     def enter(parent: _Scope | None, kind: str = "function") -> _Scope:
         every.append(_Scope(parent, kind))
@@ -709,9 +710,8 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                 continue
             if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
                 scope.bind(node.id)
-            elif (isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load)
-                  and node.attr in _LABEL_PARTS and isinstance(node.value, ast.Name)):
-                replaced.append((scope, node.value.id))
+            elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and node.attr in _LABEL_PARTS:
+                replaced.add(_LABEL_PARTS[node.attr])
             elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
                 scope.bind(node.name)
             elif isinstance(node, ast.MatchMapping):
@@ -734,21 +734,21 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
             outer = outer.parent
         if outer is not None:
             outer.bind(name)
-    for scope, name in replaced:
-        # `kernel._func = other` or `op.operation = other`: what a label would reach is not what the file made.
-        owner = scope.owner_of(name)
-        if owner is not None:
-            owner.bind(name)
     for scope in every:
         for name, kind, maker in scope.made:
-            # A star import can rebind any name of the module, so with one nothing is known.
-            scope.bind(name, kind if not star and flydsl(scope, kind, maker) else "other")
+            # A star import can rebind any name of the module, so with one nothing is known. Nor is
+            # a kind whose label part the file assigns (`alias._func = other`).
+            known = not star and kind not in replaced and flydsl(scope, kind, maker)
+            scope.bind(name, kind if known else "other")
     return scopes
 
 
 def _labels_own_kernel(target: ast.AST, scope: _Scope | None) -> bool:
     """``kernel._func.__name__`` of a FlyDSL kernel the file defines, or ``op.operation.attributes["key"]``
     of an MLIR operation the file constructed."""
+    # The count is a tripwire for chains spelled out in one statement, not a sandbox:
+    # `t = a.b; t.c = v` was never counted. So the exemption has to keep the spelled-out
+    # forms counted on objects the file did not make, not to prove what an object is.
     # The idioms of the FlyDSL tasks' own baselines. On an object the candidate
     # made itself neither reaches other code, and a renamed kernel or one in a
     # new file is not an addition. Any other receiver (a parameter, an alias,

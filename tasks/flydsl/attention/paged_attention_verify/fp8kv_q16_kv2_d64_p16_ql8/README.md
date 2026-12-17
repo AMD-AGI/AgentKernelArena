@@ -104,7 +104,7 @@ R = 8 at 2049 (short ragged contexts), 25,859 (the step's rows straddle a chunk 
 two-chunk partition, the mask fix's regression case), 16K (near the 10 us floor) and the 1M cap. The production-range span
 exemption is not used: the context axis gives the 100x span.
 
-Estimated baseline time (sgl-amd-mono's own figures for this kernel: ~12 us a task beside its chunks of
+Baseline time from sgl-amd-mono's own figures for this kernel (~12 us a task beside its chunks of
 ~1.8 us; plus ~3 us of merges; the partition is sized so a step has about one task a CTA): 1 chunk a CTA
 at 16K (~17 us, kept correctness-only), 2 at 32K (~19 us), then ~28, 40, 64, 85 and 114 us for R = 1 at
 108K .. 890K, ~58 us for R = 2 at 220K, ~91 and ~310 us for R = 8 at 108K and 426K.

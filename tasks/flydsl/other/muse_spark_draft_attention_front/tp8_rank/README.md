@@ -74,10 +74,10 @@ launches a step), 16 rows, 64 rows. Correctness only: 24 rows (non-power-of-two;
 its 10-minute budget. A var axis whose domain holds at most 16 units of its `multiple_of` (8..64 in steps
 of 8) has no unaligned value, so the unaligned boundary case does not apply.
 
-Estimated baseline time: the W_qkv stream (21 MB)
+Work of the baseline: the W_qkv stream (21 MB)
 starts only after three mailbox hand-offs (the norm statistics, the coefficient partials and their
-reduce); with the launch and the final head stage, ~20-25 us at 8 and 16 rows and ~25-32 us at 64 rows
-(the mailbox partials grow from 3.4 MB to 27 MB). All four performance cases are expected well above the
+reduce), followed by the launch and the final head stage; the mailbox partials grow from 3.4 MB at 8
+rows to 27 MB at 64 rows. All four performance cases are expected well above the
 10 us floor; QA-SPAN-EVIDENCE checks the 8- and 64-row endpoints on MI355X.
 
 ## Comparison
