@@ -207,7 +207,7 @@ value before every call.
 Use the default unless the operator needs another rule; the QA auditor reports
 every departure as a warning that README.md must justify. `k` stays within
 `[1, 8]`; `max_violation_fraction` within `[0, 0.01]`. Tune them per task, never
-globally. Elements admitted by `max_violation_fraction` must still lie within 16 times the bound, so it absorbs accumulation-order outliers, not skipped or zeroed elements. `element_order: any_in_full_rows` compares sorted rows (top-k ids with
+globally. Elements admitted by `max_violation_fraction` must still lie within 16 times the bound, so it absorbs accumulation-order outliers, not skipped or zeroed elements. A fraction admits whole elements, `floor(fraction x elements)` of each output, so a case with fewer than `1 / fraction` elements admits none. When the baseline's own repeated runs differ (atomics, nondeterministic reduction order), size the fraction for the smallest checked output: the evaluator checks every call of every timed sample, so an outlier that a single comparison rarely shows fails many evaluations. `element_order: any_in_full_rows` compares sorted rows (top-k ids with
 ties).
 
 #### Decoded packed outputs
