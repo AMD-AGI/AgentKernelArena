@@ -1,0 +1,36 @@
+# Copyright 2026 the HuggingFace Team. All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Glm5NextTextMLP.forward of huggingface/transformers@e41087b973a6542ad64f341b68ed8991b0318e22,
+# src/transformers/models/glm5_next/modeling_glm5_next.py lines 98-104 (the class is lines 86-104), with the module's
+# weights and GLM-5.3-Flash's swiglu_limit passed in; run() writes the result into the preallocated output.
+from torch.nn import functional as F
+
+SWIGLU_LIMIT = 10.0  # text_config.swiglu_limit of GLM-5.3-Flash
+
+
+def _glm5_next_text_mlp(x, gate_proj_weight, up_proj_weight, down_proj_weight, swiglu_limit):
+    gate = F.linear(x, gate_proj_weight)
+    up = F.linear(x, up_proj_weight)
+    # Key difference using clamping
+    gate = gate.clamp(min=None, max=swiglu_limit)
+    up = up.clamp(min=-swiglu_limit, max=swiglu_limit)
+    return F.linear(F.silu(gate) * up, down_proj_weight)  # ACT2FN["silu"]
+
+
+def run(*, x, w_up, w_down, out):
+    # gate_proj.weight and up_proj.weight are the two halves of the stacked w_up (gate rows first);
+    # down_proj.weight is [hidden, intermediate] and the task stores its transpose.
+    intermediate = w_down.shape[0]
+    out.copy_(_glm5_next_text_mlp(x, w_up[:intermediate], w_up[intermediate:], w_down.t(), SWIGLU_LIMIT))

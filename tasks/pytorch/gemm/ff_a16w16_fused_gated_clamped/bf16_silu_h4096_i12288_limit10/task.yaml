@@ -1,0 +1,57 @@
+schema_version: 3
+description: >-
+  Forward of the GLM-5.3-Flash dense-layer SwiGLU MLP with clamped gate and up projections (Transformers
+  Glm5NextTextMLP, layers 0-2) in bfloat16: out = (silu(min(gate, 10)) * clamp(up, -10, 10)) @ w_down with gate = x @
+  w_up[:12288]^T and up = x @ w_up[12288:]^T, x [n_tokens, 4096], the stacked weight w_up [24576, 4096]
+  (gate_proj.weight over up_proj.weight) and the down-projection w_down [12288, 4096] (the transpose of
+  down_proj.weight). The limit 10 is the config's swiglu_limit; the gate is clamped from above only, up on both
+  sides, before SiLU and the product. No biases. The output is bfloat16.
+operator: {name: ff_a16w16_fused_gated_clamped, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Model width.}
+    up_size: {kind: const, value: 24576, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: channel scales, a mean direction, 4 outlier channels
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(4096) with gate/up row spreads, 96 units' gate and up rows 16x, 24 gate rows 32x
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(12288) with a per-row spread, the large units' rows smaller
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/glm5_next/modeling_glm5_next.py
+    license: Apache-2.0
+    modifications: >-
+      Glm5NextTextMLP.forward (lines 98-104 of the class at lines 86-104) as a function of the input, the module's
+      three weights and its swiglu_limit (GLM-5.3-Flash's 10.0, a constant of the task), with nn.Linear calls written
+      as F.linear and ACT2FN["silu"] as F.silu. gate_proj.weight and up_proj.weight are passed as the two halves of
+      the task's stacked w_up, down_proj.weight as the transpose of the task's w_down, and run() copies the result
+      into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 3, max_violation_fraction: 0.0000125}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
