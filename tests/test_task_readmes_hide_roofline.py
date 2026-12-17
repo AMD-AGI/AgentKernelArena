@@ -52,7 +52,7 @@ def _quoted_roofline_times(text: str, roofline: dict) -> set[str]:
         scale = 1000.0 if unit == "ms" else 1.0
         stated = {name for name, value in values.items() if f"{value / scale:.{len(fraction)}f}" == number}
         (strong if len(digits) >= 4 else weak).update(stated)
-    return strong | weak if strong or len(weak) >= 2 else set()
+    return strong | weak if strong or len({values[name] for name in weak}) >= 2 else set()
 
 
 def test_the_task_readmes_are_found():
@@ -106,4 +106,8 @@ def test_a_stated_roofline_time_is_recognised():
     assert _quoted_roofline_times("from 6.05 us to 983 us", roofline) == {"m64.bound_us", "m4096.bound_us"}
     # One three-digit agreement, a coarser figure and a round number are not quotations.
     assert _quoted_roofline_times("the baseline measured 6.05 us", roofline) == set()
+    shared = {"cases": {"l1024": {"estimate_us": 4.7053, "bound_us": 2.1}, "l16384": {"estimate_us": 4.7053, "bound_us": 2.3}}}
+    assert _quoted_roofline_times("the baseline measured 4.71 us", shared) == set()
+    assert _quoted_roofline_times("from 2.10 us to 4.71 us", shared) == {
+        "l1024.bound_us", "l1024.estimate_us", "l16384.estimate_us"}
     assert _quoted_roofline_times("about 14 us, 6.0 us and 1000 us", roofline) == set()

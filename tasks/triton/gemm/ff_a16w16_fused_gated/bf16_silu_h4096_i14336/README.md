@@ -101,7 +101,9 @@ evaluations. On MI355X, a baseline copy checked against a baseline run (the eval
 each) had one element over the bound in about 0.1% of the `t1` checks, at most 1.16x the bound, and never two. The
 earlier fraction of 1e-4 admitted no element at `t1`, so the unmodified baseline failed that case in a large share of
 evaluations. The larger cases had one to four such elements per check (at most 1.57x the bound), all admitted at either
-fraction. At 2.5e-4, `t1` admits 1 element, `t4` 4 and `t256` 262. In the simulation above, the two controls violate 12x
+fraction. At 2.5e-4, `t1` admits 1 element, `t4` 4 and `t256` 262. A comparison declares one fraction for an output, the
+same for every case, so the larger cases admit more elements than they have needed; every admitted element still has
+to lie within 16x the bound. In the simulation above, the two controls violate 12x
 (`fp8_rounded`) and 188x (`shifted_16_ulp`) the admitted fraction. Results from earlier revisions of this task, which
 could reject a correct candidate at `t1`, are not comparable.
 
