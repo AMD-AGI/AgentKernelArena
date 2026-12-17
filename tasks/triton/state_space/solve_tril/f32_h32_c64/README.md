@@ -31,9 +31,8 @@ the matrix and are ignored.
   precision (a 1-token case would otherwise be all zeros, and about 51% of a full chunk is on or above
   the diagonal) and so that an implementation that reads those entries instead of ignoring them fails.
 - **Workloads.** 4096 to 409600 tokens (100x span). Traffic is 16 KB per token (8 KB read, 8 KB written)
-  so the smallest case is about 67 MB, an estimated 19 us at the bandwidth roofline, above the 10 us
-  floor; the serial forward substitution makes the baseline slower still (57 us to 3.8 ms measured on
-  MI355X). Token counts 1, 65, 100 and 1000 (partial chunks) are correctness-only. The largest case
+  so the smallest case is about 67 MB; the baseline's serial forward substitution takes 57 us to 3.8 ms
+  (measured on MI355X). Token counts 1, 65, 100 and 1000 (partial chunks) are correctness-only. The largest case
   has about 3.4 GB of input and 6.7 GB of float64 reference output; the CPU pre-check skips it.
 - **Comparison.** Reference float64 `solve_triangular` per chunk. `out` uses `sqnr` with
   `min_db: 135`, an override of the default `baseline_relative` (justified below).

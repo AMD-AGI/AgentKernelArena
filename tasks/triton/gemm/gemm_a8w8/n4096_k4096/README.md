@@ -29,8 +29,7 @@ the baseline.
 
 ## Estimated timing
 
-Performance cases start at `m = 512`, estimated at about 9 to 12 us on the roofline model; the real Triton
-kernel is expected to be slower. Smaller shapes are correctness-only. Not measured on GPU.
+Performance cases start at `m = 512`. Smaller shapes are correctness-only. Not measured on GPU.
 
 ## Risks for the GPU audit
 

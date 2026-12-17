@@ -53,9 +53,8 @@ cases), 100 (unaligned decode batch), 1000 and 3000 (unaligned chunks, the latte
 **Timing.** Per token the operator moves about 195 KB (q_nope 32 KB, q_pe 16 KB, q_out 147 KB) plus 8.4 MB of
 weights per launch, but the real cost has a large fixed part: measured baseline medians on MI355X (cold-cache CUDA
 graph) were 80.5 us at 192 tokens, 104 us at 256, 126 us at 512, 240 us
-at 1024, 466 us at 2048, 927 us at 4096, 1855 us at 8192 and 5746 us at 25600. The roofline (about 10 us at 96 tokens)
-underestimates small batches badly, so 64 tokens are estimated at 30 to 60 us, 128 at about 70 us, and 6400 at about
-1.45 ms (scaled from 4096 and 8192).
+at 1024, 466 us at 2048, 927 us at 4096, 1855 us at 8192 and 5746 us at 25600. From those, 64 tokens are estimated
+at 30 to 60 us, 128 at about 70 us, and 6400 at about 1.45 ms (scaled from 4096 and 8192).
 
 **Memory sizing.** The harness keeps the float64 reference of every checked tensor and about ten float64
 comparison temporaries of the same size, in addition to the baseline and candidate outputs. `q_out` dominates:

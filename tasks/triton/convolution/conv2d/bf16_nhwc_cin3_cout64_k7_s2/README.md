@@ -41,9 +41,8 @@ the measured candidate-correctness rate described below.
 
 (The output-element column counts batch x ceil(H/2) x ceil(W/2) x 64.)
 
-The stem moves about 38 bytes per input pixel and 4.7 kFLOP per input pixel, so it is bandwidth-bound in principle, but
-the measured times follow about 13 us + 38.6 us per million pixels, well above the bandwidth roofline of about 8.4 us per
-million: the 3-channel NHWC gathers and per-element index decoding of the general kernel dominate. Because one stem layer
+The stem moves about 38 bytes per input pixel and 4.7 kFLOP per input pixel. The measured times follow about
+13 us + 38.6 us per million pixels: the 3-channel NHWC gathers and per-element index decoding of the general kernel dominate. Because one stem layer
 needs a very large amount of work to span 100x, the largest cases are detection-sized batches, an offline-throughput
 scenario rather than a latency one. A single 224x224 image (about 15 us by the fit, but a one-image case) and the odd or
 ragged sizes (17x33, 31x47, 100x75, 223x225, batch 3, 5, 7) are correctness-only.
