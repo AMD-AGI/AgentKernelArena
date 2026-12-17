@@ -171,6 +171,14 @@ def test_labelling_an_own_kernel_or_operation_is_not_runtime_patching(label, sta
     # A comprehension's loop variable is its own, also when it reuses the kernel's name in the kernel's scope.
     assert not runtime_patching_sites(source.replace("    return launch\n",
                                                      "    names = [kernel for kernel in value]\n    return launch\n"))
+    # An import under the decorator's or the constructor's name in a scope that code here cannot see.
+    assert not runtime_patching_sites(source + "def other():\n    import mod as llvm\n    from pkg import flyc\n"
+                                               "    return llvm, flyc\n")
+
+
+def test_an_annotated_operation_is_an_own_operation():
+    assert not runtime_patching_sites(FLYDSL + "def build(flags):\n    product: object = llvm.FPExtOp(1)\n"
+                                               "    product.operation.attributes['fastmathFlags'] = flags\n")
 
 
 def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
@@ -201,6 +209,20 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
      "    def kernel():\n        pass\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
     ("from . import flyc\n@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n",
      "assigns kernel._func.__name__"),
+    ("import flydsl.compiler as flyc\nimport mod as flyc\n@flyc.kernel\ndef kernel():\n    pass\n"
+     "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # A star import can rebind the kernel's name.
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nfrom pkg import *\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    # A class body finds a name it binds later in the module, so nothing in a class body is exempt.
+    (FLYDSL + "from pkg import kernel\nclass Launcher:\n    kernel._func.__name__ = 'x'\n    @flyc.kernel\n"
+     "    def kernel():\n        pass\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "class Launcher:\n    @flyc.kernel\n    def kernel():\n        pass\n"
+     "    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nclass Launcher:\n    kernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    (FLYDSL + "class Launcher:\n    op = llvm.FPExtOp(1)\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
     # Under a second decorator the name is what that decorator returned.
     (FLYDSL + "import mod\n@mod.wrap\n@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n",
      "assigns kernel._func.__name__"),

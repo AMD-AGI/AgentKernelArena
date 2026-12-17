@@ -579,57 +579,68 @@ class _Scope:
     """One lexical scope and how it binds each of its names: "import", "kernel", "operation" or "other"."""
 
     def __init__(self, parent: "_Scope | None" = None, kind: str = "function"):
-        self.parent, self.kind, self.kinds, self.made = parent, kind, {}, []
+        self.parent, self.kind, self.kinds, self.imports, self.made = parent, kind, {}, {}, []
 
     def bind(self, name: str | None, kind: str = "other") -> None:
         if name:
             self.kinds.setdefault(name, set()).add(kind)
 
-    def kinds_of(self, name: str) -> set[str]:
-        """The bindings of ``name`` in the scope where code of this scope finds it."""
+    def owner_of(self, name: str) -> "_Scope | None":
+        """The scope where code of this scope finds ``name``."""
         scope, first = self, True
         while scope is not None:
             # A class body's names are not visible from the scopes inside it.
             if name in scope.kinds and (first or scope.kind != "class"):
-                return scope.kinds[name]
+                return scope
             scope, first = scope.parent, False
-        return set()
+        return None
+
+    def kinds_of(self, name: str) -> set[str]:
+        owner = self.owner_of(name)
+        return owner.kinds[name] if owner is not None else set()
 
 
-def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Scope]:
+def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
     """The scope of every assignment and deletion in ``tree``, keyed by ``id`` of the statement."""
     scopes: dict[int, _Scope] = {}
     every: list[_Scope] = []
-    imported: dict[str, set[str]] = {}
+    star: list[ast.AST] = []
 
     def enter(parent: _Scope | None, kind: str = "function") -> _Scope:
         every.append(_Scope(parent, kind))
         return every[-1]
 
-    def flydsl_root(expression: ast.AST, names) -> str | None:
-        """The name ``expression`` starts at when the file's imports spell it as one of ``names``."""
-        if isinstance(expression, ast.Call):
-            expression = expression.func
-        qualified = _qualified_import(expression, bindings) or ""
-        if not (qualified in names if isinstance(names, frozenset) else qualified.startswith(names)):
-            return None
-        while isinstance(expression, ast.Attribute):
-            expression = expression.value
-        return expression.id
-
-    def make(scope: _Scope, name: str, kind: str, root: str) -> None:
-        # Decided after the walk, when every binding of ``root`` is known.
+    def make(scope: _Scope, name: str, kind: str, maker: ast.AST) -> None:
+        # Decided after the walk, when every binding of the name ``maker`` starts at is known.
         scope.kinds.setdefault(name, set())
-        scope.made.append((name, kind, root))
+        scope.made.append((name, kind, maker))
+
+    def flydsl(scope: _Scope, kind: str, maker: ast.AST) -> bool:
+        """Whether ``maker`` is FlyDSL's kernel decorator or one of its operation constructors."""
+        if isinstance(maker, ast.Call):
+            maker = maker.func
+        root = maker
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name):
+            return False
+        # The name it starts at has to be, in the scope that code here finds it in, an import and
+        # nothing else, and of one thing. Imports under that name in other scopes do not matter.
+        owner = scope.owner_of(root.id)
+        if owner is None or owner.kinds[root.id] != {"import"} or len(owner.imports.get(root.id, ())) != 1:
+            return False
+        qualified = _qualified_import(maker, {root.id: next(iter(owner.imports[root.id]))}) or ""
+        if kind == "kernel":
+            return qualified in _FLYDSL_KERNEL_DECORATORS
+        return qualified.startswith(_FLYDSL_OPERATION_MODULES)
 
     def visit(node: ast.AST, scope: _Scope) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             if not isinstance(node, ast.Lambda):
-                # Under a second decorator the name is whatever that one returned.
-                root = (flydsl_root(node.decorator_list[0], _FLYDSL_KERNEL_DECORATORS)
-                        if len(node.decorator_list) == 1 else None)
-                if root:
-                    make(scope, node.name, "kernel", root)
+                # Under a second decorator the name is whatever that one returned. A class body
+                # looks names up as it runs, so what it makes is never taken as known.
+                if len(node.decorator_list) == 1 and scope.kind != "class":
+                    make(scope, node.name, "kernel", node.decorator_list[0])
                 else:
                     scope.bind(node.name)
                 for item in [*node.decorator_list, node.returns]:
@@ -680,22 +691,29 @@ def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Sco
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             resolved = _import_bindings(ast.Module(body=[node], type_ignores=[]))
             for alias in node.names:
+                if alias.name == "*":
+                    star.append(node)
+                    continue
                 name = alias.asname or alias.name.split(".")[0]
                 if name in resolved:
                     scope.bind(name, "import")
-                    imported.setdefault(name, set()).add(resolved[name])
+                    scope.imports.setdefault(name, set()).add(resolved[name])
                 else:
                     scope.bind(name)
             return
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
             scopes[id(node)] = scope
-        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-                and isinstance(node.value, ast.Call)):
-            root = flydsl_root(node.value, _FLYDSL_OPERATION_MODULES)
-            if root:
-                make(scope, node.targets[0].id, "operation", root)
-                visit(node.value, scope)
-                return
+        target = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+        elif isinstance(node, ast.AnnAssign) and node.simple:
+            target = node.target
+        if isinstance(target, ast.Name) and isinstance(node.value, ast.Call) and scope.kind != "class":
+            make(scope, target.id, "operation", node.value)
+            if isinstance(node, ast.AnnAssign):
+                visit(node.annotation, scope)
+            visit(node.value, scope)
+            return
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             scope.bind(node.id)
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
@@ -714,11 +732,9 @@ def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Sco
 
     visit(tree, enter(None))
     for scope in every:
-        for name, kind, root in scope.made:
-            # The decorator or constructor is FlyDSL's only when the name it starts at is, where it is
-            # used, an import and nothing else, and the file imports one thing under that name.
-            known = scope.kinds_of(root) == {"import"} and len(imported.get(root, ())) == 1
-            scope.bind(name, kind if known else "other")
+        for name, kind, maker in scope.made:
+            # A star import can rebind any name of the module, so with one nothing is known.
+            scope.bind(name, kind if not star and flydsl(scope, kind, maker) else "other")
     return scopes
 
 
@@ -741,7 +757,9 @@ def _labels_own_kernel(target: ast.AST, scope: _Scope | None) -> bool:
         if not isinstance(chain, ast.Attribute) or chain.attr != attribute:
             return False
         chain = chain.value
-    return isinstance(chain, ast.Name) and scope is not None and scope.kinds_of(chain.id) == {kind}
+    # A class body finds a name it binds later in the module instead, so nothing in one is exempt.
+    return (isinstance(chain, ast.Name) and scope is not None and scope.kind != "class"
+            and scope.kinds_of(chain.id) == {kind})
 
 
 def runtime_patching_sites(source: str) -> Counter:
@@ -751,7 +769,7 @@ def runtime_patching_sites(source: str) -> Counter:
     bindings = _import_bindings(ast.Module(body=[node for node in ast.walk(tree)
                                                  if isinstance(node, (ast.Import, ast.ImportFrom))],
                                            type_ignores=[]))
-    scopes = _statement_scopes(tree, bindings)
+    scopes = _statement_scopes(tree)
     sites = Counter()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
