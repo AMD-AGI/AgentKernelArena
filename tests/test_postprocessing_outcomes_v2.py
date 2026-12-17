@@ -358,7 +358,8 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     # A task of both runs from another package: its checks may differ, so a candidate that failed
     # one can pass the other. No line says better or worse, a pass rate's and a speedup's included.
     changed = report("changed", {"gemm/x": "a", "gemm/y": "d"})
-    assert "task package of 1 task(s) both runs have differs or is not recorded, for example gemm/y" in note(first, changed)
+    assert "task package or target languages of 1 task(s) both runs have differ or are not recorded, for example gemm/y" \
+        in note(first, changed)
     assert "pass rates and the speedups are not like for like" in note(first, changed)
     assert not [line for line in lines(first, changed) if any(mark in line for mark in verdicts)]
     # A workspace with no record of its package, in either run, is not known to be the same task.
@@ -373,26 +374,43 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     assert "the report of run 1 and run 2" in note(before, before)
     assert not [line for line in lines(first, before) if any(mark in line for mark in verdicts)]
 
-    # A run can hold a result of one task per target language: each is listed, and compared with
-    # the other run's result in that language.
-    triton = report("triton", {"gemm/x@triton": "a"})
+    # A run can hold a result of one task per target language: each is listed, and a task is the
+    # same task in two runs only where both ran it in the same languages from the same package.
     two = report("two", {"gemm/x@triton": "a", "gemm/x@gluon": "a"})
     assert two["task_packages"] == {"gemm/x": {"triton": "a" * 64, "gluon": "a" * 64}}
-    assert not note(triton, two) and [line for line in lines(triton, two) if any(mark in line for mark in verdicts)]
-    assert "for example gemm/x" in note(two, report("moved", {"gemm/x@triton": "a", "gemm/x@gluon": "e"}))
-    assert "for example gemm/x" in note(two, report("partly", {"gemm/x@triton": "a", "gemm/x@gluon": None}))
-    # The same task in another target language only: the candidate starts from another state, and
-    # the progress score from another base. No verdict on the score; the other lines keep theirs.
-    gluon = report("gluon", {"gemm/x@gluon": "a"})
-    assert "target language of 1 task(s) both runs have, for example gemm/x: run 1: triton; run 2: gluon" in note(triton, gluon)
-    assert "Compare the speedups." in note(triton, gluon)
-    marked = [line for line in lines(triton, gluon) if any(mark in line for mark in verdicts)]
-    assert marked and not [line for line in marked if "Average Score" in line]
-    # A task has one package whatever the target language: another package in the other language
-    # is another task, and no line gets a verdict.
-    revised = report("revised", {"gemm/x@gluon": "e"})
-    assert "task package of 1 task(s) both runs have differs or is not recorded, for example gemm/x" in note(triton, revised)
-    assert not [line for line in lines(triton, revised) if any(mark in line for mark in verdicts)]
+    same = report("same", {"gemm/x@triton": "a", "gemm/x@gluon": "a", "gemm/z@triton": "c"})
+    assert not note(two, same) and [line for line in lines(two, same) if any(mark in line for mark in verdicts)]
+    for name, other in {
+            # Another package in one language, and the two revisions swapped between the languages.
+            "moved": {"gemm/x@triton": "a", "gemm/x@gluon": "e"},
+            "swapped": {"gemm/x@triton": "e", "gemm/x@gluon": "a"},
+            "partly": {"gemm/x@triton": "a", "gemm/x@gluon": None},
+            # Other languages: a candidate there starts from another state, and its score from another base.
+            "fewer": {"gemm/x@triton": "a"},
+            "others": {"gemm/x@triton": "a", "gemm/x@hip": "a"},
+            "revised": {"gemm/x@hip": "e"}}.items():
+        for run1, run2 in ((two, report(name, other)), (report(name + "2", other), two)):
+            assert "for example gemm/x" in note(run1, run2), name
+            assert "not like for like" in note(run1, run2), name
+            assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)], name
+    swapped = report("swapped3", {"gemm/x@triton": "e", "gemm/x@gluon": "a"})
+    assert "for example gemm/x" in note(report("moved3", {"gemm/x@triton": "a", "gemm/x@gluon": "e"}), swapped)
+
+    # A workspace whose report cannot be read is still listed under the task it was made from.
+    run = tmp_path / "workspace_MI355X_unreadable" / "run_20261217_130000"
+    workspace = run / "gemm_x_20261217_130000"
+    workspace.mkdir(parents=True)
+    (workspace / "task_result.yaml").write_text("task_name: [unclosed\n")
+    from src import task_materialization
+    state = task_materialization.materialization_state_directory(workspace)
+    state.mkdir(parents=True)
+    task_materialization._write_record(state, {
+        "schema_version": task_materialization._RECORD_SCHEMA, "status": "complete", "task_id": "gemm/x",
+        "task_package_sha256": "e" * 64})
+    general_post_processing([str(workspace)], logger=None)
+    unreadable = json.loads((run / "reports/task_type_breakdown.json").read_text())
+    assert unreadable["task_packages"] == {"gemm/x": {"": "e" * 64}}
+    assert "for example gemm/x" in note(first, unreadable)
 
 
 def test_reports_say_why_each_search_ended_and_what_it_used(tmp_path):

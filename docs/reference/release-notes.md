@@ -130,14 +130,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   binding there. The same lines on a parameter, an imported name, an alias or
   the result of any other call, in a class body or in a file with a star
   import, through a name the file imports anywhere, a kernel name in a file
-  that assigns a `_func` attribute, an operation attribute in a file that
-  assigns an `operation` attribute, deletions and every other assignment
-  through an attribute chain are still counted. The one such assignment that
-  does not count against a label is an attribute set directly on a method's
-  own instance (`self._func = f`): on the first parameter of an undecorated
-  function of a class body that the method binds nowhere else. A bare
-  annotation (`kernel: object`) assigns nothing and changes none of this. The
-  count stays a check on
+  that assigns a `_func` attribute of any object (`self._func = f` included:
+  a method's `self` is whatever its caller passes), an operation attribute in
+  a file that assigns an `operation` attribute, deletions and every other
+  assignment through an attribute chain are still counted. A bare annotation
+  (`kernel: object`) assigns nothing and changes none of this. The count stays
+  a check on
   chains written out in one statement, as before, and not a sandbox. A
   resumed session counts the starting file's sites again with the current
   rule instead of using the counts it saved, opening only the files of its
@@ -157,13 +155,13 @@ This topic summarizes the features available in each AgentKernelArena release. F
   framework's record of the workspace). A package is the task as the agent and
   the evaluator had it: instructions, inputs, checks and tolerances.
   `compare_runs.py` marks no line as better or worse, the pass rates and
-  speedups included, when a result of both runs came from two packages or a
-  report names no package for it, as between a run of this release and an
-  earlier run of a task these notes change. Post-process an earlier run again
-  to record its packages. Where the two runs ran a task in different target
-  languages only, it marks no score difference: a candidate written from an
-  empty template is scored from another base than one that starts as the
-  baseline.
+  speedups included, unless every task of both runs ran in the same target
+  languages from the same package in both: a candidate that fails one
+  package's checks can pass another's, as between a run of this release and
+  an earlier run of a task these notes change, and a candidate in another
+  target language starts from another state and its score from another base.
+  A report that names no package for a shared task gets no verdict either;
+  post-process an earlier run again to record its packages.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

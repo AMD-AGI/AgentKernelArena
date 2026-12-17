@@ -649,20 +649,22 @@ def general_log_report(
         logger.info(line)
 
 
-def _task_package(workspace: Path) -> Optional[str]:
-    """The digest of the task package a workspace was made from; None where no framework record names it.
+def _task_package(workspace: Path) -> tuple:
+    """(task id, package digest) of the task package a workspace was made from; None where no framework record names one.
 
     The record is the framework's own, kept beside the run's workspaces and not inside one
     (``src/task_materialization.py``). The package is the task as the agent and the evaluator had
-    it, so two results of one task compare only when their packages are the same.
+    it, so two results of one task compare only when their packages are the same. The record
+    names the task even where the workspace's report cannot be read.
     """
     from src.task_materialization import MaterializationError, load_materialization_record
 
     try:
-        digest = load_materialization_record(workspace).get("task_package_sha256")
+        record = load_materialization_record(workspace)
     except (MaterializationError, OSError, ValueError):
-        return None
-    return digest if isinstance(digest, str) and digest else None
+        return None, None
+    task, digest = record.get("task_id"), record.get("task_package_sha256")
+    return (task if isinstance(task, str) and task else None), (digest if isinstance(digest, str) and digest else None)
 
 
 def _by_task_and_language(task_details: list, field: str, listed=lambda task: True) -> Dict[str, Dict[str, Any]]:
@@ -670,11 +672,12 @@ def _by_task_and_language(task_details: list, field: str, listed=lambda task: Tr
 
     A run can hold one result of a task per target language, so each is listed under its language,
     "" for a result that names none. Two results of one task and language that disagree list None.
+    A result whose report could not be read is listed under the task its workspace was made from.
     """
     table: Dict[str, Dict[str, Any]] = {}
     for task in task_details:
         if listed(task):
-            entry = table.setdefault(task.get('task_name', ''), {})
+            entry = table.setdefault(task.get('package_task_id') or task.get('task_name', ''), {})
             language, value = task.get('target_language') or '', task.get(field)
             entry[language] = value if entry.get(language, value) == value else None
     return table
@@ -806,7 +809,7 @@ def general_post_processing(
             'error': None
         }
 
-        task_info['task_package_sha256'] = _task_package(workspace)
+        task_info['package_task_id'], task_info['task_package_sha256'] = _task_package(workspace)
         unfinished = _unfinished_task(workspace)
         if unfinished is not None:
             # Neither scored nor read: scoring would also rewrite a file that is not the framework's.
