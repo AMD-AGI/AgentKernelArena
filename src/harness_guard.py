@@ -1245,10 +1245,22 @@ def initial_patching_sites(
     """The patching sites of the editable files of the starting package at ``root``.
 
     With ``only``, no other file is opened: a resumed session passes the files of its verified
-    baseline manifest, so that nothing a task action left in the tree is read or parsed.
+    baseline manifest, so that nothing a task action left in the tree is read or parsed. The
+    manifest lists a file under its real path, so an editable file that the task declares through
+    a directory link of the package is looked up there and counted under the declared path.
     """
+    base = Path(root).resolve()
+
+    def verified(relative: str) -> bool:
+        if only is None:
+            return True
+        try:
+            return (base / relative).resolve().relative_to(base).as_posix() in only
+        except ValueError:
+            return False
+
     return {relative: dict(sites) for relative in _editable_checked_files(root, spec)
-            if (only is None or relative in only)
+            if verified(relative)
             and (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
 
 

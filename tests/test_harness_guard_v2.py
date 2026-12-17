@@ -1,6 +1,7 @@
 from dataclasses import replace
 import logging
 import shutil
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -43,6 +44,28 @@ def test_starting_patching_sites_open_only_the_named_files(tmp_path, monkeypatch
                         lambda path, language=None: opened.append(path.name) or counted(path, language))
     assert initial_patching_sites(root, spec, only={"source/kernel.py"}) == {"source/kernel.py": {}}
     assert opened == ["kernel.py"]
+
+
+def test_starting_patching_sites_find_a_verified_file_behind_a_directory_link(tmp_path):
+    root = tmp_path / "task"
+    (root / "real").mkdir(parents=True)
+    (root / "real/kernel.py").write_text("import mod\nmod.attr.name = 1\n")
+    (root / "alias").symlink_to("real", target_is_directory=True)
+    (root / "outside.py").write_text("import mod\nmod.attr.name = 1\n")
+    (root / "real/escape.py").symlink_to(root.parent / "elsewhere.py")
+    (root.parent / "elsewhere.py").write_text("import mod\nmod.attr.name = 1\n")
+
+    def spec(path):
+        return SimpleNamespace(candidate=SimpleNamespace(
+            language="triton", editable=[SimpleNamespace(scope="file", path=path)]))
+
+    # A session's manifest lists the link itself and the file under its real path.
+    manifest = {"alias", "real/kernel.py", "real/escape.py"}
+    counted = initial_patching_sites(root, spec("alias/kernel.py"), only=manifest)
+    assert counted == {"alias/kernel.py": {"assigns mod.attr.name": 1}}
+    # A file the manifest does not list is not opened, nor one whose link leaves the package.
+    assert initial_patching_sites(root, spec("outside.py"), only=manifest) == {}
+    assert initial_patching_sites(root, spec("real/escape.py"), only=manifest) == {}
 
 
 def test_file_edits_leave_all_non_candidate_task_material_protected(tmp_path):

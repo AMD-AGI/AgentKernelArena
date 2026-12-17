@@ -390,6 +390,20 @@ def _roofline_problem(roofline, rounds=None) -> str | None:
     return None
 
 
+def scored_roofline_version(result_data: dict) -> str | None:
+    """The version of the roofline a report is scored against; None where it holds no usable one.
+
+    A report whose roofline the scorer refuses scores 0 with a framework error
+    (``task_result_scoring``): no build of the numbers stands behind that score, whatever version
+    the damaged record still names.
+    """
+    roofline = result_data.get('roofline')
+    if not isinstance(roofline, dict) or _roofline_problem(roofline, result_data.get('interleaved_rounds')) is not None:
+        return None
+    version = roofline.get('version')
+    return version if isinstance(version, str) and version else None
+
+
 def task_result_scoring(workspace_path: str) -> float:
     """
     Read task_result.yaml from workspace, calculate score, and append it to the file.

@@ -92,13 +92,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
   bound enters a score only as the limit on a case that has passed its
   estimate, so the scores of such candidates rise a little and every other
   score is unchanged; compare scores only between results of one roofline
-  version. A run report now lists the roofline version of each task scored by
-  roofline progress (`roofline_versions` in `task_type_breakdown.json`), and
-  `compare_runs.py` marks no score difference as better or worse when a task
-  of both runs was scored against different versions, or when a report names
-  no version for a task it scored by roofline progress (post-process an
-  earlier run again to record them). The package digests of these tasks
-  change, so their earlier QA reports are stale.
+  version. A run report now lists the roofline version of each result scored
+  by roofline progress (`roofline_versions` in `task_type_breakdown.json`, by
+  task and target language; `null` for a result whose roofline the scorer
+  refused), and `compare_runs.py` marks no score difference as better or worse
+  when a result of both runs was scored against different versions, or when a
+  report names no version for a result it scored by roofline progress
+  (post-process an earlier run again to record them). The package digests of
+  these tasks change, so their earlier QA reports are stale.
 - Task READMEs no longer state a roofline time or a figure it follows from.
   The READMEs of 124 tasks gave the time of a case at the device's peak
   bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
@@ -139,7 +140,8 @@ This topic summarizes the features available in each AgentKernelArena release. F
   count stays a check on
   chains written out in one statement, as before, and not a sandbox. A
   resumed session counts the starting file's sites again with the current
-  rule instead of using the counts it saved.
+  rule instead of using the counts it saved, opening only the files of its
+  verified starting package.
 - `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`:
   `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction admits
   whole elements, and 0.0001 of the smallest case's 4096 elements admitted
@@ -150,14 +152,18 @@ This topic summarizes the features available in each AgentKernelArena release. F
   element still has to lie within 16 times the bound. A candidate that failed
   the earlier check can pass this one, so results of this task from before and
   after the change are not like for like.
-- A run report now lists the package digest of each task (`task_packages` in
-  `task_type_breakdown.json`, read from the framework's record of the
-  workspace). A package is the task as the agent and the evaluator had it:
-  instructions, inputs, checks and tolerances. `compare_runs.py` marks no line
-  as better or worse, the pass rates and speedups included, when a task of
-  both runs came from two packages or a report names no package for it, as
-  between a run of this release and an earlier run of a task these notes
-  change. Post-process an earlier run again to record its packages.
+- A run report now lists the package digest of each result (`task_packages`
+  in `task_type_breakdown.json`, by task and target language, read from the
+  framework's record of the workspace). A package is the task as the agent and
+  the evaluator had it: instructions, inputs, checks and tolerances.
+  `compare_runs.py` marks no line as better or worse, the pass rates and
+  speedups included, when a result of both runs came from two packages or a
+  report names no package for it, as between a run of this release and an
+  earlier run of a task these notes change. Post-process an earlier run again
+  to record its packages. Where the two runs ran a task in different target
+  languages only, it marks no score difference: a candidate written from an
+  empty template is scored from another base than one that starts as the
+  baseline.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

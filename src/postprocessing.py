@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 from collections import Counter, defaultdict
 try:
-    from src.score import read_report, resolve_speedup_ratio, task_result_scoring
+    from src.score import read_report, resolve_speedup_ratio, scored_roofline_version, task_result_scoring
 except ModuleNotFoundError:
     # Allow direct execution: `python src/postprocessing.py`
     repo_root = Path(__file__).resolve().parents[1]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from src.score import read_report, resolve_speedup_ratio, task_result_scoring
+    from src.score import read_report, resolve_speedup_ratio, scored_roofline_version, task_result_scoring
 
 
 # agent_sandbox.status values; see src/agent_sandbox.py.
@@ -665,6 +665,21 @@ def _task_package(workspace: Path) -> Optional[str]:
     return digest if isinstance(digest, str) and digest else None
 
 
+def _by_task_and_language(task_details: list, field: str, listed=lambda task: True) -> Dict[str, Dict[str, Any]]:
+    """{task name: {target language: value of ``field``}} over the results that ``listed`` accepts.
+
+    A run can hold one result of a task per target language, so each is listed under its language,
+    "" for a result that names none. Two results of one task and language that disagree list None.
+    """
+    table: Dict[str, Dict[str, Any]] = {}
+    for task in task_details:
+        if listed(task):
+            entry = table.setdefault(task.get('task_name', ''), {})
+            language, value = task.get('target_language') or '', task.get(field)
+            entry[language] = value if entry.get(language, value) == value else None
+    return table
+
+
 def _unfinished_task(workspace: Path) -> Optional[str]:
     """Why what is at a workspace's task_result.yaml is not the framework's result; None when it may be.
 
@@ -817,9 +832,9 @@ def general_post_processing(
             task_info['measurement_kind'] = result_data.get('measurement_kind', 'kernel')
             # A report from before score_method existed was scored by speedup.
             task_info['score_method'] = result_data.get('score_method', 'speedup')
-            roofline = result_data.get('roofline')
-            # The build of the roofline the score is progress toward; None for a speedup score.
-            task_info['roofline_version'] = roofline.get('version') if isinstance(roofline, dict) else None
+            # The build of the roofline the score is progress toward; None for a speedup score and
+            # for a report whose roofline the scorer refused.
+            task_info['roofline_version'] = scored_roofline_version(result_data)
             task_info['timing_spread'] = _timing_spread(result_data.get('interleaved_statistics'))
             task_info['pass_compilation'] = result_data.get('pass_compilation', False)
             task_info['pass_correctness'] = result_data.get('pass_correctness', False)
@@ -977,12 +992,12 @@ def general_post_processing(
             'timing_spread': {task.get('task_name', ''): task['timing_spread'] for task in task_details
                               if task.get('timing_spread')},
             # A roofline's numbers change with its version, and the score of one timing with them:
-            # every task scored by progress is listed, with None where its report names no version.
-            'roofline_versions': {task.get('task_name', ''): task.get('roofline_version') for task in task_details
-                                  if task.get('score_method') == 'roofline_progress'},
-            # The package each task ran from, None where no record names it. Results of one task
+            # every result scored by progress is listed, with None where it has no usable roofline.
+            'roofline_versions': _by_task_and_language(
+                task_details, 'roofline_version', lambda task: task.get('score_method') == 'roofline_progress'),
+            # The package each result ran from, None where no record names it. Results of one task
             # from two packages are not like for like: the instructions or the checks changed.
-            'task_packages': {task.get('task_name', ''): task.get('task_package_sha256') for task in task_details},
+            'task_packages': _by_task_and_language(task_details, 'task_package_sha256'),
         }
         if mixed_measurements:
             for key in list(json_data['overall']):

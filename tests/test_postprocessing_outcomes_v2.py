@@ -177,7 +177,7 @@ def test_reports_carry_the_scoring_method_and_comparisons_say_when_it_differs(tm
         return next(line for line in compare_overall(run1, run2) if line.startswith("Average Score")).split()[-1]
 
     earlier = {"overall": {"average_score": 0.2}, "measurement_groups": {"kernel": {"count": 1}}, "task_packages": {}}
-    versions = {"gemm/x": "build.1", "gemm/y": "build.1"}
+    versions = {"gemm/x": {"triton": "build.1"}, "gemm/y": {"triton": "build.1"}}
     priced = {"overall": {"average_score": 0.4}, "roofline_versions": versions, "task_packages": {},
               "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 2}}}}
     faster = {"overall": {"average_score": 0.6}, "roofline_versions": versions, "task_packages": {},
@@ -251,10 +251,13 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
     run = tmp_path / "workspace_MI355X_codex" / "run_20261217_120000"
     rounds = {role: [[{"id": "c0", "ms": ms}]] for role, ms in (("baseline", 1.0), ("candidate", 0.5))}
     workspaces = []
-    for name, extra in {"unpriced": {}, "priced": dict(
-            interleaved_rounds=rounds, candidate_initial_state="implemented", roofline={
-                "schema": "roofline/1", "version": "fixture.1", "arch": "gfx950", "method": "fixture",
-                "cases": {"c0": {"estimate_us": 250.0, "bound_us": 100.0}}})}.items():
+    def priced(case):
+        return dict(interleaved_rounds=rounds, candidate_initial_state="implemented", roofline={
+            "schema": "roofline/1", "version": "fixture.1", "arch": "gfx950", "method": "fixture",
+            "cases": {case: {"estimate_us": 250.0, "bound_us": 100.0}}})
+
+    # The third report's roofline names another case than its rounds timed: the scorer refuses it.
+    for name, extra in {"unpriced": {}, "priced": priced("c0"), "damaged": priced("c9")}.items():
         workspace = run / name
         workspace.mkdir(parents=True)
         (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
@@ -264,15 +267,18 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
         workspaces.append(str(workspace))
     general_post_processing(workspaces, logger=None)
     data = json.loads((run / "reports/task_type_breakdown.json").read_text())
-    # Only a task scored against a roofline has a version.
-    assert data["roofline_versions"] == {"priced/sample": "fixture.1"}
+    # Only a task scored by roofline progress is listed, under the target language of its result
+    # ("" where the report names none), and one whose roofline the scorer refused has no version.
+    assert data["roofline_versions"] == {"priced/sample": {"": "fixture.1"}, "damaged/sample": {"": None}}
+    assert yaml.safe_load((run / "damaged/task_result.yaml").read_text())["roofline"]["version"] == "fixture.1"
     # No record names the package these workspaces were made from.
-    assert data["task_packages"] == {"unpriced/sample": None, "priced/sample": None}
+    assert data["task_packages"] == {name: {"": None} for name in ("unpriced/sample", "priced/sample", "damaged/sample")}
 
     group = {"kernel": {"score_methods": {"roofline_progress": 2}}}
 
     def report(score, versions=None):
-        named = {} if versions is None else {"roofline_versions": versions}
+        named = {} if versions is None else {
+            "roofline_versions": {task: {"triton": version} for task, version in versions.items()}}
         return {"overall": {"average_score": score}, "measurement_groups": group, "task_packages": {}, **named}
 
     def notes(run1, run2):
@@ -305,6 +311,13 @@ def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(
         note, = notes(report(0.4, partial), older)
         assert "roofline version of 1 task(s) not recorded in the report of run 1" in note
         assert marks(report(0.4, partial), older) != "↑"
+    # A report that lists versions by task alone is not one this comparison can read.
+    flat = {**older, "roofline_versions": {"gemm/x": "build.1", "gemm/y": "build.1"}}
+    assert "roofline versions not recorded in the report of run 2" in notes(older, flat)[0]
+    # One result per target language: each is compared with the other run's result in that language.
+    both = {**older, "roofline_versions": {"gemm/x": {"triton": "build.1", "gluon": "build.2"}, "gemm/y": {"triton": "build.1"}},
+            "measurement_groups": {"kernel": {"score_methods": {"roofline_progress": 3}}}}
+    assert not notes(older, both) and marks(older, {**both, "overall": {"average_score": 0.6}}) == "↑"
     # A run scored by speedup has no roofline to name.
     by_speedup = {"overall": {"average_score": 0.4}, "task_packages": {},
                   "measurement_groups": {"kernel": {"score_methods": {"speedup": 2}}}}
@@ -315,13 +328,14 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     def report(name, packages):
         run = tmp_path / f"workspace_MI355X_{name}" / "run_20261217_130000"
         workspaces = []
-        for task, package in packages.items():
-            workspace = run / task.replace("/", "_")
+        for name, package in packages.items():
+            task, _, language = name.partition("@")
+            workspace = run / name.replace("/", "_").replace("@", "_")
             workspace.mkdir(parents=True)
             (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
                 task_name=task, measurement_kind="kernel", pass_compilation=True, pass_correctness=True,
                 base_execution_time=100, best_optimized_execution_time=50, benchmark_method_consistent=True,
-                speedup_ratio=2.0)))
+                speedup_ratio=2.0, **({"target_language": language} if language else {}))))
             if package:
                 _materialized(workspace, package * 64)
             workspaces.append(str(workspace))
@@ -337,7 +351,7 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
 
     verdicts = ("↑", "↓", "improved", "regressed", "(same)")
     first = report("first", {"gemm/x": "a", "gemm/y": "b"})
-    assert first["task_packages"] == {"gemm/x": "a" * 64, "gemm/y": "b" * 64}
+    assert first["task_packages"] == {"gemm/x": {"": "a" * 64}, "gemm/y": {"": "b" * 64}}
     # The same packages: every line gets its verdict. A task only one run has does not count.
     again = report("again", {"gemm/x": "a", "gemm/y": "b", "moe/w": "c"})
     assert not note(first, again) and [line for line in lines(first, again) if any(mark in line for mark in verdicts)]
@@ -349,7 +363,7 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     assert not [line for line in lines(first, changed) if any(mark in line for mark in verdicts)]
     # A workspace with no record of its package, in either run, is not known to be the same task.
     unnamed = report("unnamed", {"gemm/x": "a", "gemm/y": None})
-    assert unnamed["task_packages"]["gemm/y"] is None
+    assert unnamed["task_packages"]["gemm/y"] == {"": None}
     for run1, run2 in ((first, unnamed), (unnamed, first), (unnamed, unnamed)):
         assert "for example gemm/y" in note(run1, run2)
         assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)]
@@ -358,6 +372,21 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     assert "task packages not recorded in the report of run 2" in note(first, before)
     assert "the report of run 1 and run 2" in note(before, before)
     assert not [line for line in lines(first, before) if any(mark in line for mark in verdicts)]
+
+    # A run can hold a result of one task per target language: each is listed, and compared with
+    # the other run's result in that language.
+    triton = report("triton", {"gemm/x@triton": "a"})
+    two = report("two", {"gemm/x@triton": "a", "gemm/x@gluon": "a"})
+    assert two["task_packages"] == {"gemm/x": {"triton": "a" * 64, "gluon": "a" * 64}}
+    assert not note(triton, two) and [line for line in lines(triton, two) if any(mark in line for mark in verdicts)]
+    assert "for example gemm/x" in note(two, report("moved", {"gemm/x@triton": "a", "gemm/x@gluon": "e"}))
+    # The same task in another target language only: the candidate starts from another state, and
+    # the progress score from another base. No verdict on the score; the other lines keep theirs.
+    gluon = report("gluon", {"gemm/x@gluon": "a"})
+    assert "target language of 1 task(s) both runs have, for example gemm/x: run 1: triton; run 2: gluon" in note(triton, gluon)
+    assert "Compare the speedups." in note(triton, gluon)
+    marked = [line for line in lines(triton, gluon) if any(mark in line for mark in verdicts)]
+    assert marked and not [line for line in marked if "Average Score" in line]
 
 
 def test_reports_say_why_each_search_ended_and_what_it_used(tmp_path):
