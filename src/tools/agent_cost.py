@@ -156,7 +156,7 @@ def report_agent_usage(**report: Any) -> None:
     if collector is not None:
         collector.invocations.append(normalized)
     try:
-        # A token-budget task also counts what the launcher reports (agent_token_budget).
+        # The task's meter also counts what the launcher reports (agent_token_budget).
         from .agent_token_budget import observe_report
         observe_report(normalized)
     except Exception as exc:  # noqa: BLE001 - never fail the agent on a report

@@ -26,6 +26,10 @@ and task behavior used by the directly attached GPU-host workflow.
   compute nodes at the same absolute paths.
 - For DeepSeek Harness, its dedicated Node prefix must also be visible there,
   and `DEEPSEEK_API_KEY` must be exported in the submitting shell.
+- For Qwen Code, the Node prefix that holds its CLI must be visible there too,
+  `QWEN_BASE_URL` (and `QWEN_API_KEY` where the endpoint asks for a key) must be
+  exported in the submitting shell, and the endpoint must be reachable from the
+  compute nodes.
 - Docker and the ROCm devices are available after allocation.
 - The current user can use the compute-node Docker daemon.
 - The configured GPU type and runtime image match the allocated hardware.
@@ -178,8 +182,11 @@ Code, including GEAK, and does not require browser-login files in this mode.
 
 For an existing browser login, `AKA_CLAUDE_AUTH_DIR` can select a separately
 managed directory containing `.credentials.json`; the default remains
-`~/.claude`. Under worker isolation this directory is mounted read-only, then
-copied into the private worker home. Keep it outside task/source/report trees,
+`~/.claude`. Under worker isolation its `.credentials.json` and `settings.json`
+are mounted read-only, then copied into the private home of the container and
+of each task; nothing else of the directory is mounted
+([What a task gets from the host](agents.md#what-a-task-gets-from-the-host)).
+Keep it outside task/source/report trees,
 owned by the submitting user, with directory mode `0700` and credential mode
 `0600`. This is an explicit credential source, not a refresh coordinator:
 updating a seed does not update already-running copies, and Arena does not
@@ -206,6 +213,24 @@ make slurm-run CONFIG="$CONFIG_PATH" RUN_ARGS="--run-suffix deepseek_smoke"
 
 Keep the literal API key out of Make arguments, batch scripts, and job logs.
 The check verifies CLI version and key presence; the run exercises API access.
+
+Qwen Code follows the same pattern with a read-only Node/CLI prefix, an exported
+endpoint and, where the endpoint asks for one, an exported key. Follow
+[its setup guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md).
+The scheduler inherits the exported variables, and Docker forwards
+`QWEN_BASE_URL` and `QWEN_API_KEY` by name only when Qwen Code is selected. Each
+task creates its own `QWEN_HOME`; the host's `~/.qwen` settings and sessions are
+not mounted. After setup:
+
+```bash
+CONFIG_PATH=example_configs/quickstart_qwen_code_mi355x.yaml
+make slurm-check-agents CONFIG="$CONFIG_PATH"
+make slurm-run CONFIG="$CONFIG_PATH" RUN_ARGS="--run-suffix qwen_smoke"
+```
+
+The check verifies the CLI version and reports whether an endpoint and a key
+are set; only the run shows that the endpoint is reachable from the compute node
+and serves the model.
 
 Docker images are cached per compute node. The first job scheduled onto a node
 may spend several minutes pulling the selected SGLang image.

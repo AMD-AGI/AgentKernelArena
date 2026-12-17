@@ -19,8 +19,8 @@ from src.prompts.agent_budget import iteration_budget_guidance
 from src.runtime_env import PYTHON_ENV_VAR, build_subprocess_env
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, run_sessions,
-    wait_for_process,
+    SessionOutcome, generation_signal, open_ended_guidance, raise_for_sessions, resolve_budget_mode,
+    resumes_sessions, run_sessions, wait_for_process,
 )
 
 
@@ -94,17 +94,62 @@ def integrate_agent_config(prompt, agent_config: dict[str, Any], python_path: st
     """
     Integrate agent config into prompt.
     """
-    open_ended = open_ended_guidance(resolve_budget_mode(agent_config))
+    open_ended = open_ended_guidance(resolve_budget_mode(agent_config), agent_config.get("timeout_seconds"))
     if open_ended:
+        # Limits mode: one text states the limits, how to read them and how the run ends.
         prompt = prompt.rstrip() + open_ended
     else:
         guidance = iteration_budget_guidance(agent_config.get("max_iterations"))
         if guidance:
             prompt = prompt.rstrip() + guidance
-    prompt = append_run_budget(prompt, agent_config.get("timeout_seconds"))
+        prompt = append_run_budget(prompt, agent_config.get("timeout_seconds"))
     if python_path:
         prompt = prompt.rstrip() + f"\n\nUse this Python interpreter: `{python_path}`."
     return prompt
+
+class _StreamActivity:
+    """What cursor-agent's event stream tells about the model: whether a response is being generated.
+
+    Between the events of a session either the model is generating or the CLI is running the tools
+    the model called. A tool call is announced when it starts and when it has completed; text and
+    thinking arrive as deltas. So a response is being generated while no tool call is running, and
+    while deltas keep arriving beside a running one. A command the CLI started in the background is
+    no running tool call: the model goes on, and that time is the agent's
+    (``agent_time_budget.QueueCredit``).
+    """
+
+    # A response is still being generated this long after its latest delta.
+    DELTA_SECONDS = 2.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._live = False
+        self._running: set[str] = set()
+        self._unnamed = 0  # running tool calls whose events carry no id
+        self._delta = float("-inf")
+
+    def event(self, data: dict[str, Any]) -> None:
+        kind = data.get("type")
+        with self._lock:
+            if kind == "result":
+                self._live, self._unnamed = False, 0
+                self._running.clear()
+                return
+            self._live = True
+            if kind == "tool_call":
+                call, started = data.get("call_id"), data.get("subtype") == "started"
+                if isinstance(call, str) and call:
+                    (self._running.add if started else self._running.discard)(call)
+                else:
+                    self._unnamed = max(0, self._unnamed + (1 if started else -1))
+            elif kind in ("assistant", "thinking"):
+                self._delta = time.monotonic()
+
+    def generating(self) -> bool:
+        with self._lock:
+            return self._live and (not (self._running or self._unnamed)
+                                   or time.monotonic() - self._delta < self.DELTA_SECONDS)
+
 
 @register_agent("cursor")
 def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: str) -> str:
@@ -165,8 +210,13 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
             agent_bin, workspace, prompt_text, agent_config, resume_id)
         if resume_id is not None:
             logger.info("Resuming command: %s <prompt>", shlex.join(run_cmd[:-1]))
-        failed_result, result_info, process, timed_out = _run_cursor_process(
-            run_cmd, workspace, process_env, invoke_timeout, stdout_lines, stderr_lines, logger)
+        # In a limits run the event stream tells when a response is being generated: time that a
+        # command queued for a shared GPU does not take off the agent's clock.
+        activity = _StreamActivity() if resumes_sessions(budget_mode) else None
+        with generation_signal("cursor_event_stream", activity.generating if activity else lambda: False):
+            failed_result, result_info, process, timed_out = _run_cursor_process(
+                run_cmd, workspace, process_env, invoke_timeout, stdout_lines, stderr_lines, logger,
+                activity=activity)
         seconds = time.monotonic() - started
         session_id = result_info.get("session_id") or resume_id
         # Cursor reports token usage for the turn on its result event and no dollars.
@@ -197,10 +247,11 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
 
 
 def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lines, stderr_lines, logger,
-                        *, label="Cursor agent", stdin=None):
+                        *, label="Cursor agent", stdin=None, activity=None):
     """Run one process that writes cursor-agent's stream-json events; return its raw outcome.
 
-    ``stdin`` is a stream holding the prompt for a CLI that reads it there.
+    ``stdin`` is a stream holding the prompt for a CLI that reads it there. ``activity`` is given
+    every event of the process's standard output (``_StreamActivity``).
     """
     # Use Popen for real-time output streaming with interactive input support
     process = subprocess.Popen(
@@ -305,6 +356,8 @@ def _run_cursor_process(cmd, workspace, process_env, timeout_seconds, stdout_lin
                 # Try to parse as JSON (stream-json format)
                 try:
                     data = json.loads(raw_line)
+                    if activity is not None and output_list is stdout_lines and isinstance(data, dict):
+                        activity.event(data)
                     formatted = format_agent_event(data)
                     if formatted:
                         output_list.append(formatted)

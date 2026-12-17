@@ -566,6 +566,113 @@ fallback for another. The evaluator records method sets, per-case mismatch
 details, and `benchmark_method_consistent` in `task_result.yaml`. All
 `benchmark_*` metadata survives the baseline/optimized YAML round trip.
 
+## Agent budget protocol
+
+How long an agent may search is part of a result's identity, like the timing
+method. `budget_mode: limits` ([configuration](../how-to/agents.md#agent-budgets))
+is the protocol for comparing agents and models; `iterations` remains for
+quick runs and is not comparable with it.
+
+**The same limits for everyone.** Every agent and model gets the same two
+limits per kernel task: agent time and model output. They are fixed before a
+comparison starts (`STANDARD_TIMEOUT_SECONDS` and `STANDARD_OUTPUT_TOKENS` in
+`src/tools/agent_time_budget.py`) and are never raised for one configuration:
+a configuration that reaches a limit has used its budget. Time, 8 hours, is
+the limit a search is expected to reach. The output limit, 5 million tokens, is
+a safety limit (see below). Whole-model tasks keep the wall time of the
+run-level `budget` section.
+
+**Agent time, not wall time.** The time limit counts the agent's search: its
+model's generation and the commands it runs. Two waits that come from how the
+benchmark was run are taken out, because they differ between runs of the same
+configuration and the framework sees them for every agent alike: queueing for a
+GPU shared with other agents, and the framework's own pause before it continues
+a failed session. The framework's setup, baseline measurement and final
+evaluation are outside the agent phase.
+Queue time is taken out only while the agent can do nothing but wait. A CLI
+that starts a command in the background goes on generating while the command
+queues, and that time is the agent's: the clock stops for a queued command only
+while no model response is being generated for the agent. The record of a task
+splits its queue time into the credited and the counted part and names the
+signal that told them apart.
+Time lost to the model service is counted, for every agent: requests the
+provider refused, failed or cut off before the response was complete (rate
+limits, overload, a stream that an API front end ends at its time limit) and
+the CLI's waits before it tries again. The framework can measure these waits
+only for the CLIs it routes through its model gateway, and a credit that only
+some agents can receive would lengthen their clock against the others'. The
+gateway's record of a result reports the time (`retry_wait_seconds`), so its
+share of a run can be read where it is visible.
+
+**Output tokens as reported.** The second limit bounds how much a model may
+generate, reasoning included, whatever its speed. Tokens are counted as each
+provider reports them and are not converted between tokenizers: a conversion
+factor would be an estimate of its own, and the limit is a ceiling on runaway
+generation rather than a quantity to equalize to the percent. Its value comes
+from the pilot that preceded the protocol: 128 runs, 16 agent and model
+configurations on 8 hard kernel tasks with 8 hours of agent time each. The
+largest run produced about 2.3 million output tokens and the 95th percentile
+was about 1.6 million; the limit is twice the largest run, rounded up. A run
+that reaches it is reported with `output_token_limit` as its stop reason.
+
+**The agent decides when it is done.** A session that the agent ends, with its
+reason for stopping written, is the end of the run. The agent is not asked to
+confirm and is not sent back to use what is left, so deciding when further
+work stops paying is part of what is measured. The prompt tells the agent its
+limits, where to read what is left, and that the score does not depend on how
+much of them it uses; before it stops it writes its reason (`target_reached`,
+`no_more_ideas`, `budget`, `blocked`, `other`). The agent is not given the
+task's [roofline](../how-to/add-task.md#rooflinejson): how much room a case has
+left is its own judgement.
+
+Two kinds of ending are not the agent's decision, and the session is
+continued. One is a session that ended in an error. The other is a turn that
+ended normally without the written reason: a model sometimes describes its
+next step and makes no tool call, which ends the turn in the middle of the
+work and can leave a half-edited candidate behind. The agent is then told that
+the run has not ended and asked to go on or, if it is done, to write its
+reason. It is asked at most twice in a run: the third such end is taken at its
+word, because asking again and again would push on an agent that has decided
+to stop, and the prompt states this rule from the start. The written reason is
+therefore what marks a deliberate stop, and a run records how many of its
+sessions ended without it.
+
+**Evaluations during the run.** The agent may run the task's compile,
+correctness and performance actions whenever it likes. Each such run is
+recorded with the agent time and tokens used at that moment. These are the
+agent's own measurements: the candidate alone, compared with the baseline time
+from task validation. The score is still the framework's final evaluation,
+which measures baseline and candidate side by side in fresh processes.
+
+**What is reported.** The main result of a run is the final score. Beside it
+each result states why the search ended, the agent's own reason, and the agent
+time and tokens used. The recorded evaluations give a score-against-budget
+curve per task, on two axes: agent time and output tokens. A curve's last
+point is the final evaluation; the earlier points are the agent's own
+measurements and are indicative only.
+
+**Scores at fixed budgets.** The agent's own measurements are taken when the
+agent chooses and compare the candidate with a stored baseline time. For a
+score at a given budget that is measured like a final score, the framework
+copies the candidate files when the agent clock passes 0.5 hours and every
+full hour from 1 to 7, outside the workspace and without pausing the agent.
+A copy counts when it holds every candidate file and no file changed while it
+was made. Each such copy can be scored afterwards by the same evaluation as a
+final candidate, in a run of its own that evaluates exactly the tasks with a
+copy at that mark ([how](../how-to/agents.md#agent-budgets)). A task whose
+search ended before a mark keeps its final score for that budget. A task has
+no score at a mark when its copy lacks a file, mixes two states of the files
+or could not be made, when the run passed the mark without a copy, and when
+its search was cut off before the mark; no other result stands in for it.
+
+**No outside sources.** The prompt tells every agent to work from the
+workspace and the task's runtime: no web search, no downloads, no looking for
+an existing implementation of the operator. Where a CLI has a switch for its
+own web tools the launcher sets it; the network itself stays reachable, because
+the CLI needs it for its model. The rule keeps a result a measure of the
+agent's own optimization, and of the same thing for every CLI, whether or not
+it ships a search tool.
+
 ## Serving wall-clock measurement
 
 Tasks that declare `evaluation.measurement.kind: serving` do not time a kernel.

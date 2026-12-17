@@ -21,8 +21,9 @@ def gpu_sharing_guidance(sharing: dict | None) -> str:
                  "are not disturbed, but your commands take turns:")
         rules.append(
             f"{take} If the GPU is busy, the process waits at that point and prints "
-            "`aka-gpu: waiting for the GPU` to stderr; this is a queue, not a hang. Time spent waiting is not "
-            "counted against your time budget. Allow for the wait when you set a timeout on a command, and "
+            "`aka-gpu: waiting for the GPU` to stderr; this is a queue, not a hang. Time in which you only wait "
+            "for it is not counted against your time budget; time in which you go on working while a command "
+            "waits is. Allow for the wait when you set a timeout on a command, and "
             "run a long command in the background rather than cancel it.")
     else:
         intro = "In this run every process that uses the GPU is registered with the framework:"

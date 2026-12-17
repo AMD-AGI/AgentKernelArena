@@ -23,6 +23,7 @@ import math
 import os
 import statistics
 import sys
+import time
 import traceback
 import types
 from pathlib import Path
@@ -32,6 +33,8 @@ from .integrity import TamperError, snapshot
 
 PREFIX = "ARENA_EVAL_RESULT="
 PROTOCOL = "arena-eval-v1"
+# Set by the framework for an agent's own session: the file that notes each action the agent runs.
+JOURNAL_ENV = "ARENA_EVAL_JOURNAL"
 TEMPLATE_MARKER = "AKA-UNIMPLEMENTED-TEMPLATE"
 
 
@@ -1051,9 +1054,31 @@ def run(argv: list[str]) -> tuple[dict, int]:
     return report, 0 if report["status"] == "PASS" else 1
 
 
+def _journal(report: dict) -> None:
+    """Note this action in the run's evaluation journal, when the framework asked for one.
+
+    The framework names the file for the agent's own session only, to record which actions the agent
+    ran and when (``src/tools/agent_eval_journal.py``). The note is written after the action has
+    finished and never changes its result.
+    """
+    path = os.environ.get(JOURNAL_ENV)
+    if not path:
+        return
+    try:
+        cases = [{"id": row.get("test_case_id"), "status": row.get("status"), "ms": row.get("execution_time_ms")}
+                 for row in report.get("cases") or [] if isinstance(row, dict)]
+        note = {"t": time.time(), "role": report.get("role"), "action": report.get("action"),
+                "status": report.get("status"), "failure_kind": report.get("failure_kind"), "cases": cases}
+        with open(path, "a", encoding="utf-8") as journal:
+            journal.write(json.dumps(note, allow_nan=False, default=str) + "\n")
+    except (OSError, ValueError):
+        pass
+
+
 def main() -> int:
     report, code = run(sys.argv[1:])
     sys.stdout.flush()
+    _journal(report)
     print(PREFIX + json.dumps(report, allow_nan=False, default=str), flush=True)
     return code
 

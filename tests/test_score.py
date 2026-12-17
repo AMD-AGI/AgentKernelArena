@@ -1,12 +1,16 @@
 import json
+import logging
 import math
+import os
 from pathlib import Path
+import threading
 
 import pytest
 import yaml
 
 import src.score as score_module
-from src.score import resolve_speedup_ratio, roofline_for_arch, roofline_progress, score, task_result_scoring
+from src.score import (publish_report, read_report, resolve_speedup_ratio, roofline_for_arch, roofline_progress,
+                       score, task_result_scoring)
 
 
 def test_explicit_zero_speedup_is_not_reconstructed_from_times():
@@ -410,3 +414,227 @@ def test_scoring_a_scored_report_again_leaves_it_unchanged(tmp_path, report):
     first = yaml.safe_load(result_file.read_text())
     task_result_scoring(str(tmp_path))
     assert yaml.safe_load(result_file.read_text()) == first
+
+
+@pytest.mark.parametrize("damage", [
+    lambda report: report.pop("roofline"),
+    lambda report: report.update(roofline=None),
+    lambda report: report.update(roofline={}),
+    lambda report: report.update(roofline="lost"),
+    lambda report: report["roofline"].pop("cases"),
+    lambda report: report["roofline"]["cases"]["c0"].pop("estimate_us"),
+    lambda report: report["roofline"]["cases"]["c0"].update(estimate_us=0.0),
+    lambda report: (report.pop("score_method"), report["roofline"].pop("arch")),
+])
+def test_a_progress_report_without_a_usable_roofline_scores_zero_and_keeps_its_method(tmp_path, damage):
+    # A report that was scored by progress and has since lost its roofline, or holds a damaged one.
+    # Its 2x speedup would earn 0.475 by the speedup formula.
+    result_file = tmp_path / "task_result.yaml"
+    result_file.write_text(yaml.safe_dump(_roofline_result()))
+    assert task_result_scoring(str(tmp_path)) > 0.5
+    report = yaml.safe_load(result_file.read_text())
+    damage(report)
+    result_file.write_text(yaml.safe_dump(report))
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    written = yaml.safe_load(result_file.read_text())
+    assert written["score"] == 0.0 and written["score_method"] == "roofline_progress"
+    assert "roofline_score" not in written
+    assert "no usable roofline" in written["framework_error"]
+    assert "not scored by speedup" in written["framework_error"]
+    # Scoring the report again keeps it as it is.
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    assert yaml.safe_load(result_file.read_text()) == written
+
+
+def test_an_earlier_framework_error_stays_the_reason_of_a_report_without_its_roofline(tmp_path):
+    # What the evaluator writes when it cannot read the task's roofline: the method, no record.
+    result_file = tmp_path / "task_result.yaml"
+    result_file.write_text(yaml.safe_dump(_speedup_result(
+        pass_compilation=False, pass_correctness=False, speedup_ratio=0.0, benchmark_method_consistent=False,
+        score_method="roofline_progress", framework_error="TaskConfigError: the roofline was not read")))
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    written = yaml.safe_load(result_file.read_text())
+    assert written["score_method"] == "roofline_progress" and "roofline_score" not in written
+    assert written["framework_error"] == "TaskConfigError: the roofline was not read"
+
+
+def test_case_weights_the_evaluator_would_not_write_give_no_progress_score(tmp_path):
+    result_file = tmp_path / "task_result.yaml"
+    result_file.write_text(yaml.safe_dump(_roofline_result(case_weights={f"c{i}": 0.0 for i in range(8)})))
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    written = yaml.safe_load(result_file.read_text())
+    assert written["score"] == 0.0 and written["score_method"] == "roofline_progress"
+    assert "ZeroDivisionError" in written["roofline_score"]["error"]
+
+
+# --- The report file ------------------------------------------------------------------------------
+
+def test_scoring_replaces_the_report_and_never_writes_through_a_hard_link(tmp_path):
+    result_file, other = tmp_path / "task_result.yaml", tmp_path / "other_name.yaml"
+    unscored = yaml.safe_dump(_roofline_result())
+    result_file.write_text(unscored)
+    os.link(result_file, other)
+    calculated = task_result_scoring(str(tmp_path))
+    assert calculated > 0.5 and yaml.safe_load(result_file.read_text())["score"] == calculated
+    # The report is a file of its own, and the other name still holds what it held.
+    assert result_file.is_file() and not result_file.is_symlink() and result_file.stat().st_nlink == 1
+    assert other.read_text() == unscored and other.stat().st_nlink == 1
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["other_name.yaml", "task_result.yaml"]
+
+
+def _without_waiting(function, *arguments):
+    """What a call that must return at once gave: its result, or the exception it raised."""
+    outcome = {}
+
+    def call():
+        try:
+            outcome["result"] = function(*arguments)
+        except Exception as error:  # noqa: BLE001 - handed to the test
+            outcome["error"] = error
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive(), "the call is still waiting on what is at the path"
+    return outcome
+
+
+@pytest.mark.parametrize("planted,reason", [
+    ("symlink", "cannot be opened"), ("pipe", "not a regular file"), ("directory", "not a regular file"),
+    ("oversized", "larger than"), ("list", "does not hold a mapping"), ("empty", "does not hold a mapping"),
+    ("text", "not YAML"), ("deep", "not YAML (RecursionError)"),
+])
+def test_only_a_regular_report_file_is_read_and_scored(tmp_path, monkeypatch, caplog, planted, reason):
+    """What is at the report's path may be the agent's: a link is not followed, a pipe not waited on."""
+    workspace, elsewhere = tmp_path / "workspace", tmp_path / "elsewhere.yaml"
+    workspace.mkdir()
+    result_file = workspace / "task_result.yaml"
+    unscored = yaml.safe_dump(_roofline_result())
+    elsewhere.write_text(unscored)
+    if planted == "symlink":
+        result_file.symlink_to(elsewhere)             # a scoreable report, at the end of a link
+    elif planted == "pipe":
+        os.mkfifo(result_file)
+    elif planted == "directory":
+        result_file.mkdir()
+    elif planted == "oversized":
+        monkeypatch.setattr(score_module, "REPORT_SIZE_LIMIT", len(unscored) - 1)
+        result_file.write_text(unscored)
+    else:
+        result_file.write_text({"list": "- 1\n", "empty": "", "text": "a: [1, 2\n", "deep": "[" * 100000}[planted])
+    before = None if planted in ("symlink", "pipe", "directory") else result_file.read_bytes()
+
+    assert _without_waiting(read_report, result_file)["result"][0] is None
+    assert reason in _without_waiting(read_report, result_file)["result"][1]
+    with caplog.at_level(logging.WARNING):
+        error = _without_waiting(task_result_scoring, str(workspace))["error"]
+    assert isinstance(error, FileNotFoundError) and "No usable task_result.yaml" in str(error) and reason in str(error)
+    assert "No usable task_result.yaml" in caplog.text and reason in caplog.text
+    # Nothing was scored and nothing written: the path holds what it held, and so does the link's target.
+    assert [path.name for path in workspace.iterdir()] == ["task_result.yaml"]
+    assert elsewhere.read_text() == unscored
+    assert result_file.is_symlink() == (planted == "symlink")
+    if before is not None:
+        assert result_file.read_bytes() == before
+
+
+def test_a_report_is_read_whole_and_a_missing_one_is_not_a_damaged_one(tmp_path, monkeypatch):
+    assert read_report(tmp_path / "task_result.yaml") == (None, None)
+    with pytest.raises(FileNotFoundError, match="not found"):
+        task_result_scoring(str(tmp_path))
+    report = _speedup_result(task_name="suite/sample")
+    (tmp_path / "task_result.yaml").write_text(yaml.safe_dump(report))
+    assert read_report(tmp_path / "task_result.yaml") == (report, None)
+    # A file exactly at the limit is a report; one byte more is not.
+    size = (tmp_path / "task_result.yaml").stat().st_size
+    for limit, usable in ((size, True), (size - 1, False)):
+        monkeypatch.setattr(score_module, "REPORT_SIZE_LIMIT", limit)
+        assert (read_report(tmp_path / "task_result.yaml")[0] is not None) == usable
+
+
+def test_a_report_that_cannot_be_put_in_place_leaves_no_copy_beside_it(tmp_path):
+    occupied = tmp_path / "task_result.yaml"
+    occupied.mkdir()
+    with pytest.raises(OSError):
+        publish_report(occupied, "roofline: {}\n")
+    assert list(tmp_path.iterdir()) == [occupied] and list(occupied.iterdir()) == []
+    publish_report(tmp_path / "report.yaml", "score: 0.0\n")
+    assert (tmp_path / "report.yaml").read_text() == "score: 0.0\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["report.yaml", "task_result.yaml"]
+
+
+@pytest.mark.parametrize("planted", ["symlink", "pipe"])
+def test_bytes_are_published_like_text_and_a_pipe_at_the_path_is_replaced(tmp_path, planted):
+    # A plot of the final evaluation: an image, at a path of the workspace like the reports.
+    target, elsewhere, image = tmp_path / "plot.png", tmp_path / "elsewhere.bin", b"\x89PNG\r\n\x00\xff"
+    elsewhere.write_bytes(b"kept")
+    if planted == "symlink":
+        target.symlink_to(elsewhere.name)
+    else:
+        os.mkfifo(target)                              # opening it for writing waits for a reader
+    assert _without_waiting(publish_report, target, image) == {"result": None}
+    assert target.is_file() and not target.is_symlink() and target.read_bytes() == image
+    assert elsewhere.read_bytes() == b"kept"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["elsewhere.bin", "plot.png"]
+
+
+# --- A roofline that no longer covers the timed cases ----------------------------------------------
+
+def _one_slow_case():
+    """Seven cases twice as fast and ``c7`` at 0.7x: the slow case takes the whole progress score."""
+    return _roofline_result(interleaved_rounds=_rounds([2.0] * 7 + [0.7]), candidate_initial_state="implemented")
+
+
+def test_dropping_the_slow_case_would_raise_the_score():
+    report = _one_slow_case()
+    honest = roofline_progress(report["interleaved_rounds"], report["roofline"])["score"]
+    # The same report with the slow case gone from the rounds and the roofline alike.
+    for runs in report["interleaved_rounds"].values():
+        for run in runs:
+            run.pop()
+    report["roofline"]["cases"].pop("c7")
+    assert honest == 0.0 and roofline_progress(report["interleaved_rounds"], report["roofline"])["score"] > 0.4
+
+
+@pytest.mark.parametrize("damage,named", [
+    (lambda report: report["roofline"]["cases"].pop("c7"), "timed without a roofline entry: ['c7']"),
+    (lambda report: report["roofline"]["cases"].update(c8={"estimate_us": 250.0, "bound_us": 250.0}),
+     "in the roofline and never timed: ['c8']"),
+    (lambda report: [run.pop() for runs in report["interleaved_rounds"].values() for run in runs],
+     "in the roofline and never timed: ['c7']"),
+    (lambda report: report["interleaved_rounds"]["candidate"][0].append({"id": "c7", "ms": 0.5}),
+     "lists a case more than once"),
+])
+def test_a_roofline_that_does_not_name_exactly_the_timed_cases_scores_zero(tmp_path, damage, named):
+    # The stored report of a finished task, then changed: its roofline loses the slow case, which
+    # the rounds still time. Scored over the cases the record still names, it would earn 0.486.
+    result_file = tmp_path / "task_result.yaml"
+    result_file.write_text(yaml.safe_dump(_one_slow_case()))
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    report = yaml.safe_load(result_file.read_text())
+    assert report["roofline_score"]["slowest_case_speedup"] == pytest.approx(0.7) and "framework_error" not in report
+    damage(report)
+    result_file.write_text(yaml.safe_dump(report))
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    written = yaml.safe_load(result_file.read_text())
+    assert written["score"] == 0.0 and written["score_method"] == "roofline_progress"
+    assert "roofline_score" not in written
+    assert "no usable roofline" in written["framework_error"] and named in written["framework_error"]
+    assert "not scored by speedup" in written["framework_error"]
+    # Scoring the report again keeps it as it is.
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    assert yaml.safe_load(result_file.read_text()) == written
+    # The formula itself refuses the same rounds and record, for every caller.
+    with pytest.raises(ValueError, match="more than once|different performance cases"):
+        roofline_progress(written["interleaved_rounds"], written["roofline"])
+
+
+def test_a_report_that_measured_nothing_is_not_held_to_its_rounds(tmp_path):
+    # A candidate that failed correctness was never timed: its report holds the roofline and no rounds.
+    result_file = tmp_path / "task_result.yaml"
+    report = _roofline_result(pass_correctness=False, speedup_ratio=0.0)
+    del report["interleaved_rounds"]
+    result_file.write_text(yaml.safe_dump(report))
+    assert task_result_scoring(str(tmp_path)) == 0.0
+    written = yaml.safe_load(result_file.read_text())
+    assert written["score_method"] == "roofline_progress" and "framework_error" not in written

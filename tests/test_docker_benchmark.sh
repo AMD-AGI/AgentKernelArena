@@ -36,6 +36,27 @@ assert_not_has() {
     done
 }
 
+assert_has_match() {  # glob pattern
+    local pattern="$1"
+    shift
+    local value
+    for value in "$@"; do
+        # shellcheck disable=SC2053
+        [[ "$value" == $pattern ]] && return 0
+    done
+    fail "no Docker argument matches: $pattern"
+}
+
+assert_no_match() {  # glob pattern
+    local pattern="$1"
+    shift
+    local value
+    for value in "$@"; do
+        # shellcheck disable=SC2053
+        [[ "$value" != $pattern ]] || fail "unexpected Docker argument: $value"
+    done
+}
+
 assert_before() {
     local first="$1" second="$2"
     shift 2
@@ -131,7 +152,23 @@ docker() {
             break
         fi
     done
+    # The reduced copy of a login file exists only while its container runs: keep a copy of it,
+    # and the modes of the file and of its directory, for checks after the runner has exited.
+    # FAKE_DOCKER_EXIT is the exit status of that container.
+    local container_exit=0
+    if [[ -n "${FAKE_AGENT_STATE_CAPTURE:-}" ]]; then
+        for value in "$@"; do
+            [[ "$value" == *":/opt/aka-agent-state/.claude.json:ro" ]] || continue
+            value="${value%:/opt/aka-agent-state/.claude.json:ro}"
+            cp "$value" "$FAKE_AGENT_STATE_CAPTURE/claude.json"
+            "$REAL_PYTHON3" -c \
+                'import os, sys; print(*(oct(os.stat(path).st_mode & 0o777) for path in sys.argv[1:]))' \
+                "$value" "$(dirname "$value")" > "$FAKE_AGENT_STATE_CAPTURE/modes"
+            container_exit="${FAKE_DOCKER_EXIT:-0}"
+        done
+    fi
     printf '%s\n' "$@"
+    return "$container_exit"
 }
 export -f docker
 
@@ -143,6 +180,9 @@ run_shell_args() {
         bash "$RUNNER" shell 2>/dev/null
 }
 
+# check-agents with the host's agent state used in place (AGENT_HOME_ISOLATION=0): most checks
+# below are about which CLI and which credentials a config selects. AGENT_HOME_ISOLATION=1 among
+# the arguments selects what the command does by default, the private HOME of a run's containers.
 run_check_args() {
     local home="$1"
     local config="$2"
@@ -150,6 +190,7 @@ run_check_args() {
     env \
         HOME="$home" \
         AKA_GPU_ARCH=gfx950 \
+        AGENT_HOME_ISOLATION=0 \
         "$@" \
         bash "$RUNNER" check-agents --config_name "$config" 2>/dev/null
 }
@@ -185,6 +226,9 @@ bash -n "$RUNNER"
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950 AKA_DOCKER_PRIVILEGED=1)
 assert_has --privileged "${args[@]}"
 assert_has --cap-add=SYS_ADMIN "${args[@]}"
+# A GPU fault must not write the device memory out as a core file onto the host's system disk.
+assert_has core=1 "${args[@]}"
+assert_has "HSA_DISABLE_COREDUMP_ON_EXCEPTION=1" "${args[@]}"
 # Host-network workers would otherwise collide on ROCr's PID-named IPC sockets
 # (issue #166). Legacy IPC needs the DKMS amdgpu driver, so only gfx950, where
 # multi-GPU tasks run, selects it by default; AKA_HIP_IPC_LEGACY overrides that.
@@ -211,6 +255,7 @@ done
 assert_has 'ROCR_VISIBLE_DEVICES=2' "${args[@]}"
 assert_has "HSA_ENABLE_IPC_MODE_LEGACY=1" "${args[@]}"
 assert_has "$(id -u):$(id -g)" "${args[@]}"
+assert_has core=1 "${args[@]}"
 mapfile -t args < <(run_shell_args AKA_GPU_ARCH=gfx950 AKA_DOCKER_PRIVILEGED=0 AKA_DOCKER_NETWORK=host)
 assert_has --network=host "${args[@]}"
 assert_not_has --privileged "${args[@]}"
@@ -471,8 +516,16 @@ printf '\ndocker_image: %s\n' "$DEEPSEEK_IMAGE" >> "$DEEPSEEK_CONFIG"
 printf 'evaluation_tools: false\n' >> "$DEEPSEEK_CONFIG"
 IMAGE_TEST_HOME="$TEST_HOME/image-home"
 IMAGE_TEST_PREFIX="$TEST_HOME/image-node"
-mkdir -p "$IMAGE_TEST_HOME/.claude" "$IMAGE_TEST_PREFIX/bin"
-touch "$IMAGE_TEST_HOME/.claude.json" "$IMAGE_TEST_PREFIX/bin/node" "$IMAGE_TEST_PREFIX/bin/claude"
+# A host whose Claude Code was used before: beside the login files, its state directory holds an
+# instruction file, the prompt history and a project's sessions, and ~/.claude.json names the
+# projects it was started in.
+mkdir -p "$IMAGE_TEST_HOME/.claude/projects/-work-private-project" "$IMAGE_TEST_PREFIX/bin"
+touch "$IMAGE_TEST_HOME/.claude/.credentials.json" "$IMAGE_TEST_HOME/.claude/settings.json" \
+    "$IMAGE_TEST_HOME/.claude/CLAUDE.md" "$IMAGE_TEST_HOME/.claude/history.jsonl" \
+    "$IMAGE_TEST_HOME/.claude/projects/-work-private-project/session.jsonl" \
+    "$IMAGE_TEST_PREFIX/bin/node" "$IMAGE_TEST_PREFIX/bin/claude"
+printf '%s\n' '{"numStartups": 7, "oauthAccount": {"emailAddress": "user@example.com"}, "hasCompletedOnboarding": true, "projects": {"/work/private-project": {"lastSessionId": "s1", "history": [{"display": "an earlier prompt"}]}}}' \
+    > "$IMAGE_TEST_HOME/.claude.json"
 for mode in check-agents preflight run parallel-run; do
     env HOME="$IMAGE_TEST_HOME" AKA_GPU_ARCH=gfx950 AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX" GPU_IDS=0,1 \
         bash "$RUNNER" "$mode" --config_name "$DEEPSEEK_CONFIG" \
@@ -493,7 +546,7 @@ for mode in check-agents preflight run parallel-run; do
 done
 
 # A serial run gives agents a private HOME in both of its containers, as
-# parallel workers have: the agents' configuration is mounted read-only for
+# parallel workers have: the agent's login files are mounted read-only for
 # copying, and the host's HOME and agent state are never mounted writable.
 mapfile -t args < "$TEST_HOME/deepseek-run.args"
 assert_has "HOME=/tmp/aka-home-serial-preflight" "${args[@]}"
@@ -503,12 +556,93 @@ assert_not_has "HOME=$IMAGE_TEST_HOME" "${args[@]}"
 [[ "$(awk '$0 == "AGENT_KERNEL_ARENA_ISOLATED_HOME=1" {n++} END {print n+0}' \
     "$TEST_HOME/deepseek-run.args")" == 2 ]] \
     || fail "serial run did not isolate HOME in its preflight and run containers"
-assert_has "$IMAGE_TEST_HOME/.claude:/opt/aka-agent-state/.claude:ro" "${args[@]}"
-assert_has "$IMAGE_TEST_HOME/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
 assert_not_has "$IMAGE_TEST_HOME/.claude:$IMAGE_TEST_HOME/.claude" "${args[@]}"
 assert_not_has "$IMAGE_TEST_HOME/.claude.json:$IMAGE_TEST_HOME/.claude.json" "${args[@]}"
 assert_before "HOME=/tmp/aka-home-serial-preflight" "_container_preflight" "${args[@]}"
 assert_before "HOME=/tmp/aka-home-serial" "main.py" "${args[@]}"
+
+# Of the host's Claude Code state, every container of a run and the agent check get the login
+# files alone: one read-only mount per file, and ~/.claude.json as a reduced copy from a private
+# directory. The state directory and the file itself, which hold the sessions, the prompt history,
+# the instruction file and the list of projects, are never mounted.
+for mode in check-agents run parallel-run; do
+    mapfile -t args < "$TEST_HOME/deepseek-$mode.args"
+    for name in .credentials.json settings.json; do
+        assert_has "$IMAGE_TEST_HOME/.claude/$name:/opt/aka-agent-state/.claude/$name:ro" "${args[@]}"
+    done
+    assert_has_match "*/aka-agent-state.*/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
+    assert_not_has "$IMAGE_TEST_HOME/.claude:/opt/aka-agent-state/.claude:ro" "${args[@]}"
+    assert_not_has "$IMAGE_TEST_HOME/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
+    assert_no_match "$IMAGE_TEST_HOME/.claude:*" "${args[@]}"
+    assert_no_match "$IMAGE_TEST_HOME/.claude.json:*" "${args[@]}"
+    for name in CLAUDE.md history.jsonl projects; do
+        assert_no_match "*$IMAGE_TEST_HOME/.claude/$name*" "${args[@]}"
+    done
+done
+[[ "$(grep -c -- '/\.claude\.json:/opt/aka-agent-state/\.claude\.json:ro$' "$TEST_HOME/deepseek-run.args")" == 2 ]] \
+    || fail "serial run did not give the reduced Claude Code config to its preflight and run containers"
+
+# The agent check sees what the containers of a run see, in a private HOME of its own.
+# AGENT_HOME_ISOLATION=0 checks the host's state in place, as a non-isolated container uses it.
+mapfile -t args < "$TEST_HOME/deepseek-check-agents.args"
+assert_has "AGENT_KERNEL_ARENA_ISOLATED_HOME=1" "${args[@]}"
+assert_has "HOME=/tmp/aka-home-check-agents" "${args[@]}"
+assert_not_has "HOME=$IMAGE_TEST_HOME" "${args[@]}"
+mapfile -t args < <(run_check_args "$IMAGE_TEST_HOME" "$DEEPSEEK_CONFIG" \
+    AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX")
+assert_has "HOME=$IMAGE_TEST_HOME" "${args[@]}"
+assert_has "$IMAGE_TEST_HOME/.claude:$IMAGE_TEST_HOME/.claude" "${args[@]}"
+assert_has "$IMAGE_TEST_HOME/.claude.json:$IMAGE_TEST_HOME/.claude.json" "${args[@]}"
+assert_not_has "AGENT_KERNEL_ARENA_ISOLATED_HOME=1" "${args[@]}"
+assert_no_match "*:/opt/aka-agent-state/*" "${args[@]}"
+
+# The reduced config holds the login and first-run settings and none of the host's use of the
+# CLI. It is readable by its owner only, in a directory of the runner's own that is gone once
+# the container has ended, whether the container succeeded or failed.
+STATE_STAGE_TMP="$TEST_HOME/state-stage-tmp"
+for container_exit in 0 7; do
+    STATE_CAPTURE="$TEST_HOME/state-capture-$container_exit"
+    rm -rf "$STATE_STAGE_TMP"
+    mkdir -p "$STATE_STAGE_TMP" "$STATE_CAPTURE"
+    status=0
+    env HOME="$IMAGE_TEST_HOME" AKA_GPU_ARCH=gfx950 AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX" \
+        TMPDIR="$STATE_STAGE_TMP" FAKE_AGENT_STATE_CAPTURE="$STATE_CAPTURE" FAKE_DOCKER_EXIT="$container_exit" \
+        bash "$RUNNER" check-agents --config_name "$DEEPSEEK_CONFIG" > "$STATE_CAPTURE/args" 2>/dev/null || status=$?
+    [[ "$status" == "$container_exit" ]] || fail "check-agents exited $status for a container that exited $container_exit"
+    [[ -s "$STATE_CAPTURE/claude.json" ]] || fail "no reduced Claude Code config was mounted"
+    "$REAL_PYTHON3" - "$STATE_CAPTURE/claude.json" <<'PY' || fail "the reduced Claude Code config is not the login settings alone"
+import json, sys
+config = json.load(open(sys.argv[1]))
+assert config == {"oauthAccount": {"emailAddress": "user@example.com"}, "hasCompletedOnboarding": True}, config
+PY
+    ! grep -q "private-project" "$STATE_CAPTURE/claude.json" \
+        || fail "the reduced Claude Code config names a project of the host"
+    [[ "$(cat "$STATE_CAPTURE/modes")" == "0o600 0o700" ]] \
+        || fail "the reduced Claude Code config is readable by others: $(cat "$STATE_CAPTURE/modes")"
+    mapfile -t args < "$STATE_CAPTURE/args"
+    assert_has_match "$STATE_STAGE_TMP/aka-agent-state.*/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
+    ! compgen -G "$STATE_STAGE_TMP/aka-agent-state.*" > /dev/null \
+        || fail "the runner left its copy of a login file behind (container exit $container_exit)"
+done
+grep -q '"projects"' "$IMAGE_TEST_HOME/.claude.json" || fail "the host's Claude Code config was changed"
+
+# A ~/.claude.json that cannot be reduced is not given to the container at all, never whole:
+# the agent check in the container then reports a CLI that is not signed in.
+UNREADABLE_CLAUDE_HOME="$TEST_HOME/unreadable-claude-home"
+mkdir -p "$UNREADABLE_CLAUDE_HOME/.claude"
+touch "$UNREADABLE_CLAUDE_HOME/.claude/.credentials.json"
+printf 'not json, with a private-project name\n' > "$UNREADABLE_CLAUDE_HOME/.claude.json"
+env HOME="$UNREADABLE_CLAUDE_HOME" AKA_GPU_ARCH=gfx950 AKA_AGENTS=claude_code AKA_NODE_PREFIX="$IMAGE_TEST_PREFIX" \
+    bash "$RUNNER" check-agents --config_name "$DEEPSEEK_CONFIG" \
+    > "$TEST_HOME/unreadable-claude.args" 2> "$TEST_HOME/unreadable-claude.err" \
+    || fail "check-agents did not start its container without the Claude Code config"
+mapfile -t args < "$TEST_HOME/unreadable-claude.args"
+assert_has "$UNREADABLE_CLAUDE_HOME/.claude/.credentials.json:/opt/aka-agent-state/.claude/.credentials.json:ro" "${args[@]}"
+assert_no_match "*:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
+grep -q "is not given to the container" "$TEST_HOME/unreadable-claude.err" \
+    || fail "the runner did not say that it withheld the Claude Code config"
+! grep -q "private-project" "$TEST_HOME/unreadable-claude.err" \
+    || fail "the runner quoted the Claude Code config in its message"
 
 # Global and architecture overrides retain their established priority.
 mapfile -t args < <(run_check_args "$IMAGE_TEST_HOME" "$DEEPSEEK_CONFIG" \
@@ -650,6 +784,32 @@ assert_not_has "$GEAK_SDK_PYTHONPATH" "${args[@]}"
 assert_not_has "$UNRELATED_GEAK_WORKFLOW_DIR:$UNRELATED_GEAK_WORKFLOW_DIR:ro" "${args[@]}"
 assert_not_has "GEAK_V4_WORKFLOW_DIR=$UNRELATED_GEAK_WORKFLOW_DIR" "${args[@]}"
 
+# An isolated container gets Cursor Agent's configuration file and its login file, and nothing
+# else of its two host directories: not the chats, the prompt history or the per-project records.
+# With no login file to give, the runner stops before a container starts and names the file;
+# it does not fall back to the directory.
+if cursor_error="$(run_check_args "$CURSOR_HOME" "$CURSOR_CONFIG" AGENT_HOME_ISOLATION=1 2>&1)"; then
+    fail "an isolated Cursor Agent check started without a login file"
+fi
+cursor_error="$(env HOME="$CURSOR_HOME" AKA_GPU_ARCH=gfx950 \
+    bash "$RUNNER" check-agents --config_name "$CURSOR_CONFIG" 2>&1 >/dev/null || true)"
+[[ "$cursor_error" == *"Cursor Agent login not found: none of auth.json in $CURSOR_HOME/.config/cursor"* ]] \
+    || fail "a missing Cursor Agent login file is reported as: $cursor_error"
+mkdir -p "$CURSOR_HOME/.cursor/chats" "$CURSOR_HOME/.cursor/projects"
+touch "$CURSOR_HOME/.cursor/cli-config.json" "$CURSOR_HOME/.cursor/prompt_history.json" \
+    "$CURSOR_HOME/.cursor/chats/chat.json" "$CURSOR_HOME/.config/cursor/auth.json"
+mapfile -t args < <(run_check_args "$CURSOR_HOME" "$CURSOR_CONFIG" AGENT_HOME_ISOLATION=1 \
+    AKA_CONTAINER_HOME=/tmp/cursor-worker-home)
+assert_has "$CURSOR_HOME/.local/share/cursor-agent:$CURSOR_HOME/.local/share/cursor-agent:ro" "${args[@]}"
+assert_has "$CURSOR_HOME/.cursor/cli-config.json:/opt/aka-agent-state/.cursor/cli-config.json:ro" "${args[@]}"
+assert_has "$CURSOR_HOME/.config/cursor/auth.json:/opt/aka-agent-state/.config/cursor/auth.json:ro" "${args[@]}"
+assert_has "HOME=/tmp/cursor-worker-home" "${args[@]}"
+assert_no_match "$CURSOR_HOME/.cursor:*" "${args[@]}"
+assert_no_match "$CURSOR_HOME/.config/cursor:*" "${args[@]}"
+for name in prompt_history.json chats projects; do
+    assert_no_match "*$CURSOR_HOME/.cursor/$name*" "${args[@]}"
+done
+
 # Grok Build's launcher in ~/.local/bin links into ~/.grok/bin, whose links point
 # at the binary in ~/.grok/downloads. An isolated worker gets that installation
 # read-only in place and the login and configuration files alone as state: the
@@ -726,8 +886,11 @@ WORKSPACE_NAMES
 NATIVE_CODEX_HOME="$TEST_HOME/native-codex-home"
 NATIVE_CODEX_RELEASE="$NATIVE_CODEX_HOME/.codex/packages/standalone/releases/0.147.0/bin"
 NATIVE_CODEX_CONFIG="$TEST_HOME/native-codex-config.yaml"
-mkdir -p "$NATIVE_CODEX_HOME/.local/bin" "$NATIVE_CODEX_RELEASE"
-touch "$NATIVE_CODEX_RELEASE/codex"
+mkdir -p "$NATIVE_CODEX_HOME/.local/bin" "$NATIVE_CODEX_RELEASE" "$NATIVE_CODEX_HOME/.codex/sessions/2026" \
+    "$NATIVE_CODEX_HOME/.codex/memories"
+touch "$NATIVE_CODEX_RELEASE/codex" "$NATIVE_CODEX_HOME/.codex/auth.json" "$NATIVE_CODEX_HOME/.codex/config.toml" \
+    "$NATIVE_CODEX_HOME/.codex/AGENTS.md" "$NATIVE_CODEX_HOME/.codex/history.jsonl" \
+    "$NATIVE_CODEX_HOME/.codex/sessions/2026/rollout.jsonl" "$NATIVE_CODEX_HOME/.codex/memories/notes.md"
 chmod +x "$NATIVE_CODEX_RELEASE/codex"
 ln -s "$NATIVE_CODEX_RELEASE/codex" "$NATIVE_CODEX_HOME/.local/bin/codex"
 printf 'agent:\n  template: codex\n' > "$NATIVE_CODEX_CONFIG"
@@ -740,20 +903,48 @@ mapfile -t args < <(run_check_args \
     AKA_CONTAINER_HOME=/tmp/native-codex-home)
 assert_has "$NATIVE_CODEX_HOME/.local/bin:$NATIVE_CODEX_HOME/.local/bin:ro" "${args[@]}"
 assert_has "$NATIVE_CODEX_HOME/.codex/packages/standalone:$NATIVE_CODEX_HOME/.codex/packages/standalone:ro" "${args[@]}"
-assert_has "$NATIVE_CODEX_HOME/.codex:/opt/aka-agent-state/.codex:ro" "${args[@]}"
+# Of the Codex state directory the container gets the login and configuration files, one
+# read-only mount each: not the directory, with its sessions, prompt history, memories and
+# instruction file.
+for name in auth.json config.toml; do
+    assert_has "$NATIVE_CODEX_HOME/.codex/$name:/opt/aka-agent-state/.codex/$name:ro" "${args[@]}"
+done
+assert_no_match "$NATIVE_CODEX_HOME/.codex:*" "${args[@]}"
+for name in AGENTS.md history.jsonl sessions memories; do
+    assert_no_match "*$NATIVE_CODEX_HOME/.codex/$name*" "${args[@]}"
+done
 assert_has "AGENT_KERNEL_ARENA_ISOLATED_HOME=1" "${args[@]}"
 assert_not_has "/opt/node" "${args[@]}"
 
 NATIVE_CODEX_STATE="$TEST_HOME/native-codex-state"
 NATIVE_CODEX_WORKER_HOME="$TEST_HOME/native-codex-worker-home"
-mkdir -p "$NATIVE_CODEX_STATE/.codex/packages/standalone" "$NATIVE_CODEX_STATE/.codex/sessions"
-touch "$NATIVE_CODEX_STATE/.codex/auth.json" "$NATIVE_CODEX_STATE/.codex/packages/standalone/large-runtime"
+# The copy into a private HOME takes the login files by name as well: a state root that holds
+# more (here every CLI's records of earlier use) gives a HOME the login files and nothing else.
+# Inside a container the runner's own mount root arrives as AGENT_STATE_MOUNT_ROOT.
+mkdir -p "$NATIVE_CODEX_STATE/.codex/packages/standalone" "$NATIVE_CODEX_STATE/.codex/sessions" \
+    "$NATIVE_CODEX_STATE/.claude/projects/-work-private" "$NATIVE_CODEX_STATE/.cursor/chats" \
+    "$NATIVE_CODEX_STATE/.config/cursor" "$NATIVE_CODEX_STATE/.grok/sessions"
+touch "$NATIVE_CODEX_STATE/.codex/auth.json" "$NATIVE_CODEX_STATE/.codex/packages/standalone/large-runtime" \
+    "$NATIVE_CODEX_STATE/.codex/config.toml" "$NATIVE_CODEX_STATE/.codex/history.jsonl" \
+    "$NATIVE_CODEX_STATE/.codex/AGENTS.md" "$NATIVE_CODEX_STATE/.codex/sessions/rollout.jsonl" \
+    "$NATIVE_CODEX_STATE/.claude/.credentials.json" "$NATIVE_CODEX_STATE/.claude/settings.json" \
+    "$NATIVE_CODEX_STATE/.claude/CLAUDE.md" "$NATIVE_CODEX_STATE/.claude/history.jsonl" \
+    "$NATIVE_CODEX_STATE/.claude/projects/-work-private/session.jsonl" "$NATIVE_CODEX_STATE/.claude.json" \
+    "$NATIVE_CODEX_STATE/.cursor/cli-config.json" "$NATIVE_CODEX_STATE/.cursor/prompt_history.json" \
+    "$NATIVE_CODEX_STATE/.cursor/chats/chat.json" "$NATIVE_CODEX_STATE/.config/cursor/auth.json" \
+    "$NATIVE_CODEX_STATE/.grok/auth.json" "$NATIVE_CODEX_STATE/.grok/config.toml" \
+    "$NATIVE_CODEX_STATE/.grok/sessions/session.json"
 HOME="$NATIVE_CODEX_WORKER_HOME" \
-    AKA_AGENT_STATE_MOUNT_ROOT="$NATIVE_CODEX_STATE" \
+    AGENT_STATE_MOUNT_ROOT="$NATIVE_CODEX_STATE" \
     bash "$RUNNER" _container_prepare_worker_home
-[[ -f "$NATIVE_CODEX_WORKER_HOME/.codex/auth.json" ]] || fail "native Codex auth state was not copied"
-[[ -d "$NATIVE_CODEX_WORKER_HOME/.codex/sessions" ]] || fail "native Codex session state was not copied"
-[[ ! -e "$NATIVE_CODEX_WORKER_HOME/.codex/packages" ]] || fail "native Codex packages were copied into worker HOME"
+worker_files="$(cd "$NATIVE_CODEX_WORKER_HOME" && find . -type f | LC_ALL=C sort | tr '\n' ' ')"
+expected_files="./.claude.json ./.claude/.credentials.json ./.claude/settings.json ./.codex/auth.json ./.codex/config.toml ./.config/cursor/auth.json ./.cursor/cli-config.json ./.grok/auth.json ./.grok/config.toml "
+[[ "$worker_files" == "$expected_files" ]] \
+    || fail "a private HOME received more or less than the login files: $worker_files"
+[[ -z "$(find "$NATIVE_CODEX_WORKER_HOME" -mindepth 2 -type d ! -path "$NATIVE_CODEX_WORKER_HOME/.config/cursor")" ]] \
+    || fail "a private HOME received a state directory of a CLI"
+[[ -f "$NATIVE_CODEX_STATE/.codex/sessions/rollout.jsonl" && -f "$NATIVE_CODEX_STATE/.claude/history.jsonl" ]] \
+    || fail "the copy into a private HOME changed its source"
 
 # A small auth/config seed avoids copying host sessions and worktrees. Native
 # packages must still come from the real host installation, not the seed.
@@ -772,12 +963,28 @@ for isolation in 0 1; do
     assert_has "_container_check_agents" "${args[@]}"
     assert_has "codex" "${args[@]}"
     if [[ "$isolation" == "1" ]]; then
-        assert_has "$CODEX_PRIVATE_AUTH_DIR:/opt/aka-agent-state/.codex:ro" "${args[@]}"
+        for name in auth.json config.toml; do
+            assert_has "$CODEX_PRIVATE_AUTH_DIR/$name:/opt/aka-agent-state/.codex/$name:ro" "${args[@]}"
+            assert_not_has "$NATIVE_CODEX_HOME/.codex/$name:/opt/aka-agent-state/.codex/$name:ro" "${args[@]}"
+        done
+        assert_not_has "$CODEX_PRIVATE_AUTH_DIR:/opt/aka-agent-state/.codex:ro" "${args[@]}"
         assert_has "AGENT_KERNEL_ARENA_ISOLATED_HOME=1" "${args[@]}"
     else
         assert_has "$CODEX_PRIVATE_AUTH_DIR:$NATIVE_CODEX_HOME/.codex" "${args[@]}"
     fi
 done
+# A Codex directory without a login file stops an isolated check before a container starts.
+CODEX_EMPTY_AUTH_DIR="$TEST_HOME/empty-codex-auth"
+mkdir -p "$CODEX_EMPTY_AUTH_DIR/sessions"
+touch "$CODEX_EMPTY_AUTH_DIR/history.jsonl"
+if codex_error="$(env HOME="$NATIVE_CODEX_HOME" AKA_GPU_ARCH=gfx950 PATH="$NATIVE_CODEX_HOME/.local/bin:$PATH" \
+    AKA_CODEX_AUTH_DIR="$CODEX_EMPTY_AUTH_DIR" \
+    bash "$RUNNER" check-agents --config_name "$NATIVE_CODEX_CONFIG" 2>&1)"; then
+    fail "an isolated Codex check started without a login file"
+fi
+[[ "$codex_error" == *"Codex login not found: none of auth.json, config.toml in $CODEX_EMPTY_AUTH_DIR"* ]] \
+    || fail "a missing Codex login file is reported as: $codex_error"
+[[ "$codex_error" != *"/opt/aka-agent-state"* ]] || fail "a container was started without a Codex login file"
 
 CODEX_PRIVATE_STATE="$TEST_HOME/private-codex-state"
 CODEX_PRIVATE_WORKER_HOME="$TEST_HOME/private-codex-worker-home"
@@ -805,8 +1012,8 @@ QUALITY_PREFIX="$TEST_HOME/quality-node"
 QUALITY_BIN="$TEST_HOME/quality-bin"
 QUALITY_CONFIG="$TEST_HOME/quality-loop.yaml"
 QUALITY_DOCKER_EVENTS="$TEST_HOME/quality-docker-events"
-mkdir -p "$QUALITY_HOME/.codex" "$QUALITY_HOME/.config/gh" "$QUALITY_PREFIX/bin" "$QUALITY_BIN"
-touch "$QUALITY_PREFIX/bin/node" "$QUALITY_PREFIX/bin/codex"
+mkdir -p "$QUALITY_HOME/.codex/sessions" "$QUALITY_HOME/.config/gh" "$QUALITY_PREFIX/bin" "$QUALITY_BIN"
+touch "$QUALITY_PREFIX/bin/node" "$QUALITY_PREFIX/bin/codex" "$QUALITY_HOME/.codex/auth.json"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$QUALITY_BIN/gh"
 chmod +x "$QUALITY_BIN/gh"
 printf '#!/usr/bin/env bash\ncase "$*" in *"agents.quality_loop.host start"*) echo "%s";; *"agents.quality_loop.host paths"*) printf "%%s\\n%%s\\n" "%s" "%s";; *"agents.quality_loop.host finalize"*) [[ -z "${FAKE_DOCKER_EVENTS:-}" ]] || printf "host-finalize\\n" >> "$FAKE_DOCKER_EVENTS"; echo test-pr;; *) exec "$REAL_PYTHON3" "$@";; esac\n' \
@@ -825,7 +1032,8 @@ mapfile -t args < <(
         bash "$RUNNER" quality-loop --config "$QUALITY_CONFIG" 2>/dev/null
 )
 assert_has "$QUALITY_PREFIX:/opt/node:ro" "${args[@]}"
-assert_has "$QUALITY_HOME/.codex:/opt/aka-agent-state/.codex:ro" "${args[@]}"
+assert_has "$QUALITY_HOME/.codex/auth.json:/opt/aka-agent-state/.codex/auth.json:ro" "${args[@]}"
+assert_no_match "$QUALITY_HOME/.codex:*" "${args[@]}"
 assert_has "$ROOT:/workspace:ro" "${args[@]}"
 assert_has "$ROOT/$QUALITY_ARTIFACT_REL:/workspace/$QUALITY_ARTIFACT_REL" "${args[@]}"
 assert_has "$ROOT/$QUALITY_WORKTREE_REL:/workspace/$QUALITY_WORKTREE_REL" "${args[@]}"
@@ -901,6 +1109,8 @@ mapfile -t args < <(run_check_args \
     AKA_NODE_PREFIX="$CODEX_PREFIX" \
     DEEPSEEK_API_KEY=codex-must-not-receive-deepseek \
     DEEPSEEK_BASE_URL=https://example.invalid \
+    QWEN_API_KEY=codex-must-not-receive-qwen \
+    QWEN_BASE_URL=https://example.invalid/v1 \
     ANTHROPIC_API_KEY=codex-must-not-receive-this \
     GEAK_V4_WORKFLOW_DIR="$UNRELATED_GEAK_WORKFLOW_DIR")
 assert_has "$CODEX_PREFIX:/opt/node:ro" "${args[@]}"
@@ -909,6 +1119,9 @@ assert_has "codex" "${args[@]}"
 assert_not_has "DEEPSEEK_API_KEY" "${args[@]}"
 assert_not_has "DEEPSEEK_BASE_URL" "${args[@]}"
 assert_not_has "$CODEX_PREFIX:/opt/dsh-node:ro" "${args[@]}"
+assert_not_has "QWEN_API_KEY" "${args[@]}"
+assert_not_has "QWEN_BASE_URL" "${args[@]}"
+assert_not_has "$CODEX_PREFIX:/opt/qwen-node:ro" "${args[@]}"
 assert_not_has "ANTHROPIC_API_KEY" "${args[@]}"
 assert_not_has "$GEAK_SDK_PYTHONPATH" "${args[@]}"
 assert_not_has "$UNRELATED_GEAK_WORKFLOW_DIR:$UNRELATED_GEAK_WORKFLOW_DIR:ro" "${args[@]}"
@@ -923,7 +1136,8 @@ for isolation in 0 1; do
     assert_not_has "$CODEX_HOME/.codex:$CODEX_HOME/.codex" "${args[@]}"
     assert_not_has "$CODEX_HOME/.codex:/opt/aka-agent-state/.codex:ro" "${args[@]}"
     if [[ "$isolation" == "1" ]]; then
-        assert_has "$CODEX_PRIVATE_AUTH_DIR:/opt/aka-agent-state/.codex:ro" "${args[@]}"
+        assert_has "$CODEX_PRIVATE_AUTH_DIR/auth.json:/opt/aka-agent-state/.codex/auth.json:ro" "${args[@]}"
+        assert_not_has "$CODEX_PRIVATE_AUTH_DIR:/opt/aka-agent-state/.codex:ro" "${args[@]}"
     else
         assert_has "$CODEX_PRIVATE_AUTH_DIR:$CODEX_HOME/.codex" "${args[@]}"
     fi
@@ -965,6 +1179,46 @@ assert_not_has "cursor" "${args[@]}"
 if run_check_args "$DSH_TEST_HOME" "$DSH_CONFIG" \
     AKA_NODE_PREFIX="$TEST_HOME/missing-dsh" >/dev/null; then
     fail "DeepSeek check accepted a missing CLI installation"
+fi
+
+# Qwen Code is opt-in in the same way: only its npm installation is mounted, the
+# endpoint and its key are forwarded by name, and the host's ~/.qwen stays out.
+QWEN_TEST_HOME="$TEST_HOME/qwen-home"
+QWEN_PREFIX="$TEST_HOME/qwen-node"
+QWEN_CONFIG="$TEST_HOME/qwen-config.yaml"
+mkdir -p "$QWEN_TEST_HOME/.qwen" "$QWEN_PREFIX/bin"
+touch "$QWEN_PREFIX/bin/node" "$QWEN_PREFIX/bin/qwen"
+printf 'agent:\n  template: qwen_code\n' > "$QWEN_CONFIG"
+mapfile -t args < <(run_check_args \
+    "$QWEN_TEST_HOME" "$QWEN_CONFIG" \
+    AKA_NODE_PREFIX="$QWEN_PREFIX" \
+    QWEN_API_KEY=qwen-test-secret \
+    QWEN_BASE_URL=https://example.invalid/v1 \
+    DEEPSEEK_API_KEY=unrelated-secret \
+    ANTHROPIC_API_KEY=unrelated-secret)
+assert_has "$QWEN_PREFIX:/opt/qwen-node:ro" "${args[@]}"
+assert_has "PATH=/opt/qwen-node/bin:/opt/claude-node/bin:/opt/node/bin:$QWEN_TEST_HOME/.local/bin:/opt/venv/bin:/usr/local/bin:/opt/rocm/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin" "${args[@]}"
+assert_has "qwen_code" "${args[@]}"
+assert_has "QWEN_API_KEY" "${args[@]}"
+assert_has "QWEN_BASE_URL" "${args[@]}"
+assert_not_has "QWEN_API_KEY=qwen-test-secret" "${args[@]}"
+assert_not_has "QWEN_BASE_URL=https://example.invalid/v1" "${args[@]}"
+assert_not_has "DEEPSEEK_API_KEY" "${args[@]}"
+assert_not_has "ANTHROPIC_API_KEY" "${args[@]}"
+assert_not_has "$QWEN_TEST_HOME/.qwen:$QWEN_TEST_HOME/.qwen" "${args[@]}"
+assert_not_has "$QWEN_PREFIX:/opt/dsh-node:ro" "${args[@]}"
+assert_not_has "codex" "${args[@]}"
+assert_not_has "claude_code" "${args[@]}"
+assert_not_has "cursor" "${args[@]}"
+# A self-served endpoint needs no key: a run without one is still provisioned.
+mapfile -t args < <(run_check_args \
+    "$QWEN_TEST_HOME" "$QWEN_CONFIG" AKA_NODE_PREFIX="$QWEN_PREFIX" QWEN_API_KEY= QWEN_BASE_URL=)
+assert_has "$QWEN_PREFIX:/opt/qwen-node:ro" "${args[@]}"
+assert_not_has "QWEN_API_KEY" "${args[@]}"
+assert_not_has "QWEN_BASE_URL" "${args[@]}"
+if run_check_args "$QWEN_TEST_HOME" "$QWEN_CONFIG" \
+    AKA_NODE_PREFIX="$TEST_HOME/missing-qwen" >/dev/null; then
+    fail "Qwen Code check accepted a missing CLI installation"
 fi
 
 # qa_auditor may override its default review backend in the run config. Provision
@@ -1018,15 +1272,20 @@ assert_not_has "$UNRELATED_GEAK_WORKFLOW_DIR:$UNRELATED_GEAK_WORKFLOW_DIR:ro" "$
 assert_not_has "GEAK_V4_WORKFLOW_DIR=$UNRELATED_GEAK_WORKFLOW_DIR" "${args[@]}"
 
 # An explicit private credential seed replaces only Claude's auth directory;
-# worker isolation still mounts it read-only and never writes back credentials.
+# worker isolation mounts its login files read-only and never writes back credentials.
 CLAUDE_PRIVATE_AUTH_DIR="$TEST_HOME/private-claude-auth"
 mkdir -p "$CLAUDE_PRIVATE_AUTH_DIR"
+touch "$CLAUDE_PRIVATE_AUTH_DIR/.credentials.json" "$NATIVE_CLAUDE_HOME/.claude/.credentials.json"
+printf '{"hasCompletedOnboarding": true}\n' > "$NATIVE_CLAUDE_HOME/.claude.json"
 mapfile -t args < <(run_check_args \
     "$NATIVE_CLAUDE_HOME" "$NATIVE_CLAUDE_CONFIG" \
     AGENT_HOME_ISOLATION=1 AKA_CLAUDE_AUTH_DIR="$CLAUDE_PRIVATE_AUTH_DIR")
-assert_has "$CLAUDE_PRIVATE_AUTH_DIR:/opt/aka-agent-state/.claude:ro" "${args[@]}"
-assert_not_has "$NATIVE_CLAUDE_HOME/.claude:/opt/aka-agent-state/.claude:ro" "${args[@]}"
-assert_has "$NATIVE_CLAUDE_HOME/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
+assert_has "$CLAUDE_PRIVATE_AUTH_DIR/.credentials.json:/opt/aka-agent-state/.claude/.credentials.json:ro" "${args[@]}"
+assert_not_has "$CLAUDE_PRIVATE_AUTH_DIR:/opt/aka-agent-state/.claude:ro" "${args[@]}"
+assert_no_match "$NATIVE_CLAUDE_HOME/.claude:*" "${args[@]}"
+assert_no_match "$NATIVE_CLAUDE_HOME/.claude/*" "${args[@]}"
+assert_has_match "*/aka-agent-state.*/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
+assert_not_has "$NATIVE_CLAUDE_HOME/.claude.json:/opt/aka-agent-state/.claude.json:ro" "${args[@]}"
 
 # Official setup-token authentication is forwarded by name, never by value.
 # It does not require browser-login state, including the .claude.json file.

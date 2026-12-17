@@ -289,18 +289,27 @@ def build_budget(agent_settings: dict):
     return context, output.getvalue()
 
 
-@pytest.mark.parametrize("template", ["geak", "forge", "qa_auditor"])
-def test_time_mode_rejected_for_agents_without_session_resume(template):
-    context, output = build_budget({"template": template, "budget_mode": "time"})
+@pytest.mark.parametrize("template", ["geak", "forge", "qa_auditor", "grok_build"])
+def test_limits_mode_rejected_for_agents_without_session_resume(template):
+    context, output = build_budget({"template": template, "budget_mode": "limits"})
     assert context is None
     assert "not supported" in output
 
 
 @pytest.mark.parametrize("template", ["claude_code", "geak"])
-def test_unknown_budget_mode_rejected_for_every_agent(template):
-    context, output = build_budget({"template": template, "budget_mode": "tokens"})
+@pytest.mark.parametrize("mode", ["token", "time", "tokens"])
+def test_unknown_budget_mode_rejected_for_every_agent(template, mode):
+    context, output = build_budget({"template": template, "budget_mode": mode})
     assert context is None
     assert "budget_mode" in output
+    # The two modes that ``limits`` replaced say so.
+    assert ("was replaced by 'limits'" in output) is (mode != "token")
+
+
+def test_a_token_budget_outside_limits_mode_is_rejected_at_run_start():
+    context, output = build_budget({"template": "claude_code", "token_budget": {"output_tokens": 1000}})
+    assert context is None
+    assert "needs agent.budget_mode: limits" in output
 
 
 def test_removed_task_validator_template_is_rejected_at_run_start():
@@ -310,8 +319,10 @@ def test_removed_task_validator_template_is_rejected_at_run_start():
 
 
 @pytest.mark.parametrize("settings", [
-    {"template": "claude_code", "budget_mode": "time"},
-    {"template": "deepseek_harness", "budget_mode": "time"},
+    {"template": "claude_code", "budget_mode": "limits"},
+    {"template": "codex", "budget_mode": "limits", "token_budget": {"output_tokens": 1000}},
+    {"template": "deepseek_harness", "budget_mode": "limits"},
+    {"template": "qwen_code", "budget_mode": "limits"},
     {"template": "geak", "budget_mode": "iterations"},
     {"template": "geak"},
     {"template": "qa_auditor"},

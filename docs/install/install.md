@@ -34,9 +34,11 @@ The following prerequisites are required before running AgentKernelArena.
 - **Node.js 22+ and npm**, when using the alternative npm installation of Claude
   Code or another npm-installed agent CLI. DeepSeek Harness uses a dedicated
   Node.js 24 prefix; see [its setup guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md).
+  Qwen Code needs a Node.js 22+ prefix that holds its CLI; see
+  [its setup guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md).
 - The selected agent CLI installed and authenticated on the host. The Docker
   runner provisions only the configured agent for a normal run. Codex, Claude
-  Code, Cursor Agent, Grok Build, and DeepSeek Harness have host-CLI checks. See
+  Code, Cursor Agent, Grok Build, DeepSeek Harness, and Qwen Code have host-CLI checks. See
   [Configure agents and models](../how-to/agents.md).
 
 ## Docker runner
@@ -205,6 +207,11 @@ setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_har
 prefix must contain both `bin/node` and `bin/dsh`; select that prefix with
 `AKA_NODE_PREFIX` when necessary. Host `~/.dsh` state is not mounted.
 
+For Qwen Code, follow the [pinned CLI installation and endpoint
+setup](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md#install-and-configure). Its Node
+prefix must contain both `bin/node` and `bin/qwen`; select that prefix with
+`AKA_NODE_PREFIX` when necessary. Host `~/.qwen` state is not mounted.
+
 Specialized integrations require additional runtime setup. Review
 [GEAK](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/geak/README.md) or
 [Forge](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/forge/README.md) before selecting one.
@@ -229,7 +236,9 @@ longer Cursor Agent run over a whole category, use
 | `example_configs/quickstart_claude_w7900.yaml` | First Claude Code run on a Radeon PRO W7900 (`gfx1100`); refuses other `gfx1100` boards. |
 | `example_configs/quickstart_deepseek_harness_mi300.yaml` | First DeepSeek Harness run on MI300/MI300X (`gfx942`). |
 | `example_configs/quickstart_deepseek_harness_mi355x.yaml` | First DeepSeek Harness run on MI355X (`gfx950`). |
+| `example_configs/quickstart_qwen_code_mi355x.yaml` | First Qwen Code run on MI355X (`gfx950`); needs the endpoint of a served Qwen model. |
 | `example_configs/benchmark_cursor_mi355x.yaml` | Cursor Agent over a task category on MI355X; requires an installed and authenticated Cursor Agent CLI. |
+| `example_configs/benchmark_limits_mi355x.yaml` | The comparison protocol on MI355X: `budget_mode: limits` with the standard limits and two agents per GPU. |
 
 The default `make docker-run` configuration is the generic MI300-series quickstart.
 On another GPU, always pass the matching `CONFIG`; for MI355X, use
@@ -288,9 +297,9 @@ make docker-check-agents AGENTS=all
 ```
 
 `AGENTS=all` is the explicit strict check for Cursor, Claude Code, and Codex;
-Grok Build and DeepSeek Harness are checked when named or selected by the config.
+Grok Build, DeepSeek Harness, and Qwen Code are checked when named or selected by the config.
 
-Codex uses the host's `~/.codex` directory by default. To use a separate, small
+Codex uses the host's `~/.codex` directory by default. To use a separate
 authentication/configuration directory, set `AKA_CODEX_AUTH_DIR` before an agent
 check or run:
 
@@ -300,14 +309,16 @@ AKA_CODEX_AUTH_DIR="$HOME/.config/aka-codex-auth" \
 ```
 
 The directory must already exist, be readable, and contain the authentication
-and configuration needed by the selected Codex CLI. It can omit sessions,
-worktrees, and package history. With worker-home isolation enabled, the runner
-mounts this source read-only and copies its contents into the worker's writable
-temporary home; worker updates do not write back to the source. Without
-isolation, it replaces the usual writable `~/.codex` mount. Native Codex packages
-remain mounted from the host installation, independently of this override.
-The normal CLI authentication check still runs. Leaving `AKA_CODEX_AUTH_DIR`
-unset preserves the existing mounts and copying behavior.
+and configuration needed by the selected Codex CLI: `auth.json` and, if used,
+`config.toml`. With a private HOME (a run, and the agent check by default), the
+runner mounts these two files read-only and copies them into the container's
+and each task's temporary home; nothing else of the directory, or of `~/.codex`,
+is mounted, and updates in a container do not write back to the source. See
+[What a task gets from the host](../how-to/agents.md#what-a-task-gets-from-the-host).
+Without isolation (`AGENT_HOME_ISOLATION=0` for the agent check, `make
+docker-shell`), the directory replaces the usual writable `~/.codex` mount.
+Native Codex packages remain mounted from the host installation, independently
+of this override. The normal CLI authentication check still runs.
 
 DeepSeek Harness is opt-in: select its run config or pass
 `AGENTS=deepseek_harness`. Export `DEEPSEEK_API_KEY` before the check/run; the
@@ -315,6 +326,15 @@ runner forwards it by environment-variable name only for DeepSeek runs.
 Its check verifies CLI version and credential presence without contacting the
 provider. Model and endpoint settings live in
 [`agents/deepseek_harness/agent_config.yaml`](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/agent_config.yaml).
+
+Qwen Code is opt-in in the same way: select its run config or pass
+`AGENTS=qwen_code`. Export `QWEN_BASE_URL` with the Chat Completions endpoint
+of the model before the check/run, and `QWEN_API_KEY` where the endpoint asks
+for a key; the runner forwards both by environment-variable name only for Qwen
+Code runs. Its check verifies the CLI version and reports whether an endpoint
+and a key are set, without contacting the endpoint. Model and endpoint settings
+live in
+[`agents/qwen_code/agent_config.yaml`](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/agent_config.yaml).
 
 Specialized integrations read credentials and provider endpoints from their
 own environment/configuration; their documentation describes the additional

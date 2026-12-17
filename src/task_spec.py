@@ -6,7 +6,7 @@ self-contained: they implement the command protocol, not imports of TaskSpec.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 import math
 import re
@@ -366,7 +366,7 @@ def _optional_fields(obj: dict) -> None:
         # one target language; a task author never declares it.
         contract = _mapping(obj["contract"], "contract", {
             "schema_version", "task_file", "target_language", "baseline_language", "operator",
-            "world_size", "case_weights", "roofline"})
+            "world_size", "case_weights", "roofline_version"})
         if contract.get("schema_version") != 3 or contract.get("task_file") != "task.yaml":
             raise TaskConfigError("contract identifies a schema-v3 task.yaml")
         if contract.get("target_language") != obj["candidate"]["language"]:
@@ -376,8 +376,10 @@ def _optional_fields(obj: dict) -> None:
             raise TaskConfigError("contract.world_size (a multi-GPU task's GPU count) must be 2 to 8")
         if "case_weights" in contract:
             validate_case_weights(contract["case_weights"])
-        if "roofline" in contract:
-            validate_roofline(contract["roofline"])
+        if "roofline_version" in contract:
+            # Only the version: the roofline's times are evaluator-side data and never part of this
+            # record, which is written into the workspace an agent works in (TaskSpec.roofline).
+            _text(contract["roofline_version"], "contract.roofline_version")
 
 
 def validate_case_weights(weights: Any) -> dict[str, float]:
@@ -392,7 +394,7 @@ def validate_case_weights(weights: Any) -> dict[str, float]:
 ROOFLINE_SCHEMA = "roofline/1"
 
 
-def validate_roofline(record: Any, where: str = "contract.roofline") -> dict:
+def validate_roofline(record: Any, where: str = "roofline.json") -> dict:
     """A task's roofline: per performance case, the estimated best time and a hard lower bound.
 
     Times are microseconds per timed call on the GPU architecture ``arch``. ``estimate_us`` is what
@@ -431,6 +433,8 @@ class TaskSpec:
     baseline: BaselineSpec
     actions: tuple[ActionSpec, ...]
     _config: dict
+    # The task's roofline, attached by ``load_task_spec`` from the task package (``with_roofline``).
+    _roofline: dict | None = field(default=None, repr=False)
 
     @classmethod
     def from_mapping(cls, config: Mapping[str, Any], *, task_id: str) -> "TaskSpec":
@@ -473,10 +477,43 @@ class TaskSpec:
         return None if weights is None else validate_case_weights(weights)
 
     @property
+    def roofline_version(self) -> str | None:
+        """The version of the roofline a schema-v3 task is scored against, or None without one."""
+        return (self._config.get("contract") or {}).get("roofline_version")
+
+    @property
     def roofline(self) -> dict | None:
-        """The schema-v3 task's per-case roofline (see ``validate_roofline``), or None without one."""
-        record = (self._config.get("contract") or {}).get("roofline")
-        return None if record is None else validate_roofline(record)
+        """The schema-v3 task's per-case roofline (see ``validate_roofline``), or None without one.
+
+        The roofline is evaluator-side data: an agent is never given its times. ``load_task_spec``
+        reads it from the task package in the repository checkout; the execution record
+        (``to_mapping``), which is written into the workspace and the agent's context files,
+        carries only ``contract.roofline_version``. A specification rebuilt from that record
+        therefore knows that the task has a roofline without holding it, and this property raises
+        instead of answering None, so that such a task is never scored by plain speedup by mistake.
+        """
+        version = self.roofline_version
+        if version is None:
+            return None
+        if self._roofline is None:
+            raise TaskConfigError(
+                f"Task {self.task_id} is scored against its roofline (version {version}), which this "
+                "specification does not hold: load the task from its package with load_task_spec")
+        return deepcopy(self._roofline)
+
+    def with_roofline(self, record: Any) -> "TaskSpec":
+        """This specification with the roofline read from the task package (None: the task ships none)."""
+        version = self.roofline_version
+        if record is None:
+            if version is not None:
+                raise TaskConfigError(f"Task {self.task_id} names roofline version {version} but its "
+                                      "package provides no roofline")
+            return self
+        record = deepcopy(validate_roofline(record))
+        if record["version"] != version:
+            raise TaskConfigError(f"Task {self.task_id}: the roofline of the package is version "
+                                  f"{record['version']!r}, the execution record names {version!r}")
+        return replace(self, _roofline=record)
 
     @property
     def target_language(self) -> str | None:
@@ -533,13 +570,13 @@ def load_task_spec(config_path: Path, *, task_id: str, target_language: str | No
     ignores the run's target language.
     """
     if Path(config_path).name == "task.yaml":
-        from .task_contract import execution_config
+        from .task_contract import resolve_execution
 
         if target_language is None:
             raise TaskConfigError("A schema-v3 task needs the run's target_language")
-        return TaskSpec.from_mapping(
-            execution_config(Path(config_path), task_id=task_id, target_language=target_language),
-            task_id=task_id)
+        contract, config = resolve_execution(Path(config_path), task_id=task_id, target_language=target_language)
+        # The roofline comes from the task package and stays with the evaluator (TaskSpec.roofline).
+        return TaskSpec.from_mapping(config, task_id=task_id).with_roofline(contract.roofline)
     with Path(config_path).open(encoding="utf-8") as handle:
         try:
             config = yaml.load(handle, Loader=_UniqueKeyLoader)

@@ -550,7 +550,7 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
     from .eval_tools.config import EvalToolsConfig, merge_task_tool_config
     from .eval_tools.contracts import SourceEvidence
     from .eval_tools.evidence import capture_submission_evidence, load_submission_evidence
-    from .score import roofline_for_arch, task_result_scoring
+    from .score import ROOFLINE_PROGRESS, read_report, roofline_for_arch, task_result_scoring
     from .task_protocol import performance_cases
     from .task_runtime import bind_session_runtime
 
@@ -620,7 +620,20 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
     if session.spec.case_weights is not None:
         # The speedup_ratio of a weighted task is sum(w*t_baseline)/sum(w*t_candidate) over these cases.
         result["case_weights"] = session.spec.case_weights
-    roofline = session.spec.roofline
+    try:
+        # The record read from the task package. An agent never has it: no workspace file holds it.
+        roofline = session.spec.roofline
+    except ValueError as exc:
+        # Fail closed. A task with a roofline whose specification came without the record (it was
+        # rebuilt from a workspace or session file) must not be scored by plain speedup instead.
+        log.error("The task's roofline is not available to the evaluator: %s", exc)
+        result.update(pass_compilation=False, pass_correctness=False, average_speedup=0.0,
+                      best_optimized_execution_time=0.0, benchmark_method_consistent=False,
+                      framework_error=result.get("framework_error") or f"{type(exc).__name__}: {exc}")
+        roofline = None
+        # The task is scored by progress and this evaluation could not be: the report names that
+        # method with its score of 0, so a run does not look as if it had scored some tasks by speedup.
+        result["score_method"] = ROOFLINE_PROGRESS
     if runtime is not None:
         # The roofline's times hold for one GPU architecture: on another one the task keeps the
         # speedup score. Without a bound runtime the evaluation has failed and scores 0 either way.
@@ -628,8 +641,11 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
     if roofline is not None:
         # A task with a roofline is scored by progress toward it (src/score.py). The record comes
         # from the task package, and the candidate's starting state decides the base of the score.
+        # The method is recorded beside the record, not only implied by it: a report that later
+        # loses its roofline is then still known to need one (task_result_scoring).
         result["roofline"] = roofline
         result["candidate_initial_state"] = session.spec.candidate.initial_state
+        result["score_method"] = ROOFLINE_PROGRESS
     source_evidence = session.candidate_source_evidence()
     result["evaluated_candidate_sources"] = source_evidence["sources"]
     if source_evidence["error"]:
@@ -662,7 +678,11 @@ def evaluate_task_session(session: "TaskSession", *, eval_config: dict,
                       operator=(contract.get("operator") or {}).get("name"),
                       operator_category=(contract.get("operator") or {}).get("category"))
     task_result_scoring(str(session.workspace))
-    return yaml.safe_load((session.workspace / "task_result.yaml").read_text())
+    # Read back like every report in a workspace: not through a link, not waiting on a pipe.
+    report, unusable = read_report(session.workspace / "task_result.yaml")
+    if report is None:
+        raise RuntimeError("The scored task_result.yaml cannot be read back: " + (unusable or "it is missing"))
+    return report
 
 
 def write_task_result(
@@ -768,14 +788,17 @@ def write_task_result(
         # Schema-v3 per-round case times: the task value is computed from their per-case means.
         'interleaved_rounds', 'pytorch_baseline_speedup', 'pytorch_baseline_failures',
         # The task's roofline and the candidate's starting state: inputs of the progress score.
-        'roofline', 'candidate_initial_state',
+        # score_method: set by the evaluator for a task that is scored against a roofline.
+        'roofline', 'candidate_initial_state', 'score_method',
     ):
         if field in evaluation_results:
             task_result[field] = evaluation_results[field]
     
+    from .score import publish_report
+
     result_file = workspace / 'task_result.yaml'
-    with open(result_file, 'w') as f:
-        yaml.safe_dump(task_result, f, default_flow_style=False, sort_keys=False)
+    # A new file renamed into place: the workspace may hold a link at this path (publish_report).
+    publish_report(result_file, yaml.safe_dump(task_result, default_flow_style=False, sort_keys=False))
     
     log.info(f"Written task_result.yaml to {result_file}")
     

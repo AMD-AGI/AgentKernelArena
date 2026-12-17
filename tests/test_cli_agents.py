@@ -16,7 +16,7 @@ import pytest
 
 
 AGENTS = ("codex", "claude_code", "cursor", "grok_build")
-# Agents whose session can be continued, which a time or token budget needs.
+# Agents whose session can be continued, which the ``limits`` budget mode needs.
 RESUMING_AGENTS = ("codex", "claude_code", "cursor")
 # The CLI that takes the prompt as an argument; the others read it from stdin.
 ARGV_PROMPT_AGENTS = ("cursor",)
@@ -88,6 +88,28 @@ def test_codex_effort_is_literal_toml_string():
     value = next(arg for arg in cmd if arg.startswith("model_reasoning_effort="))
     assert tomllib.loads(value) == {"model_reasoning_effort": effort}
     assert "--effort" not in cmd
+
+
+@pytest.mark.parametrize("budget_mode", ["limits", "iterations"])
+@pytest.mark.parametrize("resume_id", [None, "thread-id"])
+def test_codex_memories_are_off_in_every_command(budget_mode, resume_id):
+    # Not a run option: no run config can let a task read what the CLI remembered from another.
+    module = importlib.import_module("agents.codex.launch_agent")
+    config = module._load_agent_config({"agent": {"budget_mode": budget_mode}})
+    cmd = module._build_command("codex", "/workspace", None, config, resume_id)
+    assert cmd[cmd.index("features.memories=false") - 1] == "-c"
+    assert cmd.index("features.memories=false") < cmd.index("--")
+    # Nor the CLI's web search tool.
+    assert cmd[cmd.index('web_search="disabled"') - 1] == "-c"
+    assert cmd.index('web_search="disabled"') < cmd.index("--")
+
+
+@pytest.mark.parametrize("session_id, resume", [(None, False), ("session", False), ("session", True)])
+def test_claude_code_web_tools_are_off_in_every_command(session_id, resume):
+    module = importlib.import_module("agents.claude_code.launch_agent")
+    cmd = module._build_command("claude", None, {"budget_mode": "limits"}, session_id, resume)
+    # One argument: the option takes a list, and a following argument must not be read as a tool name.
+    assert cmd[cmd.index("--disallowedTools") + 1] == "WebSearch,WebFetch"
 
 
 @pytest.mark.parametrize("budget", [0, -1, True, "1", float("nan"), float("inf")])
@@ -173,6 +195,22 @@ if mode == 'login_expired':
                       'session_id':'fake-session','usage':{'input_tokens':0,'output_tokens':0}}), flush=True)
     raise SystemExit(1)
 codex = sys.argv[1] == 'exec'
+if mode == 'interrupted' and n == 1:
+    # The provider's API fails during the first session: the session exists and ends in an error.
+    if codex:
+        print(json.dumps({'type':'thread.started','thread_id':'fake-thread'}))
+        print(json.dumps({'type':'turn.failed','error':{'message':'stream disconnected'}}))
+    elif '--trust' in sys.argv:
+        print(json.dumps({'type':'user','session_id':'fake-session','message':{
+            'role':'user','content':[{'type':'text','text':sys.argv[-1]}]}}))
+        print(json.dumps({'type':'result','subtype':'error','is_error':True,
+                          'session_id':'fake-session',
+                          'usage':{'inputTokens':100,'outputTokens':10,'cacheReadTokens':5}}))
+    else:
+        print(json.dumps({'type':'result','subtype':'error_during_execution','is_error':True,
+                          'session_id':'fake-session','total_cost_usd':0.25,
+                          'usage':{'input_tokens':100,'output_tokens':10}}))
+    raise SystemExit(1)
 if mode == 'failed_event':
     event = ({'type':'turn.failed','error':{'message':'request failed'}} if codex
              else {'type':'result','is_error':True,'subtype':'error_max_budget_usd'})
@@ -418,52 +456,89 @@ def test_iterations_mode_is_unchanged(launcher, fake_cli):
     assert attempt["usage"]["input_tokens"] == 100
 
 
+def _launch_with_limits(launcher, config, workspace, policy=None):
+    """A ``limits`` launch as the task runner makes it: under the task's meter; returns what was recorded."""
+    from src.tools import agent_time_budget, agent_token_budget
+
+    meter = agent_token_budget.TokenMeter(policy)
+    with agent_token_budget.metering(meter), agent_time_budget.recording() as record:
+        attempt = _launch_collecting(launcher, config, workspace)
+    return attempt, record, meter
+
+
 @pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
-def test_time_mode_resumes_the_session_and_counts_cost_once(launcher, fake_cli, monkeypatch):
+def test_limits_mode_is_one_session_that_the_agent_ends(launcher, fake_cli):
+    workspace, _ = fake_cli
+    name = agent_name(launcher)
+    config = {"agent": {"budget_mode": "limits", "max_iterations": 3, "timeout_seconds": 7200}}
+    attempt, record, meter = _launch_with_limits(launcher, config, workspace, {"output_tokens": 500000})
+    # The agent ended its session with almost all of the time left: that ends the run.
+    run, = _invocations(workspace)
+    delivered = _delivered_prompt(name, run)
+    assert "up to 3 versions" not in delivered and "budget for this agent invocation" not in delivered
+    assert "## Budget" in delivered and "no fixed number of versions" in delivered
+    assert "2 h (7200 seconds) of agent time" in delivered and "500,000 output tokens" in delivered
+    assert "This is your only run" in delivered and "$ARENA_STOP_REPORT" in delivered
+    args = run["argv"]
+    # The provider session is kept, so that it can be continued if it ends in an error.
+    if name == "claude_code":
+        assert "--session-id" in args and "--no-session-persistence" not in args
+    if name == "codex":
+        assert "--ephemeral" not in args and any(arg.startswith("sqlite_home=") for arg in args)
+    assert record["mode"] == "limits" and record["stop_reason"] == "agent_stopped"
+    assert [session["returncode"] for session in record["sessions"]] == [0]
+    assert meter.finish_reason == "agent_stopped" and meter.time_limit == 7200
+    assert len(attempt["invocations"]) == 1
+
+
+@pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
+def test_limits_mode_continues_an_interrupted_session_and_counts_cost_once(launcher, fake_cli, monkeypatch):
     from src.tools import agent_time_budget
 
     workspace, _ = fake_cli
     name = agent_name(launcher)
     monkeypatch.setattr(agent_time_budget, "MIN_RESUME_SECONDS", 0)
-    monkeypatch.setattr(agent_time_budget, "MAX_SESSIONS", 3)
+    monkeypatch.setattr(agent_time_budget, "RETRY_PAUSE_SECONDS", 0)
     monkeypatch.setenv("FAKE_CLI_VERSION", "2.1.290 (Claude Code)")
-    config = {"agent": {"budget_mode": "time", "max_iterations": 3, "timeout_seconds": 60}}
-    attempt = _launch_collecting(launcher, config, workspace)
-    runs = _invocations(workspace)
-    assert len(runs) == 3
-    first = runs[0]["argv"]
-    first_prompt = _delivered_prompt(name, runs[0])
-    assert "up to 3 versions" not in first_prompt
-    assert "no fixed number of versions" in first_prompt
-    for later in runs[1:]:
-        args = later["argv"]
-        assert "minutes of the wall-clock budget remain" in _delivered_prompt(name, later)
-        if name == "claude_code":
-            assert args[args.index("--resume") + 1] == first[first.index("--session-id") + 1]
-            assert "--no-session-persistence" not in args
-        elif name == "cursor":
-            assert args[args.index("--resume") + 1] == "fake-session"
-        else:
-            assert args[args.index("resume") + 1] == "fake-thread"
-            assert args[-2:] == ["--", "-"]
-            assert "--ephemeral" not in args
-    assert len(attempt["invocations"]) == 3
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "interrupted")
+    config = {"agent": {"budget_mode": "limits", "timeout_seconds": 60}}
+    attempt, record, _ = _launch_with_limits(launcher, config, workspace)
+    first, second = _invocations(workspace)
+    assert "## Budget" in _delivered_prompt(name, first)
+    continuation = _delivered_prompt(name, second)
+    assert "ended because of an error outside your work" in continuation
+    assert "## Budget" not in continuation
+    args = second["argv"]
     if name == "claude_code":
-        # Running totals 0.25, 0.50, 0.75 for one session: spend is 0.75, not 1.50.
-        assert attempt["total_cost_usd"] == 0.75 and attempt["cost_status"] == "complete"
-        assert attempt["usage"]["input_tokens"] == 300
-    elif name == "codex":
-        # Thread totals 100, 200, 300 input tokens: usage is 300, not 600.
-        assert attempt["usage"] == {"input_tokens": 300, "cached_input_tokens": 0, "output_tokens": 30}
-        assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "not_reported"
+        started = first["argv"]
+        assert args[args.index("--resume") + 1] == started[started.index("--session-id") + 1]
+        assert "--no-session-persistence" not in args
+    elif name == "cursor":
+        assert args[args.index("--resume") + 1] == "fake-session"
     else:
-        assert attempt["usage"] == {"input_tokens": 300, "output_tokens": 30,
-                                    "cache_read_input_tokens": 15}
+        assert args[args.index("resume") + 1] == "fake-thread"
+        assert args[-2:] == ["--", "-"]
+        assert "--ephemeral" not in args
+    # The error was not the agent's decision; the end of the continued session is.
+    assert [session["returncode"] for session in record["sessions"]] == [1, 0]
+    assert record["stop_reason"] == "agent_stopped"
+    assert len(attempt["invocations"]) == 2
+    if name == "claude_code":
+        # Running totals 0.25 and 0.50 for one session: spend is 0.50, not 0.75.
+        assert attempt["total_cost_usd"] == 0.50 and attempt["cost_status"] == "complete"
+        assert attempt["usage"]["input_tokens"] == 200
+    elif name == "codex":
+        # The failed turn reports no usage; the thread total after the continuation is 200.
+        assert attempt["usage"] == {"input_tokens": 200, "cached_input_tokens": 0, "output_tokens": 20}
+        assert attempt["total_cost_usd"] is None
+    else:
+        assert attempt["usage"] == {"input_tokens": 200, "output_tokens": 20,
+                                    "cache_read_input_tokens": 10}
         assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "not_reported"
 
 
 @pytest.mark.parametrize("launcher", ["codex"], indirect=True)
-@pytest.mark.parametrize("mode", [None, "nonzero"])
+@pytest.mark.parametrize("mode", [None, "interrupted", "nonzero"])
 def test_codex_resumable_sessions_share_one_private_state_home(launcher, fake_cli, monkeypatch, tmp_path, mode):
     """Codex resumes a thread only with the state databases of the session that created it.
 
@@ -471,23 +546,26 @@ def test_codex_resumable_sessions_share_one_private_state_home(launcher, fake_cl
     temporary directory, so the launcher names one directory in the agent's temporary directory for
     both, for all sessions of a launch.
     """
-    from src.tools import agent_time_budget
+    from src.tools import agent_time_budget, agent_token_budget
 
     workspace, _ = fake_cli
     monkeypatch.setattr(agent_time_budget, "MIN_RESUME_SECONDS", 0)
-    monkeypatch.setattr(agent_time_budget, "MAX_SESSIONS", 3)
+    monkeypatch.setattr(agent_time_budget, "RETRY_PAUSE_SECONDS", 0)
     temporary = tmp_path / "agent tmp"
     temporary.mkdir()
     monkeypatch.setenv("TMPDIR", str(temporary))
-    config = {"agent": {"budget_mode": "time", "timeout_seconds": 60}}
-    if mode is None:
-        launcher.launch_agent(config, "unused", str(workspace))
-    else:
+    config = {"agent": {"budget_mode": "limits", "timeout_seconds": 60}}
+    if mode:
         monkeypatch.setenv("ARENA_TEST_CLI_MODE", mode)
-        with pytest.raises(RuntimeError, match="exited with code 7"):
+    with agent_token_budget.metering(agent_token_budget.TokenMeter()):
+        if mode == "nonzero":
+            # No thread was started, so there is nothing to continue.
+            with pytest.raises(RuntimeError, match="exited with code 7"):
+                launcher.launch_agent(config, "unused", str(workspace))
+        else:
             launcher.launch_agent(config, "unused", str(workspace))
     runs = _invocations(workspace)
-    assert len(runs) == (3 if mode is None else 1)
+    assert len(runs) == (2 if mode == "interrupted" else 1)
     homes = set()
     for run in runs:
         args = run["argv"]
@@ -508,30 +586,102 @@ def test_codex_resumable_sessions_share_one_private_state_home(launcher, fake_cl
 
 
 @pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)
-def test_claude_cost_with_unknown_cli_version_is_not_guessed_after_resume(launcher, fake_cli, monkeypatch):
+def test_claude_cost_with_unknown_cli_version_is_not_guessed_after_a_continuation(launcher, fake_cli, monkeypatch):
     from src.tools import agent_time_budget
 
     workspace, _ = fake_cli
     monkeypatch.setattr(agent_time_budget, "MIN_RESUME_SECONDS", 0)
-    monkeypatch.setattr(agent_time_budget, "MAX_SESSIONS", 2)
-    attempt = _launch_collecting(
-        launcher, {"agent": {"budget_mode": "time", "timeout_seconds": 60}}, workspace)
+    monkeypatch.setattr(agent_time_budget, "RETRY_PAUSE_SECONDS", 0)
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "interrupted")
+    attempt, _, _ = _launch_with_limits(
+        launcher, {"agent": {"budget_mode": "limits", "timeout_seconds": 60}}, workspace)
     assert len(attempt["invocations"]) == 2
     assert attempt["total_cost_usd"] is None and attempt["cost_status"] == "ambiguous"
 
 
 @pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
-def test_time_mode_does_not_resume_without_budget_left(launcher, fake_cli):
+def test_limits_mode_does_not_continue_with_too_little_time_left(launcher, fake_cli, monkeypatch):
+    from src.tools import agent_time_budget, agent_token_budget
+
     workspace, _ = fake_cli
-    launcher.launch_agent({"agent": {"budget_mode": "time", "timeout_seconds": 60}},
-                          "unused", str(workspace))
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "interrupted")
+    # 60 s is less than a measure/verify cycle (MIN_RESUME_SECONDS): the error ends the run.
+    with agent_token_budget.metering(agent_token_budget.TokenMeter()), \
+            agent_time_budget.recording() as record, pytest.raises(RuntimeError, match="exited with code 1"):
+        launcher.launch_agent({"agent": {"budget_mode": "limits", "timeout_seconds": 60}},
+                              "unused", str(workspace))
     assert len(_invocations(workspace)) == 1
+    assert record["stop_reason"] == "agent_error"
 
 
-@pytest.mark.parametrize("value", ["token", "", False])
+@pytest.mark.parametrize("launcher", ["claude_code"], indirect=True)
+def test_limits_mode_gives_up_on_an_error_that_repeats(launcher, fake_cli, monkeypatch):
+    from src.tools import agent_time_budget, agent_token_budget
+
+    workspace, _ = fake_cli
+    monkeypatch.setattr(agent_time_budget, "MIN_RESUME_SECONDS", 0)
+    monkeypatch.setattr(agent_time_budget, "RETRY_PAUSE_SECONDS", 0)
+    monkeypatch.setenv("ARENA_TEST_CLI_MODE", "failed_event")
+    with agent_token_budget.metering(agent_token_budget.TokenMeter()), \
+            agent_time_budget.recording() as record, pytest.raises(RuntimeError, match="reported a failed result"):
+        launcher.launch_agent({"agent": {"budget_mode": "limits", "timeout_seconds": 60}},
+                              "unused", str(workspace))
+    assert len(_invocations(workspace)) == agent_time_budget.MAX_FAILED_SESSIONS
+    assert record["stop_reason"] == "agent_error"
+
+
+@pytest.mark.parametrize("launcher", RESUMING_AGENTS, indirect=True)
+def test_limits_mode_needs_the_task_runner(launcher, fake_cli):
+    workspace, _ = fake_cli
+    with pytest.raises(ValueError, match="needs the task runner's meter"):
+        launcher.launch_agent({"agent": {"budget_mode": "limits", "timeout_seconds": 60}},
+                              "unused", str(workspace))
+    assert not (workspace / "invocations.jsonl").exists()
+
+
+@pytest.mark.parametrize("value", ["token", "time", "tokens", "", False])
 def test_invalid_budget_mode_rejected(launcher, value):
     with pytest.raises(ValueError, match="budget_mode"):
         launcher._load_agent_config({"agent": {"budget_mode": value}})
+
+
+def test_cursor_event_stream_tells_when_a_response_is_being_generated(tmp_path):
+    import logging
+
+    cursor = importlib.import_module("agents.cursor.launch_agent")
+    activity = cursor._StreamActivity()
+    assert not activity.generating()  # the CLI is starting
+    activity.event({"type": "system", "subtype": "init"})
+    assert activity.generating()  # the request is out
+    activity.DELTA_SECONDS = 0.0  # no delta is recent
+    activity.event({"type": "thinking", "subtype": "delta", "text": "hm"})
+    activity.event({"type": "tool_call", "subtype": "started", "call_id": "a"})
+    assert not activity.generating()  # the CLI waits for the command, which may be queued for the GPU
+    activity.DELTA_SECONDS = 60.0
+    assert activity.generating()  # deltas beside a running tool call: the model goes on
+    activity.DELTA_SECONDS = 0.0
+    activity.event({"type": "tool_call", "subtype": "started", "call_id": "b"})
+    activity.event({"type": "tool_call", "subtype": "completed", "call_id": "a"})
+    assert not activity.generating()
+    activity.event({"type": "tool_call", "subtype": "completed", "call_id": "b"})
+    assert activity.generating()  # every output is in: the next request is out
+    activity.event({"type": "tool_call", "subtype": "started"})  # an event without an id
+    assert not activity.generating()
+    activity.event({"type": "tool_call", "subtype": "completed"})
+    assert activity.generating()
+    activity.event({"type": "tool_call", "subtype": "started", "call_id": "c"})
+    activity.event({"type": "result", "subtype": "success"})
+    assert not activity.generating()  # the session is over
+
+    # The launcher hands the events of the CLI's standard output over, and only those.
+    events = [{"type": "system", "subtype": "init"}, {"type": "tool_call", "subtype": "started", "call_id": "x"}]
+    script = "import sys\n" + "".join(f"print({json.dumps(json.dumps(event))})\n" for event in events) \
+        + "print('{\"type\": \"result\"}', file=sys.stderr)\n"
+    seen = cursor._StreamActivity()
+    seen.DELTA_SECONDS = 0.0
+    cursor._run_cursor_process([sys.executable, "-c", script], str(tmp_path), dict(os.environ), 30, [], [],
+                               logging.getLogger("test"), activity=seen)
+    assert seen._live and seen._running == {"x"} and not seen.generating()
 
 
 @pytest.mark.parametrize("launcher", ["grok_build"], indirect=True)
@@ -559,15 +709,14 @@ def test_grok_build_session_refused_by_the_provider_is_a_failure(launcher, fake_
     assert "second line" not in caplog.text
 
 
-@pytest.mark.parametrize("mode", ["time", "tokens"])
-def test_grok_build_runs_with_the_iteration_budget_only(mode):
+def test_grok_build_runs_with_the_iteration_budget_only():
     from src.tools.agent_time_budget import validate_run_budget_mode
 
     module = importlib.import_module("agents.grok_build.launch_agent")
     with pytest.raises(ValueError, match="not supported by grok_build"):
-        module._load_agent_config({"agent": {"budget_mode": mode}})
+        module._load_agent_config({"agent": {"budget_mode": "limits"}})
     with pytest.raises(ValueError, match="not supported by agent 'grok_build'"):
-        validate_run_budget_mode("grok_build", {"budget_mode": mode})
+        validate_run_budget_mode("grok_build", {"budget_mode": "limits"})
 
 
 def test_grok_build_effort_is_checked_before_launch():

@@ -1,5 +1,4 @@
 # Copyright(C) [2026] Advanced Micro Devices, Inc. All rights reserved.
-import yaml
 import logging
 import csv
 import json
@@ -9,17 +8,115 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 from collections import Counter, defaultdict
 try:
-    from src.score import resolve_speedup_ratio, task_result_scoring
+    from src.score import read_report, resolve_speedup_ratio, task_result_scoring
 except ModuleNotFoundError:
     # Allow direct execution: `python src/postprocessing.py`
     repo_root = Path(__file__).resolve().parents[1]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from src.score import resolve_speedup_ratio, task_result_scoring
+    from src.score import read_report, resolve_speedup_ratio, task_result_scoring
 
 
 # agent_sandbox.status values; see src/agent_sandbox.py.
 SANDBOX_STATUSES = ("enforced", "mixed", "not_applied", "off", "not_launched", "unattested", "invalid")
+# Why an agent's search ended (agent_execution.budget.stop_reason) and the reason the agent gave
+# itself (its stop report); see src/tools/agent_time_budget.py and src/prompts/agent_budget.py.
+STOP_REASONS = ("agent_stopped", "time_limit", "output_token_limit", "context_token_limit", "agent_error")
+STOP_CATEGORIES = ("target_reached", "no_more_ideas", "budget", "blocked", "other")
+# Per-task budget evidence and the agents' own evaluations, for score-against-budget curves.
+BUDGET_REPORT_NAME = "agent_budget.json"
+EVALUATION_POINTS_NAME = "agent_evaluation_points.csv"
+
+
+def _number(value: Any) -> Optional[float]:
+    return value if type(value) in (int, float) and value == value else None
+
+
+def _budget_fields(result: Dict[str, Any]) -> Dict[str, Any]:
+    """What a task's agent used of its limits and why its search ended; ``None`` where a result has no record.
+
+    Reads ``agent_execution.budget`` of a task result, or the same fields from an earlier call.
+    ``agent_output_tokens`` is ``None`` with ``agent_tokens_unreported`` set where the record says
+    that no source reported token use, or that a session ended without its usage report: the use
+    is then unknown, and the meter's count is not it.
+    """
+    execution = result.get("agent_execution")
+    budget = execution.get("budget") if isinstance(execution, dict) else None
+    if not isinstance(budget, dict):
+        names = ("agent_budget_mode", "agent_stop_reason", "agent_stop_category", "agent_time_used_s",
+                 "agent_time_limit_s", "agent_output_tokens", "agent_output_token_limit",
+                 "agent_tokens_unreported")
+        return {name: result.get(name) for name in names}
+    report = budget.get("stop_report") if isinstance(budget.get("stop_report"), dict) else {}
+    time_record = budget.get("time") if isinstance(budget.get("time"), dict) else {}
+    tokens = budget.get("tokens") if isinstance(budget.get("tokens"), dict) else {}
+    used = tokens.get("used") if isinstance(tokens.get("used"), dict) else {}
+    limits = tokens.get("limits") if isinstance(tokens.get("limits"), dict) else {}
+    mode, reason, category = budget.get("mode"), budget.get("stop_reason"), report.get("category")
+    # The meter names the source that counted the tokens (``feed``). Null means that none reported
+    # anything in the launch, as when a session is stopped before its only usage report: the count
+    # beside it is then what the meter was left with, not what the agent used. A CLI that reports
+    # only at the end of a session keeps its feed once one session has reported; a later session
+    # that was cut off is then counted in ``sessions_without_usage`` and its tokens in nothing, so
+    # the count is a part of the use and stands for the whole no better.
+    without_usage = tokens.get("sessions_without_usage")
+    unreported = ("feed" in tokens and tokens["feed"] is None) or (
+        type(without_usage) in (int, float) and without_usage > 0)
+    return {
+        "agent_budget_mode": mode if isinstance(mode, str) and mode else None,
+        "agent_stop_reason": reason if reason in STOP_REASONS else None,
+        "agent_stop_category": category if category in STOP_CATEGORIES else None,
+        "agent_time_used_s": _number(time_record.get("used_s")),
+        "agent_time_limit_s": _number(time_record.get("limit_s")),
+        "agent_output_tokens": None if unreported else _number(used.get("output_tokens")),
+        "agent_output_token_limit": _number(limits.get("output_tokens")),
+        "agent_tokens_unreported": unreported,
+    }
+
+
+def _budget_label(budget: Dict[str, Any]) -> Optional[str]:
+    """One report line about a task's search, or ``None`` for a result without budget evidence."""
+    if budget["agent_stop_reason"] is None and budget["agent_time_used_s"] is None:
+        return None
+    reason = budget["agent_stop_reason"] or "N/A"
+    if budget["agent_stop_category"]:
+        reason += f" ({budget['agent_stop_category']})"
+    parts = [f"Search ended: {reason}"]
+    if budget["agent_time_used_s"] is not None:
+        limit = budget["agent_time_limit_s"]
+        parts.append(f"Agent time: {budget['agent_time_used_s'] / 3600:.2f} h"
+                     + (f" of {limit / 3600:.2f} h" if limit else ""))
+    limit = budget["agent_output_token_limit"]
+    if budget["agent_output_tokens"] is not None:
+        parts.append(f"Output tokens: {int(budget['agent_output_tokens']):,}"
+                     + (f" of {int(limit):,}" if limit else ""))
+    elif budget["agent_tokens_unreported"]:
+        parts.append("Output tokens: unknown (not every session reported its usage)"
+                     + (f", limit {int(limit):,}" if limit else ""))
+    return "  ".join(parts)
+
+
+def _limit_label(value: Optional[float]) -> str:
+    return "none" if value is None else str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
+def _budget_census(tasks: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+    """How many of the tasks ran under each budget mode, agent time limit and output-token limit.
+
+    Scores compare only between runs whose agents searched under the same mode and limits, and
+    ``src/tools/compare_runs.py`` reads this to say so. A task without a budget record (its agent
+    was not launched, or the run predates the record) is not counted; ``none`` is a record that
+    names no such limit.
+    """
+    census = {"modes": Counter(), "time_limits_s": Counter(), "output_token_limits": Counter()}
+    for task in tasks:
+        budget = _budget_fields(task)
+        if budget["agent_budget_mode"] is None:
+            continue
+        census["modes"][budget["agent_budget_mode"]] += 1
+        census["time_limits_s"][_limit_label(budget["agent_time_limit_s"])] += 1
+        census["output_token_limits"][_limit_label(budget["agent_output_token_limit"])] += 1
+    return {name: dict(sorted(counts.items())) for name, counts in census.items()}
 
 
 def _outcome_fields(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -35,7 +132,7 @@ def _outcome_fields(result: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "candidate_accepted": accepted if type(accepted) is bool else None,
         "delivery_status": delivery if delivery in ("COMPLETE", "INCOMPLETE", "NOT_ACCEPTED") else None,
-        "agent_execution_status": status if status in ("COMPLETED", "FAILED", "NOT_RUN") else None,
+        "agent_execution_status": status if status in ("COMPLETED", "FAILED", "NOT_RUN", "BUDGET_EXHAUSTED") else None,
         "candidate_changed": changed if type(changed) is bool else None,
         "agent_sandbox_status": sandbox_status if sandbox_status in SANDBOX_STATUSES else None,
         "optimization_outcome": result.get('optimization_outcome') if result.get('optimization_outcome') in
@@ -56,6 +153,7 @@ def _outcome_counts(tasks: List[Dict[str, Any]]) -> Dict[str, int]:
         "agent_completed_count": sum(row["agent_execution_status"] == "COMPLETED" for row in outcomes),
         "agent_failed_count": sum(row["agent_execution_status"] == "FAILED" for row in outcomes),
         "agent_not_run_count": sum(row["agent_execution_status"] == "NOT_RUN" for row in outcomes),
+        "agent_budget_exhausted_count": sum(row["agent_execution_status"] == "BUDGET_EXHAUSTED" for row in outcomes),
         "agent_execution_unknown_count": sum(row["agent_execution_status"] is None for row in outcomes),
         "candidate_changed_count": sum(row["candidate_changed"] is True for row in outcomes),
         "candidate_unchanged_count": sum(row["candidate_changed"] is False for row in outcomes),
@@ -63,6 +161,21 @@ def _outcome_counts(tasks: List[Dict[str, Any]]) -> Dict[str, int]:
         **{f"agent_sandbox_{status}_count": sum(row["agent_sandbox_status"] == status for row in outcomes)
            for status in SANDBOX_STATUSES},
         "agent_sandbox_unknown_count": sum(row["agent_sandbox_status"] is None for row in outcomes),
+        **_stop_counts(tasks),
+    }
+
+
+def _stop_counts(tasks: List[Dict[str, Any]]) -> Dict[str, int]:
+    """Why the agents' searches ended, and the reasons the agents that stopped themselves gave."""
+    budgets = [_budget_fields(task) for task in tasks]
+    stopped = [row for row in budgets if row["agent_stop_reason"] == "agent_stopped"]
+    return {
+        **{f"agent_stop_{reason}_count": sum(row["agent_stop_reason"] == reason for row in budgets)
+           for reason in STOP_REASONS},
+        "agent_stop_unknown_count": sum(row["agent_stop_reason"] is None for row in budgets),
+        **{f"agent_stop_report_{category}_count": sum(row["agent_stop_category"] == category for row in stopped)
+           for category in STOP_CATEGORIES},
+        "agent_stop_report_missing_count": sum(row["agent_stop_category"] is None for row in stopped),
     }
 
 
@@ -179,6 +292,7 @@ def _build_general_report_lines(
         f"  Completed:            {outcomes['agent_completed_count']}",
         f"  Failed:               {outcomes['agent_failed_count']}",
         f"  Not run:              {outcomes['agent_not_run_count']}",
+        f"  Budget exhausted:     {outcomes['agent_budget_exhausted_count']}",
         f"  Not reported / N/A:   {outcomes['agent_execution_unknown_count']}",
         "Candidate source changes during the agent invocation:",
         f"  Changed:              {outcomes['candidate_changed_count']}",
@@ -189,6 +303,20 @@ def _build_general_report_lines(
           if outcomes[f"agent_sandbox_{status}_count"]),
         f"  Not reported / N/A:   {outcomes['agent_sandbox_unknown_count']}",
     ])
+    if outcomes["agent_stop_unknown_count"] < aggregate_result["total_tasks"]:
+        stopped = outcomes["agent_stop_agent_stopped_count"]
+        given = ", ".join(f"{category} {outcomes[f'agent_stop_report_{category}_count']}"
+                          for category in STOP_CATEGORIES if outcomes[f"agent_stop_report_{category}_count"])
+        missing = outcomes["agent_stop_report_missing_count"]
+        lines.extend([
+            "Why each agent's search ended (the agent's own reason in brackets):",
+            f"  {'agent_stopped:':<22}{stopped}"
+            + (f"  [{', '.join(part for part in (given, f'no report {missing}' if missing else '') if part)}]"
+               if stopped else ""),
+            *(f"  {reason + ':':<22}{outcomes[f'agent_stop_{reason}_count']}" for reason in STOP_REASONS[1:]
+              if outcomes[f"agent_stop_{reason}_count"]),
+            f"  Not reported / N/A:   {outcomes['agent_stop_unknown_count']}",
+        ])
 
     # Add task type breakdowns if available
     if task_type_breakdown:
@@ -264,6 +392,9 @@ def _build_general_report_lines(
             f"  Optimization: {outcome['optimization_outcome'] or 'N/A'}"
             f"  Sandbox: {outcome['agent_sandbox_status'] or 'N/A'}"
         )
+        budget_line = _budget_label(_budget_fields(task))
+        if budget_line:
+            lines.append(f"         {budget_line}")
         spread = task.get("timing_spread")
         if spread:
             lines.append(f"         Timing spread (final evaluation): {_timing_spread_label(spread)}")
@@ -518,12 +649,46 @@ def general_log_report(
         logger.info(line)
 
 
-def _collect_all_tasks_from_run(run_directory: Path) -> List[str]:
+def _unfinished_task(workspace: Path) -> Optional[str]:
+    """Why what is at a workspace's task_result.yaml is not the framework's result; None when it may be.
+
+    A run that keeps session records (``<run>/.task-sessions/``) writes a task's
+    ``completion.json`` into ``<run>/.task-sessions/<workspace>/`` once the task's final report
+    is in place (``src/task_run.py``). Until then the framework has not finished the task, and a
+    file at the report's path is an earlier step's or the agent's, whose workspace it is. A run
+    from before session records existed has no such evidence either way: its reports are used
+    as they always were.
     """
-    Collect all task directories from a run directory that have task_result.yaml.
+    sessions = workspace.parent / ".task-sessions"
+    if not sessions.is_dir():
+        return None
+    try:
+        completion = json.loads((sessions / workspace.name / "completion.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        completion = None
+    if not isinstance(completion, dict):
+        return (f"the framework did not finish this task (no completion record in "
+                f".task-sessions/{workspace.name}), so nothing at its task_result.yaml is its result")
+    return None
+
+
+def _finished_report(workspace: Path) -> Optional[Dict[str, Any]]:
+    """The framework's finished report in a task workspace; None where there is none to use."""
+    if _unfinished_task(workspace) is not None:
+        return None
+    return read_report(workspace / "task_result.yaml")[0]
+
+
+def _collect_all_tasks_from_run(run_directory: Path, logger: Optional[logging.Logger] = None) -> List[str]:
+    """
+    Collect all task directories from a run directory that have a task_result.yaml of a finished task.
+
+    A directory with a file at that path whose task the framework did not finish is left out,
+    with a warning that names it (``_unfinished_task``).
     
     Args:
         run_directory: Run-level directory (e.g., workspace_MI300_cursor/run_20250115_143022/)
+        logger: Where the tasks that are left out are named
     
     Returns:
         List of task directory paths (as strings) that have task_result.yaml
@@ -536,6 +701,10 @@ def _collect_all_tasks_from_run(run_directory: Path) -> List[str]:
         if item.is_dir():
             result_file = item / "task_result.yaml"
             if result_file.exists():
+                unfinished = _unfinished_task(item)
+                if unfinished is not None:
+                    _ensure_logger(logger).warning(f"Task {item.name} is left out of the report: {unfinished}")
+                    continue
                 task_paths.append(str(item))
     
     return sorted(task_paths)
@@ -572,7 +741,7 @@ def general_post_processing(
         try:
             run_directory = _get_run_directory(normalized_workspace_paths)
             # Collect all tasks from the run directory (including previously completed ones)
-            all_task_paths = _collect_all_tasks_from_run(run_directory)
+            all_task_paths = _collect_all_tasks_from_run(run_directory, logger)
             if all_task_paths:
                 logger.info(f"Collected {len(all_task_paths)} total tasks from run directory (including previously completed)")
                 normalized_workspace_paths = all_task_paths
@@ -606,15 +775,23 @@ def general_post_processing(
             'error': None
         }
 
+        unfinished = _unfinished_task(workspace)
+        if unfinished is not None:
+            # Neither scored nor read: scoring would also rewrite a file that is not the framework's.
+            logger.warning(f"Task {task_name} is not scored: {unfinished}")
+            task_info['error'] = f"No framework result: {unfinished}"
+            task_details.append(task_info)
+            continue
+
         try:
             # Try to calculate score (this will read task_result.yaml and update it with score)
             calculated_score = task_result_scoring(str(workspace_path))
             task_info['score'] = calculated_score
 
-            # Read the task_result.yaml to get detailed information
-            result_file = workspace / "task_result.yaml"
-            with open(result_file, 'r') as f:
-                result_data = yaml.safe_load(f)
+            # Read the task_result.yaml to get detailed information, as the scorer read it
+            result_data, unusable = read_report(workspace / "task_result.yaml")
+            if result_data is None:
+                raise FileNotFoundError(unusable or "the scored report is missing")
 
             # Extract information
             task_info['task_name'] = result_data.get('task_name', task_name)
@@ -627,6 +804,11 @@ def general_post_processing(
             task_info['pass_compilation'] = result_data.get('pass_compilation', False)
             task_info['pass_correctness'] = result_data.get('pass_correctness', False)
             task_info.update(_outcome_fields(result_data))
+            task_info.update(_budget_fields(result_data))
+            if result_data.get('framework_error'):
+                # Why the framework could not evaluate or score the task, a report that is scored
+                # against a roofline it no longer holds included: its score of 0 is not a result.
+                task_info['error'] = "Framework error: " + " ".join(str(result_data['framework_error']).split())
 
             base_execution_time = result_data.get('base_execution_time', 0.0)
             best_optimized_execution_time = result_data.get('best_optimized_execution_time', 0.0)
@@ -678,6 +860,7 @@ def general_post_processing(
         measurement_groups[kind] = dict(count=len(rows), total_score=sum(t['score'] for t in rows),
                                        average_score=sum(t['score'] for t in rows)/len(rows),
                                        score_methods=dict(sorted(methods.items())),
+                                       agent_budgets=_budget_census(rows),
                                        **_compute_speedup_stats(values))
         if len(methods) > 1:
             # For example a run resumed across a change of the scoring rule.
@@ -794,6 +977,79 @@ def general_post_processing(
     
     # Export CSV to reports directory
     export_task_results_csv(task_details, normalized_workspace_paths, logger, reports_directory)
+    if reports_directory:
+        try:
+            export_budget_records(task_details, reports_directory, logger)
+        except Exception as e:  # noqa: BLE001 - a secondary report must not fail the run's report
+            logger.warning(f"Could not export the agents' budget records: {e}")
+
+
+def export_budget_records(task_details: List[Dict[str, Any]], reports_directory: Path,
+                          logger: logging.Logger) -> None:
+    """Write what each task's agent used of its limits, and the points of its score-against-budget curve.
+
+    ``agent_budget.json`` holds one entry per task with a budget record: the record of
+    ``agent_execution.budget`` and the task's final score. ``agent_evaluation_points.csv`` holds one
+    row per passing performance run the agent made itself (``kind: agent``, from the framework's
+    copy of the evaluation journal) and one row for the framework's final evaluation
+    (``kind: final``), each with the agent time and the tokens used at that moment. The agent's own
+    rows are its measurements against the task-validation baseline, not scores. A token column is
+    empty where no use had been reported: the use is unknown there, not zero. Nothing is written
+    for a run without budget records.
+    """
+    entries, points = [], []
+    for task in task_details:
+        workspace = Path(task.get("workspace_path", ""))
+        result = _finished_report(workspace)
+        if result is None:
+            continue
+        execution = result.get("agent_execution")
+        budget = execution.get("budget") if isinstance(execution, dict) else None
+        if not isinstance(budget, dict):
+            continue
+        name, score = task.get("task_name", workspace.name), task.get("score")
+        entries.append({"task_name": name, "score": score, "speedup_ratio": task.get("speedup_ratio"),
+                        "candidate_accepted": task.get("candidate_accepted"), **budget})
+        used = _budget_fields(result)
+        record = workspace.parent / ".task-sessions" / workspace.name / "agent_evaluations.jsonl"
+        try:
+            lines = record.read_text().splitlines()
+        except OSError:
+            lines = []
+        # Where the task's use is unknown, so is the use at each of its points: a session that
+        # ended without its report left its tokens out of every count taken after it began.
+        unknown = used["agent_tokens_unreported"]
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if (isinstance(row, dict) and row.get("role") == "candidate" and row.get("action") == "performance"
+                    and row.get("status") == "PASS"):
+                # An agent that has run an evaluation has generated tokens: a count of 0 is the
+                # meter before any use was reported to it, and the point has no place on that axis.
+                points.append({"task_name": name, "kind": "agent", "n": row.get("n"),
+                               "agent_seconds": row.get("agent_seconds"),
+                               "output_tokens": None if unknown else row.get("output_tokens") or None,
+                               "context_tokens": None if unknown else row.get("context_tokens") or None,
+                               "speedup": row.get("speedup"),
+                               "progress": row.get("progress"), "score": row.get("score")})
+        tokens = budget.get("tokens") if isinstance(budget.get("tokens"), dict) else {}
+        points.append({"task_name": name, "kind": "final", "n": "",
+                       "agent_seconds": used["agent_time_used_s"], "output_tokens": used["agent_output_tokens"],
+                       "context_tokens": (None if used["agent_tokens_unreported"]
+                                          else (tokens.get("used") or {}).get("context_tokens")),
+                       "speedup": task.get("speedup_ratio"), "progress": (result.get("roofline_score") or {}).get("progress"),
+                       "score": score})
+    if not entries:
+        return
+    (reports_directory / BUDGET_REPORT_NAME).write_text(json.dumps(entries, indent=2, default=str) + "\n")
+    with open(reports_directory / EVALUATION_POINTS_NAME, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=["task_name", "kind", "n", "agent_seconds", "output_tokens",
+                                               "context_tokens", "speedup", "progress", "score"])
+        writer.writeheader()
+        writer.writerows(points)
+    logger.info(f"Agent budget records written to: {reports_directory / BUDGET_REPORT_NAME}")
 
 
 def export_task_results_csv(
@@ -815,7 +1071,10 @@ def export_task_results_csv(
       - Status (final outcome when available; otherwise numerical status)
       - Candidate Accepted (YES/NO/N/A)
       - Delivery Status
-      - Agent Execution (COMPLETED/FAILED/NOT_RUN/N/A)
+      - Agent Execution (COMPLETED/FAILED/NOT_RUN/BUDGET_EXHAUSTED/N/A)
+      - Stop Reason, Stop Report (why the search ended, and the agent's own reason)
+      - Agent Time (s), Output Tokens (what the agent used of its limits; N/A where no token
+        use was reported, or not that of every session, which is an unknown use, not zero)
       - Candidate Changed (YES/NO/N/A; file content, not an optimization verdict)
       - Timing Spread (high-variance cases of the final evaluation's interleaved processes)
       - Optimization_summary
@@ -835,7 +1094,6 @@ def export_task_results_csv(
     rows: List[Dict[str, Any]] = []
     for task in task_details:
         workspace = Path(task.get("workspace_path", ""))
-        result_file = workspace / "task_result.yaml"
 
         task_name = task.get("task_name", workspace.name)
         task_type = _extract_task_type(task_name)
@@ -845,14 +1103,16 @@ def export_task_results_csv(
         speedup = task.get("speedup_ratio", 0.0) if isinstance(task.get("speedup_ratio", 0.0), (int, float)) else 0.0
         optimization_summary = ""
         outcome = _outcome_fields(task)
+        budget = _budget_fields(task)
         status = _task_status(task)
 
-        # If task_result.yaml is missing or invalid, force score/speedup to 0.
-        if result_file.exists():
+        # If task_result.yaml is missing, invalid or not the framework's finished report, force
+        # score/speedup to 0.
+        result_data = _finished_report(workspace)
+        if result_data is not None:
             try:
-                with open(result_file, "r") as f:
-                    result_data = yaml.safe_load(f) or {}
                 outcome = _outcome_fields(result_data)
+                budget = _budget_fields(result_data)
                 status = _task_status(result_data)
                 optimization_summary = result_data.get("optimization_summary", "") or ""
                 task_name = result_data.get("task_name", task_name)
@@ -883,6 +1143,10 @@ def export_task_results_csv(
             "Candidate Accepted": _acceptance_label(outcome["candidate_accepted"]),
             "Delivery Status": outcome["delivery_status"] or "N/A",
             "Agent Execution": outcome["agent_execution_status"] or "N/A",
+            "Stop Reason": budget["agent_stop_reason"] or "N/A",
+            "Stop Report": budget["agent_stop_category"] or "N/A",
+            "Agent Time (s)": "N/A" if budget["agent_time_used_s"] is None else f"{budget['agent_time_used_s']:.1f}",
+            "Output Tokens": "N/A" if budget["agent_output_tokens"] is None else str(int(budget["agent_output_tokens"])),
             "Agent Sandbox": outcome["agent_sandbox_status"] or "N/A",
             "Candidate Changed": _acceptance_label(outcome["candidate_changed"]),
             "Optimization Outcome": outcome['optimization_outcome'] or 'N/A',
@@ -894,7 +1158,8 @@ def export_task_results_csv(
         writer = csv.DictWriter(
             f,
             fieldnames=["Task Name", "Task Type", "Target Language", "Operator", "Measurement", "Score", "Speedup", "Status",
-                        "Candidate Accepted", "Delivery Status", "Agent Execution", "Agent Sandbox",
+                        "Candidate Accepted", "Delivery Status", "Agent Execution", "Stop Reason", "Stop Report",
+                        "Agent Time (s)", "Output Tokens", "Agent Sandbox",
                         "Candidate Changed", "Optimization Outcome", "Timing Spread", "Optimization_summary"]
         )
         writer.writeheader()

@@ -2,9 +2,11 @@
 import json
 import logging
 import math
+import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -26,8 +28,8 @@ from src.runtime_env import build_subprocess_env
 from src.tools import agent_token_budget
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, resumes_sessions,
-    run_sessions, wait_for_process,
+    SessionOutcome, generation_signal, open_ended_guidance, raise_for_sessions, resolve_budget_mode,
+    resumes_sessions, run_sessions, wait_for_process,
 )
 
 
@@ -54,112 +56,313 @@ def _load_agent_config(eval_config: dict[str, Any]) -> dict[str, Any]:
     return config
 
 
-class _SessionUsage:
-    """Feeds the task's token meter from the session file Codex keeps for a thread, one response at a time.
+class _Thread:
+    """One session file: how far it is read, the thread's token total and what the thread is doing."""
 
-    ``codex exec --json`` prints usage only when a turn ends. The session file
-    (``$CODEX_HOME/sessions/<date>/rollout-<time>-<thread id>.jsonl``) gets a ``token_count`` event after
-    every model response, with the thread's running total; what a response used is the difference from
-    the total before it. The file of a resumed thread begins with the responses of its earlier sessions,
-    which were counted then. Without a token budget (``meter`` is ``None``) this does nothing.
+    def __init__(self, path: Path, counted_from: int) -> None:
+        # Bytes before ``counted_from`` were in the file when the launch began.
+        self.path, self.counted_from = path, counted_from
+        self.offset, self.tail = 0, b""
+        # Inside a line too long to keep: what is read is dropped up to the end of that line.
+        self.skipping = False
+        self.total: dict[str, float] = {}
+        self.written = 0.0  # when the file last grew
+        self.usage_records = False
+        self.idle()
+
+    def idle(self) -> None:
+        """No turn is running."""
+        self.active = self.response_open = False
+        self.outstanding: set[str] = set()
+        self.calls = 0
+
+    def note(self, entry: dict[str, Any]) -> dict[str, float] | None:
+        """Take one entry of the file. Returns the thread's running token total if the entry has one.
+
+        A turn is a series of model responses. Codex writes the items of a response as they are
+        completed, then a ``token_usage_record``; the outputs of the response's tool calls follow, and
+        the next response begins when the last of them is in. So a response is being generated from
+        the start of the turn, and from the last tool output, until the next usage record.
+        """
+        kind = entry.get("type")
+        payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        item = payload.get("type")
+        if kind == "token_usage_record":
+            self.usage_records = True
+            # With tool calls and all of their outputs in already, the next response is on its way.
+            self.active, self.response_open, self.calls = True, bool(self.calls) and not self.outstanding, 0
+        elif kind == "event_msg":
+            if item == "task_started":
+                self.idle()
+                self.active = self.response_open = True
+            elif item in _TURN_ENDS:
+                self.idle()
+            elif item == "token_count":
+                total = _running_total(payload)
+                if total is not None and total != self.total and not self.usage_records:
+                    # A CLI that writes no usage records: the new total marks the end of a response.
+                    self.active, self.response_open = True, not self.outstanding
+                return total
+        elif kind == "response_item":
+            call = payload.get("call_id")
+            if item in _TOOL_CALLS:
+                if isinstance(call, str):
+                    self.outstanding.add(call)
+                self.calls += 1
+                self.active = self.response_open = True
+            elif item in _TOOL_OUTPUTS:
+                self.outstanding.discard(call)
+                if self.active and not self.outstanding:
+                    self.response_open = True
+            elif item == "reasoning" or (item == "message" and payload.get("role") == "assistant"):
+                self.active = self.response_open = True
+        return None
+
+
+class _SessionUsage:
+    """Reads the session files Codex writes during one launch: the tokens of every model response, and
+    whether a response is being generated.
+
+    ``codex exec --json`` prints usage only when a turn ends, and only that of the thread it runs.
+    Every thread keeps a session file (``$CODEX_HOME/sessions/<date>/rollout-<time>-<thread id>.jsonl``),
+    and the agents a thread starts are threads with files of their own. A file gets a ``token_count``
+    event after every model response, with the thread's running total; what a response used is the
+    difference from the total before it.
+
+    Everything the files under ``sessions`` gain during the launch is this task's: a worker has its own
+    Codex home and runs one task at a time. What a file held when the launch began was counted by an
+    earlier launch, or belongs to another task. Outside a ``limits`` run (``meter`` is ``None``) this
+    does nothing.
+
+    The agent can write the Codex home, so nothing there may hold up the launch: only regular files
+    are read (``_file_bytes``), a look reads a bounded amount, and the end of a session or of the
+    launch waits a bounded time for the files.
     """
 
     POLL_SECONDS = 0.5
+    # A new file is looked for on every this-many-th poll of the background reader.
+    DISCOVER_EVERY = 4
     FIND_ATTEMPTS = 40
+    # A thread whose file has not grown for this long is not generating: its turn was dropped
+    # without an entry that says so.
+    STALE_SECONDS = 900.0
+    # One look reads at most this many bytes of a file, and the next look goes on from there: a file
+    # of any size costs bounded memory, and does not keep a look from the other files.
+    READ_BYTES = 8 * 1024 * 1024
+    # The longest line that is read. The start of an unfinished line is kept until its end arrives,
+    # and must not grow without bound: a longer line is skipped and counted (``long_lines``).
+    LINE_BYTES = 1024 * 1024
+    # When a session or the launch ends, the files are read to their end for at most this long, and
+    # a look that another thread is in the middle of is waited for as long.
+    DRAIN_SECONDS = 10.0
 
     def __init__(self, meter: agent_token_budget.TokenMeter | None, home: Path, logger: logging.Logger) -> None:
         self._meter, self._root, self._logger = meter, Path(home) / "sessions", logger
+        # What the launch's threads are doing, for ``generating``. Never held across file I/O.
         self._lock = threading.Lock()
-        self._thread_id: str | None = None
-        self._path: Path | None = None
-        self._offset, self._tail, self._attempts = 0, b"", 0
-        self._total: dict[str, float] = {}
+        # One look at the files at a time: the background reader's, or one the end of a session asks for.
+        self._looking = threading.Lock()
+        self._threads: dict[Path, _Thread] = {}
+        self._before: dict[Path, int] = {}
+        self._expected: str | None = None
+        self._attempts = 0
+        self.long_lines = 0
         self._stop = threading.Event()
         self._poller: threading.Thread | None = None
         if meter is not None:
+            for path in self._files():
+                size = _regular_size(path)
+                if size is not None:
+                    self._before[path] = size
             self._poller = threading.Thread(target=self._poll_until_closed, daemon=True)
             self._poller.start()
 
-    def follow(self, thread_id: str, *, resumed: bool) -> None:
-        """Follow ``thread_id`` from here on. For a resumed thread call this before the session starts:
-        what its file holds by then is where counting begins."""
+    def follow(self, thread_id: str) -> None:
+        """The thread of the session that has just started: warn if no file of it turns up."""
         if self._meter is None or not _THREAD_ID.fullmatch(thread_id):
             return
         with self._lock:
-            if thread_id == self._thread_id:
-                return
-            self._thread_id, self._path = thread_id, None
-            self._offset, self._tail, self._attempts, self._total = 0, b"", 0, {}
-            if resumed:
-                self._read(count=False)
+            if thread_id != self._expected:
+                self._expected, self._attempts = thread_id, 0
 
-    def poll(self) -> None:
-        """Count the responses the session file has gained."""
+    def poll(self, *, discover: bool = True) -> bool:
+        """Look at the session files once and count the responses they have gained. Returns whether
+        the look stopped at its bound (``READ_BYTES``) in a file, which may have more to read."""
         if self._meter is None:
-            return
+            return False
+        if not self._looking.acquire(timeout=self.DRAIN_SECONDS):
+            # The other look is stuck, on a file system that no longer answers for one. The end of a
+            # session, or of the launch, does not wait for it.
+            self._logger.warning("A look at the Codex session files under %s has not ended after %.0fs; "
+                                 "going on without it", self._root, self.DRAIN_SECONDS)
+            return False
+        try:
+            if discover:
+                self._discover()
+            more = False
+            # Only a look adds threads, so this look sees all of them without the lock.
+            for thread in list(self._threads.values()):
+                more = self._read(thread) >= self.READ_BYTES or more
+            return more
+        finally:
+            self._looking.release()
+
+    def generating(self) -> bool:
+        """Whether a model response is being generated for a thread of this launch."""
+        now = time.monotonic()
         with self._lock:
-            if self._thread_id is not None:
-                self._read(count=True)
+            return any(thread.active and thread.response_open and now - thread.written < self.STALE_SECONDS
+                       for thread in self._threads.values())
+
+    def between_sessions(self) -> None:
+        """No Codex process is running: whatever its threads were doing has ended with it."""
+        self._read_to_the_end()
+        with self._lock:
+            for thread in self._threads.values():
+                thread.idle()
 
     def close(self) -> None:
         self._stop.set()
         if self._poller is not None:
             self._poller.join(timeout=5)
-        self.poll()
+        self._read_to_the_end()
+
+    def _read_to_the_end(self) -> None:
+        """Look until nothing is left to read. For the end of a session, whose last responses have
+        to be counted before the session loop compares the count with the limit."""
+        deadline, discover = time.monotonic() + self.DRAIN_SECONDS, True
+        while self.poll(discover=discover):
+            discover = False
+            if time.monotonic() >= deadline:
+                self._logger.warning("The Codex session files under %s were not read to their end within %.0fs; "
+                                     "what they hold beyond that is counted from the report at the end of "
+                                     "each turn", self._root, self.DRAIN_SECONDS)
+                return
 
     def _poll_until_closed(self) -> None:
+        polls = 0
         while not self._stop.wait(self.POLL_SECONDS):
-            self.poll()
+            self.poll(discover=polls % self.DISCOVER_EVERY == 0)
+            polls += 1
 
-    def _find(self) -> Path | None:
-        if self._attempts >= self.FIND_ATTEMPTS:
-            return None
-        self._attempts += 1
+    def _files(self) -> list[Path]:
         try:
-            found = sorted(self._root.rglob(f"rollout-*-{self._thread_id}.jsonl"))
+            return list(self._root.rglob("rollout-*.jsonl"))
         except OSError:
-            found = []
-        if not found and self._attempts == self.FIND_ATTEMPTS:
-            self._logger.warning("No Codex session file for thread %s under %s; its usage is counted "
-                                 "from the report at the end of each turn", self._thread_id, self._root)
-        return found[-1] if found else None
+            return []
 
-    def _read(self, *, count: bool) -> None:  # the caller holds the lock
-        if self._path is None:
-            self._path = self._find()
-            if self._path is None:
-                return
-        try:
-            with self._path.open("rb") as stream:
-                stream.seek(self._offset)
-                data = stream.read()
-        except OSError:
-            return
-        self._offset += len(data)
-        lines = (self._tail + data).split(b"\n")
-        self._tail = lines.pop()  # a line Codex is still writing
-        for line in lines:
-            total = _running_total(line)
-            if total is None:
+    def _discover(self) -> None:  # the caller holds the look
+        found = {}
+        for path in self._files():
+            if path in self._threads:
                 continue
-            used = {name: max(0.0, value - self._total.get(name, 0.0)) for name, value in total.items()}
-            self._total = total
-            if count and any(used.values()):
-                self._meter.observe(used, convention="cache_included", source="stream")
+            before, size = self._before.get(path), _regular_size(path)
+            if size is not None and (before is None or size > before):
+                found[path] = _Thread(path, before or 0)
+        missing = None
+        with self._lock:
+            self._threads.update(found)
+            if self._expected is None or self._attempts >= self.FIND_ATTEMPTS:
+                return
+            self._attempts += 1
+            name = f"-{self._expected}.jsonl"
+            if any(path.name.endswith(name) for path in (*self._threads, *self._before)):
+                self._expected = None
+            elif self._attempts == self.FIND_ATTEMPTS:
+                missing = self._expected
+        if missing:
+            self._logger.warning("No Codex session file for thread %s under %s; its usage is counted "
+                                 "from the report at the end of each turn", missing, self._root)
+
+    def _read(self, thread: _Thread) -> int:  # the caller holds the look
+        """Take what a session file has gained, up to ``READ_BYTES`` of it. Returns how many bytes."""
+        data = _file_bytes(thread.path, thread.offset, self.READ_BYTES)
+        if not data:
+            return 0
+        taken = len(data)
+        position = thread.offset - len(thread.tail)  # where the first of these lines begins
+        thread.offset += taken
+        if thread.skipping:  # the rest of a line that was too long to keep
+            _, end, data = data.partition(b"\n")
+            thread.skipping, position = not end, thread.offset - len(data)
+        lines = (thread.tail + data).split(b"\n")
+        thread.tail = lines.pop()  # a line Codex is still writing
+        long_lines = 0
+        if len(thread.tail) > self.LINE_BYTES:
+            thread.tail, thread.skipping, long_lines = b"", True, 1
+        responses = []
+        with self._lock:
+            thread.written = time.monotonic()
+            for line in lines:
+                during_launch = position >= thread.counted_from
+                position += len(line) + 1
+                if len(line) > self.LINE_BYTES:
+                    # Skipped like one whose end is not read yet: where a look stops does not
+                    # decide which lines count.
+                    long_lines += 1
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                total = thread.note(entry) if isinstance(entry, dict) else None
+                if total is None:
+                    continue
+                used = {name: max(0.0, value - thread.total.get(name, 0.0)) for name, value in total.items()}
+                thread.total = total
+                if during_launch and any(used.values()):
+                    responses.append(used)
+        for used in responses:  # the meter writes its status file: not under the lock
+            self._meter.observe(used, convention="cache_included", source="stream")
+        if long_lines:
+            if not self.long_lines:
+                self._logger.warning("A line of more than %d bytes in the Codex session file %s is skipped; "
+                                     "further ones are counted without a warning", self.LINE_BYTES, thread.path)
+            self.long_lines += long_lines
+        return taken
 
 
 _THREAD_ID = re.compile(r"[0-9A-Za-z][0-9A-Za-z_-]{7,}")
+_TURN_ENDS = frozenset({"task_complete", "turn_aborted"})
+_TOOL_CALLS = frozenset({"function_call", "custom_tool_call", "local_shell_call"})
+_TOOL_OUTPUTS = frozenset({"function_call_output", "custom_tool_call_output", "local_shell_call_output"})
 
 
-def _running_total(line: bytes) -> dict[str, float] | None:
-    """The thread's running input and output token totals, if ``line`` is a ``token_count`` event with them."""
-    if b'"token_count"' not in line:
-        return None
+def _regular_size(path: Path) -> int | None:
+    """The size of a regular file; ``None`` for anything else at that path, a link included."""
     try:
-        data = json.loads(line)
-        payload = data["payload"]
-        if data["type"] != "event_msg" or payload["type"] != "token_count":
-            return None
+        status = os.lstat(path)
+    except OSError:
+        return None
+    return status.st_size if stat.S_ISREG(status.st_mode) else None
+
+
+def _file_bytes(path: Path, offset: int, limit: int) -> bytes:
+    """Up to ``limit`` bytes of a regular file from ``offset`` on; nothing for anything else.
+
+    The path lies where the agent can write. A plain ``open`` of a FIFO waits until someone writes
+    to it, and a link has another file read in the session file's place. So the path is opened
+    without waiting and without following a link, and what was opened is read only if it is a
+    regular file.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return b""
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode) or status.st_size <= offset:
+            return b""
+        return os.pread(descriptor, min(limit, status.st_size - offset), offset)
+    except OSError:
+        return b""
+    finally:
+        os.close(descriptor)
+
+
+def _running_total(payload: dict[str, Any]) -> dict[str, float] | None:
+    """The thread's running input and output token totals, if a ``token_count`` event carries them."""
+    try:
         usage = payload["info"]["total_token_usage"]
         total = {name: float(usage[name]) for name in ("input_tokens", "output_tokens")}
     except (ValueError, KeyError, TypeError):
@@ -200,10 +403,13 @@ def _build_command(
         agent_bin, "exec", "--json",
         "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
     ]
-    # Only time and token budgets resume a thread, so only they persist one.
+    # Only a limits run continues an interrupted thread, so only it persists one.
     if not resumes_sessions(resolve_budget_mode(config)):
         cmd.append("--ephemeral")
-    cmd.extend(["-c", "features.memories=false", "--cd", workspace])
+    # No memory of earlier runs. A benchmark run works with the task package and the runtime, not
+    # with the web: the CLI's web search tool is not offered to the model (shell commands are not
+    # restricted).
+    cmd.extend(["-c", "features.memories=false", "-c", 'web_search="disabled"', "--cd", workspace])
     if state_home:
         cmd.extend(["-c", f"sqlite_home={json.dumps(state_home)}"])
     if config.get("model"):
@@ -222,14 +428,15 @@ def integrate_agent_config(
     python_path: str | None,
 ) -> str:
     """Append agent-specific guidance to the prompt."""
-    open_ended = open_ended_guidance(resolve_budget_mode(agent_config))
+    open_ended = open_ended_guidance(resolve_budget_mode(agent_config), agent_config.get("timeout_seconds"))
     if open_ended:
+        # Limits mode: one text states the limits, how to read them and how the run ends.
         prompt = prompt.rstrip() + open_ended
     else:
         guidance = iteration_budget_guidance(agent_config.get("max_iterations"))
         if guidance:
             prompt = prompt.rstrip() + guidance
-    prompt = append_run_budget(prompt, agent_config.get("timeout_seconds"))
+        prompt = append_run_budget(prompt, agent_config.get("timeout_seconds"))
     if python_path:
         prompt = prompt.rstrip() + (
             f"\n\nUse this Python interpreter: `{python_path}`. "
@@ -401,8 +608,10 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
     logger.info(f"  effort: {configured_effort if configured_effort else '<codex config default>'} (model_reasoning_effort)")
     budget_mode = agent_config["budget_mode"]
     logger.info(f"  budget: {budget_mode} (timeout {agent_config.get('timeout_seconds')}s)")
-    if agent_token_budget.active() is not None:
-        logger.info("  token usage: per response, from the session file under %s", _codex_home(process_env) / "sessions")
+    # A session file exists only for a persisted thread, which only a limits run has.
+    meter = agent_token_budget.active() if resumes_sessions(budget_mode) else None
+    if meter is not None:
+        logger.info("  token usage: per response, from the session files under %s", _codex_home(process_env) / "sessions")
 
     timeout_seconds = int(agent_config.get("timeout_seconds", 600))
     stdout_lines: list[str] = []
@@ -417,7 +626,6 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
             codex_bin, workspace, None, agent_config, resume_id, state_home)
         if resume_id is not None:
             logger.info("Resuming command: %s <stdin prompt>", shlex.join(run_cmd))
-            session_usage.follow(resume_id, resumed=True)
         event_log = StreamLog(workspace, "codex", logger, env=process_env)
         event_logs.append(event_log)
         with prompt_input(prompt_text) as stream:
@@ -444,7 +652,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
                 return
             if data.get("type") == "thread.started" and isinstance(data.get("thread_id"), str):
                 run_info["session_id"] = data["thread_id"]
-                session_usage.follow(data["thread_id"], resumed=resume_id is not None)
+                session_usage.follow(data["thread_id"])
             elif data.get("type") == "turn.completed" and isinstance(data.get("usage"), dict):
                 run_info["usage"] = data["usage"]
 
@@ -491,7 +699,7 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
 
         stdout_thread.join(timeout=5)
         stderr_thread.join(timeout=5)
-        session_usage.poll()
+        session_usage.between_sessions()
 
         if stderr_lines:
             logger.warning("=" * 80)
@@ -513,8 +721,11 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
             session_id=session_id, seconds=seconds,
         )
 
-    # In a token-budget task: usage per response from the session file; the turn report comes too late.
-    session_usage = _SessionUsage(agent_token_budget.active(), _codex_home(process_env), logger)
+    # In a limits run: usage per response from the session files of the launch's threads; the turn
+    # report comes too late and leaves out the agents the thread started. The files also tell when
+    # a response is being generated, which is time that a command queued for a shared GPU does not
+    # take off the agent's clock.
+    session_usage = _SessionUsage(meter, _codex_home(process_env), logger)
     # A thread can be resumed only with the state databases of the session that created it.
     state_home = _session_state_home(process_env) if resumes_sessions(budget_mode) else None
     try:
@@ -525,9 +736,10 @@ def launch_agent(eval_config: dict[str, Any], task_config_dir: str, workspace: s
         logger.info("=" * 80)
         logger.info("Agent Output (streaming):")
         logger.info("=" * 80)
-        runs = run_sessions(
-            invoke, mode=budget_mode, prompt=prompt, timeout_seconds=timeout_seconds, logger=logger,
-        )
+        with generation_signal("codex_session_files", session_usage.generating):
+            runs = run_sessions(
+                invoke, mode=budget_mode, prompt=prompt, timeout_seconds=timeout_seconds, logger=logger,
+            )
     finally:
         session_usage.close()
         if state_home:

@@ -406,6 +406,14 @@ def materialize_task_workspace(spec: TaskSpec, config_path: Path, workspace: Pat
                 raise MaterializationError("Image source and workspace must be separate directories")
     workspace.parent.mkdir(parents=True, exist_ok=True)
     task_manifest = _tree_manifest(task_root, deadline, excludes=tuple(_STALE_OUTPUTS))
+    # A schema-v3 package's roofline stays with the evaluator: the package identity below covers the
+    # file, and the workspace an agent works in does not get a copy of it.
+    copied_manifest = task_manifest
+    if v3:
+        from .task_contract import WORKSPACE_EXCLUDED
+
+        copied_manifest = {relative: item for relative, item in task_manifest.items()
+                           if relative not in WORKSPACE_EXCLUDED}
     identity = {
         "task_id": spec.task_id, "workspace": str(workspace),
         "original_config_sha256": _file_digest(config_path, deadline),
@@ -422,8 +430,8 @@ def materialize_task_workspace(spec: TaskSpec, config_path: Path, workspace: Pat
     try:
         workspace.mkdir(exist_ok=False)
         record["workspace_inode"] = {"device": workspace.stat().st_dev, "inode": workspace.stat().st_ino}
-        _copy_tree(task_root, workspace, task_manifest, deadline, state)
-        _verify_copy(task_manifest, _tree_manifest(workspace, deadline), task_root, workspace)
+        _copy_tree(task_root, workspace, copied_manifest, deadline, state)
+        _verify_copy(copied_manifest, _tree_manifest(workspace, deadline), task_root, workspace)
         generated_files: list[str] = []
         if v3:
             from .task_contract import SOLUTION_DIR, render_workspace
@@ -501,7 +509,7 @@ def materialize_task_workspace(spec: TaskSpec, config_path: Path, workspace: Pat
             raise MaterializationError("Setup modified the task configuration")
         if any(os.path.lexists(workspace / name) for name in _STALE_OUTPUTS):
             raise MaterializationError("Setup produced reserved completion reports; these are not fresh evaluation evidence")
-        immutable = acquired_files | {path for path, item in task_manifest.items() if item["kind"] != "directory"}
+        immutable = acquired_files | {path for path, item in copied_manifest.items() if item["kind"] != "directory"}
         if v3:
             immutable.update(path for path in generated_files if not path.startswith(SOLUTION_DIR + "/"))
         immutable.update(spec.baseline.source_files)

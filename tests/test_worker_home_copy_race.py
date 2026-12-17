@@ -13,16 +13,19 @@ def _run_copy(tmp_path, mode):
     codex = state / ".codex"
     codex.mkdir(parents=True)
     (codex / "auth.json").write_text("synthetic-auth")
-    (codex / "cloud-config-bundle-cache.json").write_text("old-cache")
+    (codex / "config.toml").write_text("old-config")
+    # Not login files: a worker's HOME never receives them, whatever the mount holds.
+    (codex / "cloud-config-bundle-cache.json").write_text("do-not-copy")
+    (codex / "history.jsonl").write_text("do-not-copy")
     (codex / "packages").mkdir()
     (codex / "packages" / "large-package").write_text("do-not-copy")
     (state / ".claude").mkdir()
     (state / ".claude" / "settings.json").write_text("synthetic-claude")
     (state / ".claude.json").write_text("synthetic-claude-root")
     (state / ".cursor").mkdir()
-    (state / ".cursor" / "settings.json").write_text("synthetic-cursor")
+    (state / ".cursor" / "cli-config.json").write_text("synthetic-cursor")
     (state / ".config" / "cursor").mkdir(parents=True)
-    (state / ".config" / "cursor" / "settings.json").write_text("synthetic-cursor-config")
+    (state / ".config" / "cursor" / "auth.json").write_text("synthetic-cursor-auth")
     (state / ".grok").mkdir()
     (state / ".grok" / "auth.json").write_text("synthetic-grok-auth")
 
@@ -36,7 +39,7 @@ def _run_copy(tmp_path, mode):
 set -euo pipefail
 source_path="${2:?}"
 destination="${3:?}"
-if [[ "$source_path" == "$COPY_TEST_CODEX/cloud-config-bundle-cache.json" ]]; then
+if [[ "$source_path" == "$COPY_TEST_CODEX/config.toml" ]]; then
     count="$(cat "$COPY_TEST_ATTEMPTS")"
     count="$((count + 1))"
     printf '%s' "$count" > "$COPY_TEST_ATTEMPTS"
@@ -44,9 +47,9 @@ if [[ "$source_path" == "$COPY_TEST_CODEX/cloud-config-bundle-cache.json" ]]; th
     if [[ "$COPY_TEST_MODE" == always || "$count" == 1 ]]; then
         # This marker models files cp may already have put in the private
         # staging tree. A failed copy must never publish it as live state.
-        printf partial > "$destination/partial-marker"
+        printf partial > "$(dirname "$destination")/partial-marker"
         if [[ "$COPY_TEST_MODE" == replace && "$count" == 1 ]]; then
-            printf refreshed-cache > "$source_path.next"
+            printf refreshed-config > "$source_path.next"
             mv "$source_path.next" "$source_path"
         fi
         exit 42
@@ -69,13 +72,12 @@ def test_replaced_source_retries_before_publishing_complete_worker_state(tmp_pat
     assert result.returncode == 0, result.stderr
     assert attempts.read_text() == "2"
     assert (home / ".codex" / "auth.json").read_text() == "synthetic-auth"
-    assert (home / ".codex" / "cloud-config-bundle-cache.json").read_text() == "refreshed-cache"
-    assert not (home / ".codex" / "partial-marker").exists()
-    assert not (home / ".codex" / "packages").exists()
+    assert (home / ".codex" / "config.toml").read_text() == "refreshed-config"
+    assert sorted(path.name for path in (home / ".codex").iterdir()) == ["auth.json", "config.toml"]
     assert (home / ".claude" / "settings.json").read_text() == "synthetic-claude"
     assert (home / ".claude.json").read_text() == "synthetic-claude-root"
-    assert (home / ".cursor" / "settings.json").read_text() == "synthetic-cursor"
-    assert (home / ".config" / "cursor" / "settings.json").read_text() == "synthetic-cursor-config"
+    assert (home / ".cursor" / "cli-config.json").read_text() == "synthetic-cursor"
+    assert (home / ".config" / "cursor" / "auth.json").read_text() == "synthetic-cursor-auth"
     assert (home / ".grok" / "auth.json").read_text() == "synthetic-grok-auth"
     assert not list(home.glob(".aka-agent-state-stage.*"))
     assert "retrying (1/4)" in result.stderr

@@ -62,7 +62,7 @@ For example:
 ```yaml
 agent:
   template: claude_code
-  budget_mode: time
+  budget_mode: limits
   timeout_seconds: 3600
 
 target_language: triton   # triton | gluon | hip | flydsl | asm
@@ -80,7 +80,7 @@ Then run `make docker-run CONFIG=config_experiment.yaml`.
 
 Task selectors are relative to `tasks/`: a full path selects one task, and a parent directory selects its descendants. Every kernel task needs a `target_language`, set for the run or per task; a task cannot be selected with two languages. The end-to-end tasks ignore it. Each task retains its own architecture requirements and dependencies. End-to-end tasks need their additional runtime, GPU-group and evaluation-budget settings; they cannot be added to an operator run by changing only this list.
 
-The CLI integrations include **Codex, Claude Code, Cursor and DeepSeek Harness**. **GEAK and KernelForge** have separate integration setup. Model, provider and effort settings are integration-specific; see [agents and budgets](docs/how-to/agents.md) and the [selectable template registry](src/module_registration.py). Whole-model end-to-end tasks currently support the four CLI integrations; GEAK and KernelForge adaptation is separate work.
+The CLI integrations include **Codex, Claude Code, Cursor, DeepSeek Harness and Qwen Code**. **GEAK and KernelForge** have separate integration setup. Model, provider and effort settings are integration-specific; see [agents and budgets](docs/how-to/agents.md) and the [selectable template registry](src/module_registration.py). Whole-model end-to-end tasks currently support Codex, Claude Code, Cursor and DeepSeek Harness; GEAK and KernelForge adaptation is separate work.
 
 ## Understand rewards and results
 
@@ -117,7 +117,7 @@ task       P = mean of p over the performance cases (by the case weights, when t
 reward = score = min(1, P), scaled down when the slowest case runs below 0.95x of the baseline
 ```
 
-A task with 1.5× of room and a task with 100× of room are therefore scored on one scale. A correct candidate written from an empty template (a target language other than the baseline's) starts at 0.10. The score is in `[0, 1]`; compilation and correctness are prerequisites. Tasks without a roofline, such as the end-to-end serving tasks, keep the speedup score `max(0, 1 - 1.05 / s)`. Correctness, acceptance and reward remain separate fields. See the [result and scoring reference](docs/reference/api-reference.md#scoring) and [scoring implementation](src/score.py) for the exact formula, eligibility and parameters.
+A task with 1.5× of room and a task with 100× of room are therefore scored on one scale. The agent is told how the score works and is not given the roofline's times. A correct candidate written from an empty template (a target language other than the baseline's) starts at 0.10. The score is in `[0, 1]`; compilation and correctness are prerequisites. Tasks without a roofline, such as the end-to-end serving tasks, keep the speedup score `max(0, 1 - 1.05 / s)`. Correctness, acceptance and reward remain separate fields. See the [result and scoring reference](docs/reference/api-reference.md#scoring) and [scoring implementation](src/score.py) for the exact formula, eligibility and parameters.
 
 End-to-end evaluation uses fresh paired baseline/candidate serving runs and a separate read-only verifier for scope, computation and measurement evidence. It reports model throughput rather than substituting kernel-only timing. Numerical checks and semantic review have finite coverage; passing them is not a proof against every possible invalid implementation. See [e2e measurement and results](docs/how-to/e2e-kernel-tasks.md#measurement-and-results).
 
@@ -170,7 +170,7 @@ Task workspaces preserve reproducibility and separate concurrent runs. By defaul
 | --- | --- |
 | Install the runtime and authenticate an agent | [Installation](docs/install/install.md) |
 | Run, select tasks or resume an experiment | [Run an experiment](docs/how-to/run-evaluation.md) |
-| Configure an agent, model, time budget or the agent sandbox | [Agents and models](docs/how-to/agents.md) |
+| Configure an agent, model, budget or the agent sandbox | [Agents and models](docs/how-to/agents.md) |
 | Evaluate an existing kernel without an agent | [Evaluate a given implementation](docs/how-to/evaluate-solution.md) |
 | Run model-wide kernel optimization or an AgentX workload | [End-to-end tasks](docs/how-to/e2e-kernel-tasks.md) |
 | Spread tasks across GPUs or GPU groups | [Parallel execution](docs/how-to/parallel-run.md) |

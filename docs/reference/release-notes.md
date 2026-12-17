@@ -11,11 +11,45 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- An agent no longer finds the records of what an agent CLI did before
+  ([What a task gets from the host](../how-to/agents.md#what-a-task-gets-from-the-host)).
+  A container of a run gets the selected CLI's login file and its
+  configuration files, one read-only mount per file, and `~/.claude.json`
+  reduced to its login settings. The host's `~/.claude`, `~/.codex`,
+  `~/.cursor` and `~/.config/cursor` directories were mounted whole before,
+  with their sessions, prompt history, memory and instruction files. The
+  configuration files are copied whole (`settings.json` for Claude Code,
+  `config.toml` for Codex), so the hooks, MCP servers and environment entries
+  in them still reach every task: keep them minimal on a host that runs
+  benchmarks. Every agent launch of a task also gets a new `HOME`, and in it a
+  Codex home of its own, so the tasks of a serial run or of one parallel
+  worker no longer share the CLI's state. That includes a container started
+  with a Codex home at another place: a launch takes the `auth.json` and
+  `config.toml` of that directory and writes nothing there. Host instruction
+  files, skills and plugins therefore no longer reach a run. The runner stops
+  before a container starts when the Codex directory holds neither
+  `auth.json` nor `config.toml`, or Cursor's `auth.json` is missing; a Codex
+  directory with `config.toml` alone passes, and the missing login shows in
+  the agent check. `make docker-check-agents` now checks the login in the
+  same private `HOME` that a run uses; `AGENT_HOME_ISOLATION=0` restores the
+  check of the host's state in place.
+- Agents are told to work from the workspace and the task's runtime alone: the
+  task prompt rules out web search, downloads and looking for an existing
+  implementation of the operator. The Claude Code, Codex and Qwen Code
+  launchers also switch off the CLI's own web search and fetch tools in every
+  launch ([guide](../how-to/agents.md#what-a-task-gets-from-the-host)); Cursor
+  Agent and DeepSeek Harness have no such switch. The container's network is
+  unchanged. The prompt differs from earlier releases, so compare scores only
+  between runs with the same rule.
+- Worker containers of the Docker runner start with core dumps off
+  (`--ulimit core=1` and `HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`): a GPU fault in
+  a candidate could write a core file of tens of gigabytes to the node's system
+  disk.
 - Kernel tasks are scored by progress toward a roofline
   ([Scoring](api-reference.md#scoring)). Every schema-v3 task now ships a
-  [`roofline.json`](../how-to/add-task.md#rooflinejson): per performance case on
-  MI355X, an estimate of the time a well-built kernel should reach and a hard
-  lower bound. `score` is how far the candidate moved each case from the
+  [`roofline.json`](../how-to/add-task.md#rooflinejson): per performance case
+  on MI355X, an estimate of the time a well-built kernel should reach and a
+  hard lower bound. `score` is how far the candidate moved each case from the
   baseline, measured beside it, toward the estimate on a log scale (0 at the
   baseline, 1 at the estimate), averaged over the cases, discounted when the
   slowest case falls below 0.95× of the baseline, and capped at 1. A correct
@@ -28,11 +62,26 @@ This topic summarizes the features available in each AgentKernelArena release. F
   task evaluated on another GPU architecture than its roofline's keep the
   speedup score. A report from an earlier run keeps its fields when it is
   post-processed again; run reports count tasks by scoring method, and
-  `compare_runs.py` says when two runs were scored by different methods.
-  `agentx_workloads propose --write` leaves a task whose `roofline.json` names
-  other performance cases than the proposal, and task repair may not change the
-  roofline. Adding the file changes every task's package digest, so earlier QA
-  reports are stale.
+  `compare_runs.py` says when two runs were scored by different methods. A
+  report scored by roofline progress that has lost its roofline record, or
+  whose roofline record does not name exactly the cases its timing rounds
+  measured, scores 0 with a framework error when it is scored again, never by
+  speedup. `agentx_workloads propose --write` leaves a task whose
+  `roofline.json` names other performance cases than the proposal, and task
+  repair may not change the roofline. Adding the file changes every task's
+  package digest, so earlier QA reports are stale.
+- An agent is no longer given a task's roofline
+  ([details](../how-to/add-task.md#rooflinejson)). `roofline.json` is not
+  copied into a workspace, the workspace's `config.yaml` names only the
+  roofline's version (`contract.roofline_version` replaces
+  `contract.roofline`), and the candidate's instructions describe the score
+  without the times. The evaluator reads the roofline from the task package,
+  and an evaluation that cannot read it fails with a framework error instead of
+  falling back to the speedup score. The formula is unchanged, but agents of
+  earlier runs could read the estimates, so compare scores only between runs
+  with the same rule; workspaces of earlier runs do not resume. An agent that
+  runs outside the [agent sandbox](../how-to/agents.md#agent-sandbox) can still
+  read the task package in the checkout.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could
@@ -65,25 +114,103 @@ This topic summarizes the features available in each AgentKernelArena release. F
   not counted against the agent's time, and the prompt states the rules.
   `task_result.yaml` gains a `gpu_lease` record. Runs without the setting are
   unchanged; compare scores only between runs with the same `agents_per_gpu`.
-- `agent.budget_mode: tokens` budgets an agent by model output instead of by
-  time ([guide](../how-to/agents.md#token-budgets)): `agent.token_budget`
-  sets `output_tokens` and optional `context_tokens` and `gpu_seconds` limits,
-  and `timeout_seconds` stays as a time limit. Claude Code and DeepSeek
-  Harness are pointed at a model gateway in the worker that counts every model
-  request and refuses further ones at a limit; Codex is counted per response
-  from its session file and Cursor from its session reports. The prompt states
-  the limits, the agent can read what is
-  left, and `task_result.yaml` records the use under
-  `agent_execution.token_budget`. The tokenizer calibration table ships empty,
-  so a run sets `token_budget.uncalibrated: true` and counts each provider's
-  own tokens. Other budget modes are unchanged.
+- `agent.budget_mode: limits` replaces `budget_mode: time`
+  ([guide](../how-to/agents.md#agent-budgets)). The agent decides when it is
+  done, within limits that are the same for every agent and model: agent time
+  (`agent.timeout_seconds`) and model output
+  (`agent.token_budget.output_tokens`, with optional `context_tokens` and
+  `gpu_seconds`). A run that names neither gets the benchmark's standard
+  limits, 8 hours of agent time for a kernel task. What changes against `time`:
+  - A session that the agent ends with its stop report written is the end of
+    the run; it is no longer sent back to work until the deadline. A session
+    that ended in an error is continued, until six sessions in a row have
+    failed; with the pauses between them that is about twelve minutes, enough
+    to outlast a provider's rate-limit or overload period. A session that
+    ended normally without the stop report is continued as well, and the agent
+    is asked to go on or to write the report, at most twice in a run: a model
+    that describes its next step and makes no tool call ends its turn without
+    having decided to stop.
+  - Agent time excludes the time in which the agent only waits for a command
+    queued for a shared GPU (queue time in which its model goes on generating
+    is counted) and the framework's pauses before continued sessions. Time
+    lost to model requests that failed, were rate-limited or were cut off by
+    the provider is counted for every agent; the model gateway reports it for
+    the CLIs that go through it.
+  - The standard output limit is 5 million tokens, a safety limit against
+    runaway generation that an ordinary run does not reach
+    ([methodology](benchmark-methodology.md#agent-budget-protocol)).
+  - The candidate files are copied at fixed points of agent time (0.5 hours,
+    then every full hour up to 7), outside the workspace. A copy is scored
+    afterwards with the `eval_only` agent, which gives scores at fixed
+    budgets that are measured like final scores.
+  - Claude Code, DeepSeek Harness and Qwen Code are pointed at a model gateway
+    in the worker that counts every model request and refuses further ones at
+    a token limit; Codex is counted per response from the session files of
+    its threads, the agents a thread starts included, and Cursor from its
+    session reports. Tokens are counted as each provider
+    reports them.
+  - The prompt states the limits, and the agent reads what is left from the
+    file named by `ARENA_AGENT_BUDGET`, writes its reason for stopping to
+    `ARENA_STOP_REPORT`, and may run the task's checks whenever it likes: the
+    schema-v3 evaluator notes each such run, and Arena keeps them with the
+    agent time and tokens used at that moment.
+  - A task that `--resume-run` finds unfinished goes on from the agent time,
+    tokens and sessions it has used, under the limits it started with; resumed
+    with another budget mode or other limits, it is refused before anything is
+    launched or evaluated. A search that had ended, by the agent's decision or
+    at a limit, is not started again: the task goes to its final evaluation. A
+    search that an error or the interruption cut off is continued. A task whose
+    final evaluation completed is complete, whatever ended its search.
+  - A run with a wall-time `budget` section keeps both limits: agent time is
+    counted as above, and no session runs past the wall time left for the
+    search.
+  - `task_result.yaml` records all of it under `agent_execution.budget`, in
+    `iterations` mode as well, where the meter counts without limits. Run
+    reports state why each search ended and what it used, and add
+    `agent_budget.json` and `agent_evaluation_points.csv`, the data of
+    score-against-budget curves. Token use that no source reported, or that a
+    session ended without reporting, is shown as unknown, not as zero.
+    `compare_runs.py` says when two runs differ in budget mode, agent time
+    limit or output-token limit within a measurement group, and then marks no
+    line of the comparison as better or worse. In a run that keeps session
+    records, post-processing scores a task only when the framework completed
+    it: a report without its completion record is left out of the run reports
+    with a warning.
+
+  A run config with `budget_mode: time` is refused with a pointer to `limits`,
+  and a `limits` run whose `agent.timeout_seconds` is not a positive integer
+  fails when it starts.
+  Scores of `limits` runs are not comparable with `time` runs.
+- DeepSeek Harness accepts `api_key_header` for an endpoint that takes the API
+  key under a header name of its own: the launcher sends the CLI through the
+  local model gateway, which forwards the CLI's key under that name
+  ([guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md)).
+- DeepSeek Harness refuses an endpoint URL that names a user or a password
+  (`user:password@host`), in `agent.base_url` and in `DEEPSEEK_BASE_URL`; the
+  key belongs in `DEEPSEEK_API_KEY`. The launch's `invocation.json` names the
+  endpoint by its scheme, host, port and path, without a query.
+- DeepSeek Harness's default `max_tokens`, the output limit of one response, is
+  163840 instead of 32768. At `reasoning_effort: max` a response could spend
+  the whole 32768 tokens on reasoning; such a response ends the session in an
+  error, and repeated ones end a `limits` run.
+- `agent.template: qwen_code` runs the Qwen Code CLI (`qwen`) headless against
+  a Chat Completions endpoint that serves a Qwen model, for example a vLLM or
+  SGLang server of your own. `agent.base_url` or `QWEN_BASE_URL` names the
+  endpoint; `QWEN_API_KEY` is optional, and `api_key_header` works as for
+  DeepSeek Harness, as does the refusal of a URL with a user name or password
+  in it. The launcher pins the CLI version, gives every task launch
+  a home of its own with a settings file written for it, and supports both
+  budget modes, the agent sandbox and `gpu_sharing`. `make docker-check-agents`
+  checks it when the run config or `AGENTS=qwen_code` selects it. See the
+  [guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md)
+  and `example_configs/quickstart_qwen_code_mi355x.yaml`.
 - `agent.template: grok_build` runs the Grok Build CLI (`grok`), the newer
   client of the product behind the Cursor Agent CLI; `cursor` keeps running
   `cursor-agent`. The integration follows the CLI's own headless-mode guide and
   was checked up to the start of a session: the account available for the
   checks is not allowed to start Grok Build sessions, so no model session has
-  run through it. It runs one session per task; `budget_mode: time` and
-  `tokens`, the agent sandbox and `gpu_sharing` refuse it. See the
+  run through it. It runs one session per task; `budget_mode: limits`, the
+  agent sandbox and `gpu_sharing` refuse it. See the
   [verification record](agent-model-defaults.md#grok-build).
 - The Cursor integration defaults to `grok-4.7-xhigh` instead of
   `composer-2.5`: Grok 4.7 at the highest effort the Cursor CLI lists for it,

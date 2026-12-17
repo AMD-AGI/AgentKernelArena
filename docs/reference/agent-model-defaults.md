@@ -95,7 +95,7 @@ from the CLI's list. What that leaves verified and unverified:
 | Not verified | Any model reply, tool call or `result` event; the token counts of a real run, and whether its output count includes reasoning; that tool calls run without approval (the init event reported `permissionMode: default` with `--always-approve`, `--yolo` and `--permission-mode bypassPermissions` alike, where the guide says `bypassPermissions`); continuing a session; what a stop at the time limit leaves of the CLI's background service and the tools it started |
 
 Until a session has run, the integration is limited accordingly: one session
-per task (`budget_mode: iterations`; `time` and `tokens` are refused), no
+per task (`budget_mode: iterations`; `limits` is refused), no
 [agent sandbox](../how-to/agents.md#agent-sandbox) (`auto` runs it unconfined
 and records why, `landlock` refuses the run), and no
 [GPU sharing](../how-to/parallel-run.md#share-a-gpu-between-agents).
@@ -108,6 +108,15 @@ settings in the
 It was not re-verified for this record: the pinned version was not installed
 where the checks ran. Newer releases of that CLI change its configuration format,
 so moving the pin needs its own qualification.
+
+Qwen Code pins its CLI version, and names its default model and reasoning
+effort, in its
+[agent_config.yaml](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/agent_config.yaml); the
+[Qwen Code guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/qwen_code/README.md)
+documents the endpoint settings and lists what the launcher relies on in the
+CLI, with the upstream source each point was read from. Nothing about it was
+verified for this record: the integration has run only against a fake CLI in
+its offline tests, not with the pinned CLI, a served model or a GPU.
 
 ## Run-level overrides
 
@@ -126,23 +135,22 @@ agent:
 `model`, `timeout_seconds`, `max_iterations`, and `python_path` apply to all
 three integrations. `effort` applies to Codex and Claude. Claude additionally
 accepts an optional positive finite `max_budget_usd`, forwarded to its print-mode
-CLI. This limit is not a run-wide cap across multiple tasks; in the `time` and
-`tokens` budget modes it applies to each resumed process separately.
+CLI. This limit is not a run-wide cap across multiple tasks; in the `limits`
+budget mode it applies to each continued process separately.
 `max_iterations` is prompt guidance, not a CLI-enforced turn limit.
-`budget_mode` (`iterations` by default, `time`, or `tokens`) applies to all
-three; see
-[Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets)
-and [Token budgets](../how-to/agents.md#token-budgets).
+`budget_mode` (`iterations` by default, or `limits`) applies to all
+three; see [Agent budgets](../how-to/agents.md#agent-budgets).
 An explicit `model: null` omits the model argument and delegates selection to
 the CLI; omitting the field uses Arena's checked-in default. Explicit
 `effort: null` similarly omits that flag.
 
-DeepSeek Harness also supports `budget_mode`, with its own model/provider
-settings described in its guide. Grok Build reads `model`, `effort`,
+DeepSeek Harness and Qwen Code also support `budget_mode`, each with its own
+model/provider settings described in its guide. Grok Build reads `model`, `effort`,
 `timeout_seconds`, `max_iterations` and `python_path`, and accepts only the
 default `budget_mode`.
 
-All three CLI prompts also expose the resolved per-invocation time budget and
+In `iterations` mode all three CLI prompts also expose the resolved
+per-invocation time budget and
 ask the agent to retain its best implementation at the declared delivery paths,
 allow time for its required checks, and finish within that budget. This is
 guidance, not a guarantee of timely delivery. The subprocess timeout still
@@ -204,12 +212,12 @@ cursor-agent --force --print --output-format stream-json
 The Grok Build command is under [Grok Build](#grok-build).
 
 In the default `iterations` mode a task is one process, and Codex and Claude do
-not record the session (`--ephemeral`, `--no-session-persistence`). The `time`
-and `tokens` modes keep the session so that it can be continued: Codex runs
-without `--ephemeral` and a continuation adds `resume <thread id>`; Claude
-starts with `--session-id` and continues with `--resume`; Cursor continues with
-`--resume`. See
-[Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets).
+not record the session (`--ephemeral`, `--no-session-persistence`). The `limits`
+mode keeps the session so that one that ends in an error can be continued:
+Codex runs without `--ephemeral` and a continuation adds `resume <thread id>`;
+Claude starts with `--session-id` and continues with `--resume`; Cursor
+continues with `--resume`. See
+[Agent budgets](../how-to/agents.md#agent-budgets).
 
 These are displayed across multiple lines for readability; launchers construct
 argv lists, not shell command strings. Each resolved executable is invoked
@@ -300,7 +308,7 @@ created (`while executing migration 23: ... unable to open database file`):
 SQLite needed a temporary file and tried `/var/tmp`, where a system-call trace
 showed the open refused with `EACCES`. A launch that may continue its session
 now passes one private directory as `sqlite_home` and `SQLITE_TMPDIR`; see
-[Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets).
+[Agent budgets](../how-to/agents.md#agent-budgets).
 The continuation also succeeded with `TMPDIR=/tmp` in place of
 `SQLITE_TMPDIR`.
 

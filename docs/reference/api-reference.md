@@ -38,8 +38,8 @@ and the selected integration's directory for supported fields and precedence.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `agent.budget_mode` | `iterations`, `time` or `tokens` | `iterations` | Cursor, Claude Code, Codex, and DeepSeek Harness. `time` resumes the agent session with the remaining `timeout_seconds` instead of asking for `max_iterations` versions; `tokens` does the same against `agent.token_budget`. Any other value, or `time` or `tokens` with another agent, fails when the run starts. See [Iteration and time budgets](../how-to/agents.md#iteration-and-time-budgets). |
-| `agent.token_budget` | mapping | none | Required by, and only allowed with, `budget_mode: tokens`. `output_tokens` (positive integer, required) is the budget; `context_tokens` (positive integer) and `gpu_seconds` (positive number, needs a `gpu_sharing` section) are optional limits; `uncalibrated: true` counts each provider's own tokens; `gateway: false` keeps the CLIs off the model gateway. See [Token budgets](../how-to/agents.md#token-budgets). |
+| `agent.budget_mode` | `iterations` or `limits` | `iterations` | Cursor, Claude Code, Codex, DeepSeek Harness and Qwen Code. `limits` asks for no number of versions: the agent works until it ends its session or reaches a limit, agent time (`agent.timeout_seconds`) or model output (`agent.token_budget`), and a run that names neither gets the benchmark's standard limits. Any other value, `limits` with another agent, or a `limits` run whose `agent.timeout_seconds` is not a positive integer fails when the run starts. See [Agent budgets](../how-to/agents.md#agent-budgets). |
+| `agent.token_budget` | mapping | none | Only allowed with `budget_mode: limits`. `output_tokens` (positive integer) is the limit on model output and defaults to the standard limit; `context_tokens` (positive integer) and `gpu_seconds` (positive number, needs a `gpu_sharing` section) are optional limits; `gateway: false` switches the task's metering gateway off: no request is counted or refused by it, and usage comes from the CLI's event stream, session files or session report (Qwen Code, and DeepSeek Harness with `api_key_header`, still send their requests through a forwarding-only gateway of their own launch). Tokens are counted as each provider reports them. See [Agent budgets](../how-to/agents.md#agent-budgets). |
 
 Each launched task also gets an agent cost record at
 `<run_dir>/agent_costs/<task_workspace>.json`. Unreported dollars and tokens
@@ -379,7 +379,10 @@ this repository does. The roofline gives, for each performance case, an
 estimate `E` of the time a well-built kernel should reach on the target GPU and
 a hard lower bound `L <= E` that no correct kernel can beat. The score is how
 much of the way from the baseline to the roofline the candidate went, so a task
-with 1.5× of room and a task with 100× of room are on one scale.
+with 1.5× of room and a task with 100× of room are on one scale. An agent is
+never given the roofline's times: the evaluator reads them from the task
+package and records them in `task_result.yaml` after the agent has finished
+([what an agent is given](../how-to/add-task.md#rooflinejson)).
 
 For performance case `i`, let `b` be the baseline time measured in this
 evaluation and `s` the measured speedup:
@@ -513,12 +516,25 @@ post-processing again recalculates each `task_result.yaml` score using the
 current constants, so use copies when rescoring historical runs and retain the
 code revision and parameter values with the experiment. A report scored before
 `score_method` existed keeps its fields and its speedup score, so its run still
-counts as complete.
+counts as complete. A report that names `score_method: roofline_progress`, or
+holds a roofline, is scored by progress or not at all: when its roofline record
+is missing or unusable it scores `0` with a `framework_error` and keeps the
+method, and the run reports show the error beside the task. A roofline record
+that does not name exactly the cases the report's paired timing rounds
+measured, or rounds in which one process lists a case twice, counts as
+unusable. Post-processing reads `task_result.yaml` only as a regular file of at
+most 64 MiB and does not follow a link at its path. In a run that keeps session
+records (`.task-sessions/`), a task without its completion record
+(`completion.json`) is not scored and is left out of the run reports, with a
+warning that names it.
 
 `reports/task_type_breakdown.json` counts the tasks of each measurement group
 by method (`measurement_groups.<kind>.score_methods`), and post-processing warns
 when one group mixes methods, as a run resumed across a change of the scoring
-rule does: the group's total and average score then mix two scales.
+rule does: the group's total and average score then mix two scales. The same
+file counts the tasks of each group by the budget their agents searched under
+(`measurement_groups.<kind>.agent_budgets`: `modes`, `time_limits_s` and
+`output_token_limits`; a task whose agent was never launched is not counted).
 
 For an A/B pair, compare completed run directories with:
 
@@ -529,7 +545,12 @@ python3 src/tools/compare_runs.py <baseline-run-directory> <treatment-run-direct
 The comparison prints a note when the two runs were scored by different
 methods, or when a run mixes methods within a measurement group, and does not
 mark the score difference as better or worse; compare their speedups then, not
-their scores.
+their scores. It prints the same kind of note when the agents of the two runs
+searched under a different [budget](../how-to/agents.md#agent-budgets) (mode,
+agent time limit or output-token limit, compared within each measurement
+group): a longer search finds more, so neither the scores nor the speedups of
+such runs are like for like, and no line of the comparison, overall or per task
+type, is marked as better or worse.
 
 ## Agent registry
 

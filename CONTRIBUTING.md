@@ -38,8 +38,9 @@ pre-commit install
 ```
 
 DeepSeek Harness is opt-in: follow its [setup guide](agents/deepseek_harness/README.md)
-and select its run config or use `AGENTS=deepseek_harness`. `AGENTS=all` retains
-the three-CLI check above.
+and select its run config or use `AGENTS=deepseek_harness`. Qwen Code is opt-in
+in the same way, with its own [setup guide](agents/qwen_code/README.md) and
+`AGENTS=qwen_code`. `AGENTS=all` retains the three-CLI check above.
 
 ## Workflow
 

@@ -86,8 +86,9 @@ GPU_DEVICE_ORDINAL=0
 The runner also gives each worker its own temporary `HOME`, `CODEX_HOME`, and
 cache directories for Torch extensions, Triton, MIOpen, Matplotlib, and agent
 state. Only the agent selected by the run configuration is provisioned: its host
-CLI and authentication/configuration state are mounted read-only and copied into
-the worker-local home before the agent starts.
+CLI is mounted read-only, and its login files are mounted read-only and copied
+into the worker-local home and into the new home that each task's agent gets
+([What a task gets from the host](agents.md#what-a-task-gets-from-the-host)).
 
 ## GPU groups for multi-GPU tasks
 
@@ -166,8 +167,11 @@ The GPU is still used by one worker at a time:
   over the limit is stopped. A task with an initial check longer than 10 minutes
   keeps its GPU for the whole task instead. The agent's prompt gains a
   "Shared GPU" section with these rules (`src/prompts/gpu_sharing.py`), and
-  the time its commands spend queued is not counted against
-  `agent.timeout_seconds` or a `time` budget.
+  the time in which the agent only waits for a queued command is not counted
+  against `agent.timeout_seconds` in either
+  [budget mode](agents.md#agent-budgets). In `limits` mode, queue time in which
+  the agent's model goes on generating, because its CLI started the command in
+  the background, is counted.
 - **Audit from outside the containers.** A program can avoid the preloaded
   library, so the runner also starts a sampler on the host
   (`src/gpu_lease/host_audit.py`). Twice a second it reads which process holds

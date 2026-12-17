@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -24,8 +25,8 @@ from src.process_control import stop_process_group as _stop_process_group
 from src.runtime_env import build_subprocess_env
 from src.tools.agent_cost import report_agent_usage
 from src.tools.agent_time_budget import (
-    SessionOutcome, open_ended_guidance, raise_for_sessions, resolve_budget_mode, resumes_sessions,
-    run_sessions, wait_for_process,
+    SessionOutcome, generation_signal, open_ended_guidance, raise_for_sessions, resolve_budget_mode,
+    resumes_sessions, run_sessions, wait_for_process,
 )
 
 
@@ -36,13 +37,32 @@ _DEFAULT_ENDPOINTS = {"chat-completions": "https://api.deepseek.com"}
 
 
 def _route_through_gateway(config: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
-    """Point the provider at the task's model gateway (``budget_mode: tokens``), when its endpoint is known."""
+    """Point the provider at the model gateway of this launch, when there is one and its endpoint is known.
+
+    A ``budget_mode: limits`` task has a gateway that counts the requests. ``api_key_header`` needs one
+    in every mode: the gateway sends the CLI's key under the header name the endpoint takes it in.
+    """
     upstream = config.get("base_url") or env.get("DEEPSEEK_BASE_URL") or _DEFAULT_ENDPOINTS.get(config["protocol"])
-    local = model_gateway.endpoint(upstream) if upstream else None
+    header = config.get("api_key_header")
+    local = model_gateway.endpoint(upstream, api_key_header=header) if upstream else None
     if local is None:
+        if header:
+            raise RuntimeError("DeepSeek Harness api_key_header needs base_url or DEEPSEEK_BASE_URL")
         return config
     model_gateway.reach_directly(env)
-    return {**config, "base_url": local, "model_gateway_upstream": upstream}
+    return {**config, "base_url": local, "model_gateway_upstream": model_gateway.recordable_url(upstream)}
+
+
+def _refuse_credentials(url: str | None, setting: str) -> None:
+    """Refuse an endpoint whose URL names a user or a password (``user:password@host``).
+
+    The endpoint is written to the launch's records in the task workspace, and the model gateway
+    forwards the CLI's own headers, not what a URL holds. The key belongs in ``DEEPSEEK_API_KEY``.
+    The message does not repeat the URL.
+    """
+    if url and model_gateway.carries_credentials(url):
+        raise ValueError(f"DeepSeek Harness {setting} must not carry a user name or password; "
+                         "the endpoint's key belongs in DEEPSEEK_API_KEY")
 
 
 def _load_config(eval_config: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -55,7 +75,7 @@ def _load_config(eval_config: dict[str, Any] | None = None) -> dict[str, Any]:
     if not isinstance(overrides, dict):
         raise ValueError("DeepSeek Harness agent must be a mapping")
     for name in (
-        "model", "reasoning_effort", "protocol", "base_url", "max_tokens",
+        "model", "reasoning_effort", "protocol", "base_url", "api_key_header", "max_tokens",
         "max_iterations", "timeout_seconds", "python_path", "budget_mode",
     ):
         if name in overrides:
@@ -71,6 +91,13 @@ def _load_config(eval_config: dict[str, Any] | None = None) -> dict[str, Any]:
         raise ValueError("Unsupported DeepSeek Harness reasoning_effort")
     if config.get("protocol") not in {"messages", "chat-completions"}:
         raise ValueError("Unsupported DeepSeek Harness protocol")
+    base_url = config.get("base_url")
+    if base_url is not None and not isinstance(base_url, str):
+        raise ValueError("DeepSeek Harness base_url must be a URL or null")
+    _refuse_credentials(base_url, "base_url")
+    header = config.get("api_key_header")
+    if header is not None and (not isinstance(header, str) or not re.fullmatch(r"[A-Za-z0-9-]+", header)):
+        raise ValueError("DeepSeek Harness api_key_header must be a header name or null")
     config["budget_mode"] = resolve_budget_mode(config)
     return config
 
@@ -226,37 +253,59 @@ def _run(
 def launch_agent(eval_config: dict, task_config_dir: str, workspace: str) -> str:
     config = _load_config(eval_config)
     env = _environment(config)
+    _refuse_credentials(env.get("DEEPSEEK_BASE_URL"), "DEEPSEEK_BASE_URL")
     binary, version = _preflight(config, env)
     logger = logging.getLogger(__name__)
     root = Path(workspace).resolve(strict=True)
     builder = load_prompt_builder(AgentType.DEEPSEEK_HARNESS, logger)
     prompt = builder(task_config_dir, str(root), eval_config, logger)
-    open_ended = open_ended_guidance(config["budget_mode"])
+    open_ended = open_ended_guidance(config["budget_mode"], config["timeout_seconds"])
     if open_ended:
-        prompt = prompt.rstrip() + open_ended
+        # Limits mode: one text states the limits, how to read them and how the run ends.
+        prompt = prompt.rstrip() + open_ended + "\n"
     else:
         prompt += f"\n\nFor this optimization, iterate up to {config['max_iterations']} versions."
     prompt += (
         f"\nUse this Python interpreter: `{env['AGENT_KERNEL_ARENA_PYTHON']}`. "
         "Run pytest through that interpreter with `-m pytest`.\n"
     )
-    prompt = append_run_budget(prompt, config["timeout_seconds"])
+    if not open_ended:
+        prompt = append_run_budget(prompt, config["timeout_seconds"])
     # Fresh for each task launch/retry; only this launch's continuations share it.
     state = Path(tempfile.mkdtemp(prefix=".deepseek_harness-", dir=root))
     env["DSH_HOME"] = str(state / "home")
     patch_path = state / "cordis.patch.yml"
     endpoint_override = bool(config.get("base_url") or env.get("DEEPSEEK_BASE_URL"))
+    # Outside a limits task there is no gateway; a key header needs one for the length of this launch.
+    # So does a limits task that turned the task's gateway off, and there the launch's own one still
+    # tells when a response is being generated: a command that queues for a shared GPU meanwhile
+    # takes no time off the agent's clock only while none is.
+    own_gateway = bool(config.get("api_key_header")) and model_gateway.active() is None
+    with model_gateway.serving(None, log_path=state / model_gateway.LOG_NAME, offer=own_gateway) as gateway:
+        if gateway is None or not resumes_sessions(config["budget_mode"]):
+            return _launch(config, env, binary, version, root, state, patch_path, endpoint_override, prompt, logger)
+        with generation_signal("model_gateway", gateway.busy):
+            return _launch(config, env, binary, version, root, state, patch_path, endpoint_override, prompt, logger)
+
+
+def _launch(config: dict[str, Any], env: dict[str, str], binary: str, version: str, root: Path, state: Path,
+            patch_path: Path, endpoint_override: bool, prompt: str, logger: logging.Logger) -> str:
     config = _route_through_gateway(config, env)
     patch_path.write_text(yaml.safe_dump(_patch(config), sort_keys=False), encoding="utf-8")
+    recorded = dict(config)
+    if recorded.get("base_url") and "model_gateway_upstream" not in recorded:
+        # Not routed: the CLI is given the endpoint as the operator wrote it. The record keeps the
+        # same parts of it as of a routed one.
+        recorded["base_url"] = model_gateway.recordable_url(recorded["base_url"])
     (state / "invocation.json").write_text(json.dumps({
-        "cli_version": version, "agent_config": config, "endpoint_override": endpoint_override,
+        "cli_version": version, "agent_config": recorded, "endpoint_override": endpoint_override,
     }, indent=2) + "\n", encoding="utf-8")
     logger.info("DeepSeek Harness version=%s model=%s state=%s", version, config["model"], state)
     outputs: list[str] = []
 
     def invoke(prompt_text: str, resume_id: str | None, timeout: float) -> SessionOutcome:
-        # Preserve the original iterations-mode artifact paths. Each time-mode
-        # invocation gets its own prompt/logs and uses the same isolated home.
+        # Preserve the original iterations-mode artifact paths. Each limits-mode
+        # session gets its own prompt/logs and uses the same isolated home.
         invocation = state
         if resumes_sessions(config["budget_mode"]):
             invocation = state / f"session-{len(outputs) + 1:04d}"

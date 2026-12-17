@@ -46,8 +46,8 @@ AgentKernelArena includes the following key features.
 * **RL environment**: Export compilation and correctness results, timing,
   speedup, and a bounded reward score for external reinforcement-learning
   systems.
-* **Agent integrations**: CLI integrations include Cursor, Claude Code, Codex and
-  DeepSeek Harness. GEAK and KernelForge have separate setup requirements. The
+* **Agent integrations**: CLI integrations include Cursor, Claude Code, Codex,
+  DeepSeek Harness and Qwen Code. GEAK and KernelForge have separate setup requirements. The
   ``eval_only`` agent evaluates existing implementation files without a model.
   See :doc:`the agent guide <how-to/agents>` for selectable templates and
   support boundaries.

@@ -61,8 +61,9 @@ def test_task_spec_round_trips_the_contract_record():
     contract = spec.contract
     assert contract["schema_version"] == 3 and contract["task_file"] == "task.yaml"
     assert contract["target_language"] == "hip" and contract["baseline_language"] == "triton"
+    # Of the task's roofline the record names the version only; its times stay with the evaluator.
     assert set(contract) <= {"schema_version", "task_file", "target_language", "baseline_language", "operator",
-                             "roofline"}
+                             "roofline_version"}
     mapping = spec.to_mapping()
     assert mapping["contract"] == contract
     again = TaskSpec.from_mapping(mapping, task_id=PILOT_ID)

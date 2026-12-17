@@ -23,12 +23,13 @@ from .evaluator import evaluate_task_session
 from .harness_guard import verify_workspace_harness
 from .preprocessing import setup_workspace
 from .runtime_env import build_subprocess_env
+from .score import publish_report
 from .task_execution import CommandEvidence, _run_process
 from .task_runtime import bind_session_runtime
 from .task_session import TaskSession
 from .task_spec import TaskSpec, load_task_spec, resolve_task_path
 from . import model_gateway
-from .tools import agent_time_budget, agent_token_budget
+from .tools import agent_eval_journal, agent_snapshots, agent_time_budget, agent_token_budget
 
 
 def _json_file(path: Path, value: dict) -> None:
@@ -204,7 +205,8 @@ def _run_exports(session: TaskSession, harness, logger: logging.Logger) -> list[
                 preserved = session.state_directory / f"export-invalid-report-{uuid.uuid4().hex}"
                 report_path.rename(preserved)
                 record["invalid_report_artifact"] = preserved.name
-            report_path.write_bytes(finalized_bytes)
+            # A new file renamed into place: what is at the path now may be a link or a pipe.
+            publish_report(report_path, finalized_bytes.decode("utf-8"))
             record.update(status="FAIL", error="Exporter attempted to modify the framework-finalized result")
         try:
             verify_workspace_harness(harness, logger=logger)
@@ -386,14 +388,90 @@ def _run_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
     """Preserve agent failures and score the delivered files independently."""
     from .gpu_lease import session as gpu_lease
     from .gpu_lease.task import TaskLease
+    from . import agent_home
     lease = TaskLease(gpu_lease.current(), task_name, run_directory)
+    launch_homes: list[dict[str, str]] = []
     try:
         return _run_leased_task_v2(
             eval_config=eval_config, agent=agent, agent_launcher=agent_launcher, task_name=task_name,
             task_config_dir=task_config_dir, run_directory=run_directory, timestamp=timestamp, logger=logger,
-            spec=spec, budget_record=budget_record, sandbox_plan=sandbox_plan, lease=lease)
+            spec=spec, budget_record=budget_record, sandbox_plan=sandbox_plan, lease=lease,
+            launch_homes=launch_homes)
     finally:
+        # Also when the task ends in an exception: nothing an agent left in its HOME outlives the task.
+        for home in launch_homes:
+            agent_home.remove(home)
         lease.finish()
+
+
+def _withhold_final_report(workspace: Path, state: Path) -> None:
+    """Take an earlier final evaluation's report out of the workspace before an agent works in it again.
+
+    The report holds the task's roofline and the progress of the candidate it scored, and an agent
+    is never given either. One is left behind when an invocation ends between its final evaluation
+    and its completion record; the resumed task's own final evaluation writes a new one. The old
+    report is kept beside the session's records.
+    """
+    report = workspace / "task_result.yaml"
+    if report.is_symlink():
+        report.unlink()
+    elif report.is_file():
+        report.replace(state / f"task-result-before-resume-{uuid.uuid4().hex}.yaml")
+    # An agent is about to work on the task again: an earlier completion record no longer stands for a
+    # result, and the reports and the snapshot collection go by that record.
+    completion = state / "completion.json"
+    if completion.is_symlink() or completion.is_file():
+        completion.unlink()
+    # A report cut off while it was being written leaves its text under a temporary name (publish_report).
+    for unfinished in workspace.glob(".task_result.yaml.*.tmp"):
+        if unfinished.is_symlink() or unfinished.is_file():
+            unfinished.unlink()
+
+
+def _evaluation_journal(session: TaskSession, runtime: dict, workspace: Path, state: Path, meter):
+    """The record of the evaluations the agent runs itself; ``None`` for a task without the v3 evaluator."""
+    from .score import roofline_for_arch
+    from .task_contract import EVAL_DIR
+    from .task_protocol import performance_cases
+
+    # Called before every agent launch, a resumed task's included.
+    _withhold_final_report(workspace, state)
+    if not (workspace / EVAL_DIR).is_dir():
+        return None
+    baseline = session.results.get(("task_validation", "baseline", "performance"))
+    baseline_ms = ({case.test_case_id: case.execution_time_ms for case in performance_cases(baseline.result)}
+                   if baseline is not None and baseline.result.passed else {})
+    # The roofline read from the task package: it prices the agent's own runs in the framework's
+    # record only, and nothing derived from it is written into the workspace.
+    roofline = roofline_for_arch(session.spec.roofline, runtime.get("gpu_arch"))
+    weights = session.spec.case_weights
+    blank = session.spec.candidate.initial_state == "unimplemented"
+    source = workspace / agent_eval_journal.JOURNAL_NAME
+    source.unlink(missing_ok=True)
+    return agent_eval_journal.EvaluationJournal(
+        source, state / agent_eval_journal.RECORD_NAME, snapshot=meter.snapshot,
+        digest=lambda: session.candidate_source_evidence()["sources"],
+        progress=lambda entry: agent_eval_journal.measured_progress(
+            entry, baseline_ms, roofline=roofline, weights=weights, blank_start=blank) if baseline_ms else None,
+        tick=meter.publish)
+
+
+def _earlier_budget(state: Path, current: Path, reason: str) -> tuple[str, dict] | None:
+    """The budget record of the task's latest earlier invocation whose search ended for ``reason``.
+
+    A resumed task whose search was over starts no session, and its result keeps that record.
+    """
+    found = None
+    for path in state.iterdir():
+        if path == current or not _AGENT_RECORD.fullmatch(path.name):
+            continue
+        try:
+            budget, written = json.loads(path.read_text()).get("budget"), path.stat().st_mtime
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(budget, dict) and budget.get("stop_reason") == reason and (found is None or written > found[0]):
+            found = (written, path.name, budget)
+    return None if found is None else (found[1], found[2])
 
 
 def _initial_action_seconds(session: TaskSession) -> list[float]:
@@ -405,8 +483,11 @@ def _initial_action_seconds(session: TaskSession) -> list[float]:
 def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: str,
                         task_config_dir: str, run_directory: Path, timestamp: str,
                         logger: logging.Logger, spec: TaskSpec, budget_record: dict | None,
-                        sandbox_plan: dict, lease) -> tuple[bool, Path]:
-    """The task lifecycle. In a GPU-sharing run ``lease`` holds the GPU around the framework's own checks."""
+                        sandbox_plan: dict, lease, launch_homes: list | None = None) -> tuple[bool, Path]:
+    """The task lifecycle. In a GPU-sharing run ``lease`` holds the GPU around the framework's own checks.
+
+    Every agent HOME the task creates is added to ``launch_homes``; the caller removes them however the task ends.
+    """
     from .gpu_lease import session as gpu_lease
     config = spec.to_mapping()
     from .measurement import measurement_kind, serving_pair_count
@@ -431,7 +512,7 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
         verify_original_materialization(workspace)
         session = TaskSession.create(spec, workspace, state, logger)
     with lease.evaluation("initial_validation"):
-        bind_session_runtime(session)
+        runtime = bind_session_runtime(session)
         initial = session.initial_validation or session.validate_initial()
         lease_plan = lease.set_plan(_initial_action_seconds(session))
     if lease_plan:
@@ -462,27 +543,80 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
         from agents.qa_auditor.report import qa_report_is_complete
         return qa_report_is_complete(workspace), workspace
 
-    from . import agent_sandbox
+    from . import agent_home, agent_sandbox
     agent_result = {"status": "NOT_RUN", "error": None, "duration_s": 0.0,
                     "candidate_changed": None, "sandbox": agent_sandbox.not_launched_record(sandbox_plan["mode"])}
     agent_record = state / f"agent-{uuid.uuid4().hex}.json"
-    sandbox = meter = gateway = None
+    sandbox = meter = gateway = journal = mode = queue = snapshots = None
+    launch_home: dict[str, str] = {}
+    sessions = {"stop_reason": None, "sessions": [], "paused_seconds": 0.0, "unreported_stops": 0}
+    # The agent's own reason for stopping.
+    stop_report = workspace / agent_time_budget.STOP_REPORT_NAME
     if initial.accepted:
         source_before = session.candidate_source_evidence()
+        # In the Docker runner's containers the agent gets a HOME of this launch alone: the tasks of
+        # a container run one after another, and an agent CLI keeps its sessions, history and memory
+        # in HOME. It holds the CLI's login files and nothing an earlier task's agent wrote.
+        launch_home = agent_home.create()
+        if launch_homes is not None:
+            launch_homes.append(launch_home)
+        environment.update(launch_home)
         if sandbox_plan["confine"]:
             sandbox = agent_sandbox.prepare(sandbox_plan["mode"], workspace=workspace, state_directory=state,
                                             baseline_workspace=session.baseline_workspace,
-                                            hidden=gpu_lease.hidden_paths())
+                                            hidden=gpu_lease.hidden_paths(),
+                                            environ={**os.environ, **launch_home})
             environment.update(sandbox.environment)
             if not sandbox.policy.get("home_isolated"):
-                logger.warning("Agent HOME %s is not isolated to this worker; the sandbox lets the agent write "
-                               "there, and later tasks' agents read it. The Docker runner isolates HOME.",
-                               os.environ.get("HOME"))
+                logger.warning("Agent HOME %s is not this task's alone; the sandbox lets the agent write "
+                               "there, and later tasks' agents read it. The Docker runner gives every "
+                               "task's agent a HOME of its own.", os.environ.get("HOME"))
         started = time.monotonic()
         launched = False
+        # Why the task's search was over before this invocation could start a session, if it was.
+        ended_earlier = None
         try:
-            from .run_budget import agent_budget
-            agent_config = agent_budget(agent_config, budget_record)
+            from .run_budget import agent_budget, search_seconds_left
+            mode = agent_time_budget.resolve_budget_mode(agent_config.get("agent"))
+            # When the run's wall-time budget ends for this task's search (time.monotonic()), if it has one.
+            wall_deadline = None
+            # A resumed task keeps the limits it started with. Checked before the run's wall-time
+            # budget, or anything else here, can end the launch: a task whose limits were changed
+            # is not sent to its final evaluation.
+            given = agent_time_budget.with_standard_limits(agent_config.get("agent"))
+            agent_token_budget.check_resumed_limits(
+                given, state_directory=state,
+                standard_output_tokens=agent_time_budget.standard_output_tokens(given),
+                time_limit=given.get("timeout_seconds") if mode == agent_time_budget.OPEN_MODE else None)
+            if mode != agent_time_budget.OPEN_MODE:
+                agent_config = agent_budget(agent_config, budget_record)
+            # A limits run that names no time limit gets the benchmark's standard one.
+            settings = agent_time_budget.with_standard_limits(agent_config.get("agent"))
+            agent_config = {**agent_config, "agent": settings}
+            # The task's meter counts what the agent uses in every mode; it has limits in limits mode.
+            # A resumed task goes on from what it has used, under the limits it started with.
+            meter = agent_token_budget.open_meter(
+                settings, workspace=workspace, state_directory=state,
+                gpu_seconds=lease.agent_gpu_seconds if lease.active else None,
+                standard_output_tokens=agent_time_budget.standard_output_tokens(settings),
+                time_limit=settings.get("timeout_seconds") if mode == agent_time_budget.OPEN_MODE else None)
+            if mode == agent_time_budget.OPEN_MODE:
+                ended_earlier = agent_time_budget.ended_search(meter, settings.get("timeout_seconds"))
+                if ended_earlier:
+                    # Checked before anything of a launch is recorded, and before the wall-time
+                    # budget is looked at: a search that had ended keeps its record whatever is
+                    # left of the run's time. No agent process is started.
+                    raise agent_time_budget.SearchEnded(ended_earlier)
+                # The agent-time limit stays the run's, the same for every task. A wall-time budget,
+                # where the run has one, bounds the sessions beside it; its end is fixed here, so
+                # the preparation of the launch does not move it.
+                wall_seconds = search_seconds_left(budget_record)
+                if wall_seconds is not None:
+                    wall_deadline = time.monotonic() + wall_seconds
+                    # What the agent is told and what its sessions get: no more agent time than the
+                    # wall time that is left can hold.
+                    settings["timeout_seconds"] = max(1, min(
+                        settings["timeout_seconds"], int(meter.prior_agent_seconds + wall_seconds)))
             launched = True
             if sandbox is not None:
                 planned = agent_sandbox.launch_record(sandbox)
@@ -492,27 +626,80 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
                 planned = agent_sandbox.off_record(sandbox_plan["mode"])
             # Written first: an interrupted invocation still leaves the evidence of its launch.
             _json_file(agent_record, {**agent_result, "status": "RUNNING", "sandbox": planned})
-            # agent.budget_mode tokens: the task's meter. A resumed task goes on from what it has used.
-            meter = agent_token_budget.open_meter(
-                agent_config.get("agent"), workspace=workspace, state_directory=state,
-                gpu_seconds=lease.agent_gpu_seconds if lease.active else None)
-            if meter is not None:
-                environment[agent_token_budget.STATUS_ENV] = str(meter.status_path)
-                lease.begin_agent(gpu_seconds_limit=meter.policy.get("gpu_seconds"),
-                                  gpu_seconds_used=meter.prior_gpu_seconds)
-            else:
-                lease.begin_agent()
+            environment[agent_token_budget.STATUS_ENV] = str(meter.status_path)
+            # A resumed task reports its reason for stopping again.
+            agent_time_budget.clear_stop_report(stop_report)
+            environment[agent_time_budget.STOP_REPORT_ENV] = str(stop_report)
+            journal = _evaluation_journal(session, runtime, workspace, state, meter)
+            if journal is not None:
+                environment[agent_time_budget.EVAL_JOURNAL_ENV] = str(journal.source)
+            if mode == agent_time_budget.OPEN_MODE:
+                # What is at the candidate paths at fixed points of agent time, kept outside the workspace.
+                # A resumed task starts at the agent time it has used: marks it is past are not taken again.
+                snapshots = agent_snapshots.CandidateSnapshots(
+                    workspace, state, task_id=task_name, editable=session.spec.candidate.editable,
+                    agent_seconds=meter.agent_seconds, usage=meter.snapshot,
+                    start_seconds=meter.prior_agent_seconds)
+            lease.begin_agent(gpu_seconds_limit=meter.policy.get("gpu_seconds"),
+                              gpu_seconds_used=meter.prior_gpu_seconds)
             if lease.active:
                 agent_config = {**agent_config, "_gpu_sharing": lease.prompt_rules()}
-            # Time the agent's commands queue for a shared GPU is not the agent's: the launchers move
-            # their deadlines out by it.
-            # A token-budget task also offers the launchers a model gateway, which counts per request.
+            # A limits run offers the launchers a model gateway, which counts per request and sees the
+            # requests a provider refuses. Time in which the agent's commands queue for a shared GPU
+            # while no model response is being generated for it is not the agent's: the launchers move
+            # their deadlines out by it. Time lost to refused and failed model requests is the agent's
+            # for every CLI: only the gateway sees it, and not every CLI can be routed through the
+            # gateway, so crediting it would favour the ones that are. The gateway still reports it.
+            queue = agent_time_budget.QueueCredit(lease.wait_seconds) if lease.active else None
             with _agent_environment(environment), agent_token_budget.metering(meter), \
-                    model_gateway.serving(meter if meter is not None and meter.use_gateway else None,
-                                          log_path=state / model_gateway.LOG_NAME) as gateway, \
-                    agent_time_budget.crediting(lease.wait_seconds if lease.active else None):
-                agent_launcher(eval_config=agent_config, task_config_dir=task_config_dir, workspace=str(workspace))
+                    agent_time_budget.recording() as sessions, \
+                    model_gateway.serving(meter, log_path=state / model_gateway.LOG_NAME,
+                                          offer=mode == agent_time_budget.OPEN_MODE and meter.use_gateway) as gateway, \
+                    agent_time_budget.crediting(queue.seconds if queue is not None else None), \
+                    agent_time_budget.wall_time_limit(
+                        None if wall_deadline is None else max(0.0, wall_deadline - time.monotonic())), \
+                    agent_time_budget.generation_signal(
+                        "model_gateway", gateway.busy if gateway is not None else lambda: False):
+                # Agent time until a launcher's session loop takes the clock over: the time since the
+                # launch minus the credited waits. Launchers without that loop keep this clock.
+                launched_at, credit_at_launch = time.monotonic(), agent_time_budget.wait_credit()
+                # As in the session loop: only a limits task goes on from the time of earlier invocations.
+                earlier = meter.prior_agent_seconds if mode == agent_time_budget.OPEN_MODE else 0.0
+                meter.start_clock(settings.get("timeout_seconds"), lambda: (
+                    earlier + (time.monotonic() - launched_at)
+                    - (agent_time_budget.wait_credit() - credit_at_launch)))
+                if journal is not None:
+                    journal.start()
+                if queue is not None:
+                    queue.start()
+                if snapshots is not None:
+                    snapshots.start()
+                try:
+                    agent_launcher(eval_config=agent_config, task_config_dir=task_config_dir, workspace=str(workspace))
+                finally:
+                    # While the sources of credited time and the generation signals are still installed.
+                    # Also on the way out of an interrupted invocation (a signal passes every handler
+                    # below): the record of the agent's evaluations is closed, and the time the agent
+                    # has used is kept for the task's next invocation.
+                    if journal is not None:
+                        journal.stop()
+                    if queue is not None:
+                        queue.stop()
+                    if snapshots is not None:
+                        snapshots.stop()
+                    meter.stop_clock()
+                    meter.publish()
             agent_result["status"] = "COMPLETED"
+        except agent_token_budget.BudgetChanged:
+            # The run's configuration, not the agent: nothing is evaluated or recorded as this
+            # task's result, so the task can be resumed with the limits it started with.
+            raise
+        except agent_time_budget.SearchEnded as exc:
+            # No session was started: the search ended in an earlier invocation of this task, as it
+            # would have without the interruption. This invocation keeps its not_launched record.
+            launched, ended_earlier = False, exc.reason
+            agent_result.update(status="COMPLETED", search_ended_earlier=True)
+            logger.info("The task's search ended earlier (%s); evaluating the retained candidate", exc.reason)
         except TimeoutError as exc:
             agent_result.update(status="BUDGET_EXHAUSTED", error=str(exc))
             logger.info("Search budget exhausted; evaluating the retained candidate")
@@ -520,20 +707,72 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
             agent_result.update(status="FAILED", error=f"{type(exc).__name__}: {exc}")
             logger.warning("Agent execution failed; evaluating retained candidate: %s", exc)
         agent_result["duration_s"] = time.monotonic() - started
+        if journal is not None:
+            journal.stop()
         if meter is not None:
-            # What the agent used of its token budget, and which limit ended the search.
-            agent_result["token_budget"] = meter.record()
-            agent_result["token_budget"]["gateway"] = gateway.record() if gateway is not None else None
+            # What the agent used of its limits, why the search ended and what the agent says about it.
+            reason = ended_earlier or sessions["stop_reason"] or {
+                "COMPLETED": "agent_stopped", "BUDGET_EXHAUSTED": "time_limit"}.get(agent_result["status"], "agent_error")
+            meter.finish(reason)
+            used = meter.agent_seconds()
+            if used is None:
+                # No clock ran in an invocation that started no session: the time is the earlier invocations'.
+                used = meter.prior_agent_seconds if ended_earlier or not launched else agent_result["duration_s"]
+            tokens = meter.record()
+            configured_limit = meter.configured_time_limit if mode == agent_time_budget.OPEN_MODE else None
+            agent_result["budget"] = {
+                "mode": mode, "stop_reason": reason,
+                # A report that an earlier session left and that could not be removed is not the
+                # last session's reason.
+                "stop_report": None if sessions.get("stop_report_stale")
+                else agent_time_budget.read_stop_report(stop_report),
+                # ``limit_s`` is the limit the run configures, the same for every task of the run;
+                # ``effective_limit_s`` is what this task's sessions got, which is smaller where the
+                # run's wall-time budget left less.
+                "time": {"limit_s": configured_limit if configured_limit is not None else meter.time_limit,
+                         "effective_limit_s": meter.time_limit if meter.time_limit is not None else configured_limit,
+                         "used_s": round(used, 1),
+                         # The part of ``used_s`` that earlier invocations of a resumed task used.
+                         "earlier_invocations_s": round(
+                             meter.prior_agent_seconds if mode == agent_time_budget.OPEN_MODE else 0.0, 1),
+                         "credited_s": {"gpu_queue": round(queue.seconds(), 1) if queue is not None else 0.0,
+                                        "session_pauses": sessions["paused_seconds"]},
+                         # All of the queue time, and how much of it was credited: the rest was time in
+                         # which a model response was being generated for the agent.
+                         "gpu_queue": queue.record() if queue is not None else None},
+                # ``sessions_without_usage``: sessions of a CLI whose use is known only from its report
+                # at the end of a session, and that ended without one; their tokens are not counted.
+                "tokens": {**tokens, "sessions_without_usage": max(
+                    0, len(sessions["sessions"]) - tokens["session_reports"])
+                    if tokens["feed"] in ("report", None) else 0},
+                "gateway": gateway.record() if gateway is not None else None,
+                "sessions": sessions["sessions"],
+                # Sessions that ended normally without the agent's stop report; the first two of a run are continued.
+                "unreported_stops": sessions["unreported_stops"],
+                "evaluations": journal.summary() if journal is not None else None,
+                # Copies of the candidate files at fixed points of agent time (src/tools/agent_snapshots.py).
+                "snapshots": snapshots.summary() if snapshots is not None else None,
+            }
+            earlier = _earlier_budget(state, agent_record, reason) if ended_earlier else None
+            if earlier is not None:
+                # The record of the search is the one of the invocation that ended it.
+                agent_result["budget"] = {**earlier[1], "recorded_by": earlier[0]}
         source_after = session.candidate_source_evidence()
         if source_before["error"] is None and source_after["error"] is None:
             agent_result["candidate_changed"] = source_before["sources"] != source_after["sources"]
         # An invocation whose budget was spent before the launch keeps its not_launched record.
         if launched:
             agent_result["sandbox"] = sandbox.record() if sandbox is not None else planned
+    # From here on the task is evaluated again, with or without a new session: a completion record
+    # of an earlier result no longer stands for what the workspace holds. Left in place, it would
+    # vouch for a report this evaluation leaves behind when it is cut off.
+    (state / "completion.json").unlink(missing_ok=True)
     _json_file(agent_record, agent_result)
     # A resumed task keeps the candidate of earlier invocations, so its evidence covers all of them.
     sandbox_evidence = agent_sandbox.combine(sandbox_plan["mode"], _sandbox_history(state))
     sweep = _sweep_before_final_evaluation(config, state, logger)
+    # Nothing the agent left in its HOME is there for the next task's agent.
+    agent_home.remove(launch_home)
     # The agent phase ends only now: a process the agent left running is the agent's until it is stopped.
     lease.end_agent()
     with lease.evaluation("final_evaluation"), _private_build_caches(state):
@@ -581,6 +820,7 @@ def _run_leased_task_v2(*, eval_config: dict, agent, agent_launcher, task_name: 
         'rejected_change' if changed is True else 'incomplete')
     if result.get('candidate_verification', {}).get('implementation_changed') is False:
         result['optimization_outcome'] = 'unchanged_computation' if result['candidate_accepted'] else 'not_accepted'
-    (workspace / "task_result.yaml").write_text(yaml.safe_dump(result, sort_keys=False))
+    # A new file renamed into place: the workspace may hold a link at this path (publish_report).
+    publish_report(workspace / "task_result.yaml", yaml.safe_dump(result, sort_keys=False))
     _json_file(state / "completion.json", _completion_record(session, agent.value))
     return True, workspace
