@@ -28,4 +28,4 @@ AITER's own Triton preshuffle variant, which consumes the same payload, replaces
 production. The gfx950 file has no row specific to N = 1024, K = 4096, so the baseline uses the generic preshuffle table (`gfx950-GEMM-A8W8_BLOCKSCALE_PRESHUFFLED.json`); every performance case uses its large-M row (128x128x128 tile, 8 warps, no split-K), and the smallest correctness cases use its single-split rows. Three-stage configurations are clamped to two stages, as upstream does for Triton older than 3.7
 on gfx950 (applied unconditionally here).
 
-**GPU audit risks.** At M = 2048 the work (17 GFLOP of fp8) is only about 9 us at peak, so the first performance cases are estimated close to the 10 us floor; the baseline is unlikely to reach peak, but check the measured times.
+**GPU audit risks.** At M = 2048 the work is 17 GFLOP of fp8, and the first performance cases are estimated close to the 10 us floor; check the measured times.

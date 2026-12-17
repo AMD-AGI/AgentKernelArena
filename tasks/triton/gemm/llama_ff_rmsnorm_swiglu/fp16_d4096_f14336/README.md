@@ -25,4 +25,4 @@ float16 overflow.
 
 **Workloads.** Token counts through the block. The two weight matrices (235 MB) are read at every batch size, so even
 one token takes the baseline over 50 us and decode batches are performance cases too; performance spans 1 to 4096
-tokens. The largest case is bound by compute (about 1 PFLOP/s at best).
+tokens. The largest case is bound by compute.

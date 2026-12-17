@@ -13,8 +13,8 @@ become `out[K, 4096] = (code - zero) * scale` in float16. Only `K` varies.
 - **Comparison.** Default `baseline_relative`. The product of a 5-bit integer and a float16 scale is exact in
   float32, so the reference is the correctly rounded float16 result and the baseline error is zero; the
   bound reduces to one output rounding.
-- **Workloads.** `K` is a multiple of 128. A single 4096-wide projection dequantizes in about 4 us of
-  traffic, so the performance cases run from 3072 rows (hidden size of a 3B-class model) through the
+- **Workloads.** `K` is a multiple of 128. A single 4096-wide projection is below the 10 us timing floor,
+  so the performance cases run from 3072 rows (hidden size of a 3B-class model) through the
   intermediate sizes of Llama-class models (14336, 28672, 53248) to stacked multi-layer weights up to
   307200 rows (100x span). The stacked cases are synthetic: they stand for dequantizing several layers'
   weights in one launch. Small `K` cases are correctness-only.

@@ -19,7 +19,7 @@ MXFP4 inside the operator, and so is the intermediate before the down projection
   size is 2048, so this task is named `i2048`.
 - Var axis: `num_tokens`, 1 to 4096 tokens (decode batches through prefill chunks), the source task's
   power-of-two sweep. Every case reads the weights of all experts it selects (about 180 MB for one token,
-  most of the 1.3 GB from 16 tokens on, estimated at 40 us and 290 us of weight traffic), so every case
+  most of the 1.3 GB from 16 tokens on), so every case
   including one token is above the 10 us timing floor; 1, 4, 16, 64, 256, 1024, 2048 and 4096 tokens are
   timed (4096x), 3, 37 and 300 tokens are correctness-only boundary cases, and 128 and 512 tokens from the
   source sweep are correctness-only too. The source sweep's 2, 8 and 32 tokens are left out: 1, 3, 4, 16

@@ -41,8 +41,8 @@ The outputs have std about 1.1.
 `m` is the number of tokens of a step. vLLM pre-compiles the sibling fp8 bmm for 1 to 1024 tokens as the decode
 range; larger values stand for batched prefill chunks. The performance cases are memory-bound (about 164 KB moved
 per token across the 128 heads, 1 KiB of bfloat16 activations and 256 B of output per head) and start at 256 tokens
-(estimated 14 us by bytes / 4.5e12 B/s plus 4 us; 100 tokens would be about 8 us and is correctness-only). 25600
-tokens (estimated about 0.9 ms) give the required 100x span. The largest case holds 3.4 GB of activations and a
+(100 tokens is correctness-only). 25600
+tokens give the required 100x span. The largest case holds 3.4 GB of activations and a
 3.4 GB float64 reference output. Boundary cases: 1 token (axis minimum), 3 (non power of two), 17, 100, 1000 and
 3000 (not multiples of 16, above 16).
 

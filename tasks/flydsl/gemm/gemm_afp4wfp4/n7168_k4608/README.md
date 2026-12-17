@@ -72,11 +72,10 @@ environment (`FP4_DMA_INTRINSIC`), which candidates may not do.
 
 ## Workloads
 
-`m` is the token count of a step, from decode batches to batched prefill chunks. The weight is 16.5 MB. Estimated
-baseline time (dense fp4 flops / 4.0e15 plus 4 us): 8.5 us at 256 tokens, 12.5 us at 512; the smallest performance case
-is therefore 512 tokens, and the cases up to 5133 tokens that are not performance cases are correctness-only: 1, 3, 8,
+`m` is the token count of a step, from decode batches to batched prefill chunks. The weight is 16.5 MB. The smallest performance case
+is 512 tokens, and the cases up to 5133 tokens that are not performance cases are correctness-only: 1, 3, 8,
 17, 100, 192, 1000 and 5133 (not a multiple of the tile, as in the FlyDSL test). Performance cases run from 512 to 65536
-tokens (128x); the largest is about 4.3e12 flops, estimated 1.1 ms. Its output is 0.94 GB and the float64 reference
+tokens (128x); the largest is about 4.3e12 flops. Its output is 0.94 GB and the float64 reference
 3.8 GB.
 
 ## Kernel notes

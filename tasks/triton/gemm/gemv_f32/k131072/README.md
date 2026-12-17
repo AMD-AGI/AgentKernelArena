@@ -11,7 +11,7 @@ K = 131072 (the K = 262144 family is the sibling scenario `k262144`). The vector
 and the output as [m] rather than [m, 1]; the arithmetic is unchanged.
 
 **Workloads.** The KernelBench row counts (1024, 2048, 4096) are included; to reach the required 100x span the
-performance cases extend down to m = 64 (32 MB, estimated about 11 us: bytes / 4.5e12 B/s plus the 4 us floor) and up
+performance cases extend down to m = 64 (32 MB) and up
 to m = 8192 (4 GB). Smaller row counts are correctness-only. At small m a good kernel must split K across
 programs, which is the design pressure of the task.
 

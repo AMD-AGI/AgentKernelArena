@@ -23,8 +23,7 @@ from +-1/9, the `nn.Conv3d` default initialization range for a fan-in of 81. `x`
 C3D clips (16x112x112 crops at batch 16 and 64, full 16x128x171 frames at batch 32) and 16x224x224
 clips (the VideoMAE and X3D-M input size) at batch 1, 8, 32 and 128: ten performance cases
 spanning 196x in `batch * height * width`. KernelBench's batch 16 and 16x16 cases and a single
-112x112 clip are correctness-only. At an MFMA float32 peak of 157 TFLOPS and 4.5 TB/s, the
-estimated baseline time is 13 to 14 us for them, too close to the 10 us floor. Unaligned and
+112x112 clip are correctness-only: they are too close to the 10 us floor. Unaligned and
 minimum-size frames (6x6, 37x45, 34x33, 18x66) cover partial windows and tile tails.
 
 **Reference.** float64 PyTorch (`F.conv3d`, `torch.softmax`, two `F.max_pool3d`), computed in batch
@@ -68,7 +67,7 @@ intermediate is left to candidates.
   reference. The `tl.dot` float32 IEEE path on gfx950 and the compile time of the 64-load
   unrolled pool kernel are unverified.
 - `b32_h32_w32` is estimated at about 25 us, and the other correctness-only cases are estimated
-  below 15 us.
+  to be shorter.
 - The largest case, `b128_h224_w224`, allocates a 5.6 GB intermediate. Its input is 1.2 GB, held
   in several copies by the evaluator.
 - The float64 reference uses PyTorch's native GPU `conv3d` path, because MIOpen has no float64

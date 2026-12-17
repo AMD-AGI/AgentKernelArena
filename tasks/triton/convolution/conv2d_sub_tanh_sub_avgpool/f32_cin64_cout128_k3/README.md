@@ -37,9 +37,8 @@ reduced precision). The pool is a 2x2 window with stride 2 in floor mode, so the
   License: BSD-3-Clause (`baseline/LICENSE`, PyTorch's license file).
 - **Workloads.** The five KernelBench test shapes of the earlier task (batch 32, 64, 128 at 64x64;
   64 and 128 at 128x128) plus batch 4 at 64x64 and batch 2 at 128x128, which the 100x span of
-  `batch * height * width` (here 128x) requires. Estimated baseline time: 2.3 GFLOP for batch 4 at
-  64x64, at least 19 us at the 157 TFLOP/s float32 MFMA peak plus launch, up to 300 GFLOP (about
-  2 ms at peak) for batch 128 at 128x128. Correctness-only cases: the axis minimum (1x4x4, one 1x1
+  `batch * height * width` (here 128x) requires. Work: 2.3 GFLOP for batch 4 at
+  64x64, up to 300 GFLOP for batch 128 at 128x128. Correctness-only cases: the axis minimum (1x4x4, one 1x1
   pooled output), the minimum height with a 32-column pooled row, odd sizes where floor-mode pooling
   drops the last convolution row and column (3x7x9), an unaligned image whose 65 pooled columns
   cross two column tiles (2x67x133), a non-square image with an odd batch (5x100x37), the largest
@@ -76,8 +75,8 @@ reduced precision). The pool is a 2x2 window with stride 2 in floor mode, so the
   2x34x34 with both scalar pairs.
 - **Risks for the GPU audit.** Kernels, timing and the control suite have not run on a GPU. The
   in-register 2x2 pool reshapes the MFMA accumulator tile (a layout conversion through shared
-  memory) and has not been compiled for gfx950. The floor estimate for batch 4 at 64x64 assumes
-  the fixed tile does not run near the float32 MFMA peak. The SQNR margins come from the CPU model
+  memory) and has not been compiled for gfx950. The timing of batch 4 at 64x64 against the
+  10 us floor is unverified. The SQNR margins come from the CPU model
   of the accumulation; the audit should confirm the GPU baseline's SQNR (expected about 141 dB).
   The float64 reference uses PyTorch's native (im2col + GEMM) convolution because MIOpen has no
   float64 convolution.

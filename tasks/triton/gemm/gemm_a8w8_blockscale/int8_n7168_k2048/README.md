@@ -23,6 +23,5 @@ for NVIDIA devices, so on MI355X this default is what the production function ru
 unchanged; the launcher writes into the preallocated output (see `provenance` in `task.yaml`). The tile
 is a fixed 64x128 for every M, so it is a deliberately untuned starting point.
 
-**GPU audit risks.** Performance at M = 1024 is estimated close to the 10 us floor only if the baseline
-reaches peak; the untuned tile is far from it, so the floor should hold. `tl.dot` on int8 operands accumulates
+**GPU audit risks.** Performance at M = 1024 runs an untuned tile, so the 10 us floor should hold. `tl.dot` on int8 operands accumulates
 in int32 and is converted to float32 per block, as upstream.

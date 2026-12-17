@@ -98,10 +98,10 @@ has a smaller error. A variant that quantizes at another granularity may need a 
 ## Workloads
 
 Concurrency 1-64 and contexts of 16k-96k tokens (AITER's `op_tests/test_mla.py` sweeps `-c 49152` and `-c 98304`, batches
-1-256, and the 128-head, 1-query-token case). Estimated baseline time from the cache traffic (576 bytes per token, 4.5 TB/s) and the
-FP8 flops (`2 * 128 * (576 + 512)` per token, 2.0 PFLOP/s) plus 4 us: the smallest performance case, one 48k request, is about 11 us (a
-single request is split into at most 64 work items, so its real time is likely higher); the largest, 64 requests of up to 96k
-tokens (about 4.7M tokens, 2.7 GB), is about 0.65 ms (flop-bound). The span of `batch * ctx` is 6.3M / 49152 = 128x. Correctness-only cases: the
+1-256, and the 128-head, 1-query-token case). A token costs 576 bytes of cache traffic and
+`2 * 128 * (576 + 512)` FP8 flops. The smallest performance case is one 48k request (a
+single request is split into at most 64 work items); the largest is 64 requests of up to 96k
+tokens (about 4.7M tokens, 2.7 GB). The span of `batch * ctx` is 6.3M / 49152 = 128x. Correctness-only cases: the
 minimum `(1, 512)` (8 work items of 64 tokens), odd batch and context `(3, 1000)`, batch 17 with contexts that are
 not multiples of 16 `(17, 777)`, `(5, 1500)`, `(2, 513)` and `(33, 2000)`.
 

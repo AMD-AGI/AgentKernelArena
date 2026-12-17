@@ -1,6 +1,7 @@
 # Copyright(C) [2026] Advanced Micro Devices, Inc. All rights reserved.
 import logging
 import csv
+import hashlib
 import json
 import sys
 import statistics
@@ -8,13 +9,13 @@ from pathlib import Path
 from typing import List, Dict, Any, Optional, Union
 from collections import Counter, defaultdict
 try:
-    from src.score import read_report, resolve_speedup_ratio, task_result_scoring
+    from src.score import read_report, resolve_speedup_ratio, scored_roofline_version, task_result_scoring
 except ModuleNotFoundError:
     # Allow direct execution: `python src/postprocessing.py`
     repo_root = Path(__file__).resolve().parents[1]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from src.score import read_report, resolve_speedup_ratio, task_result_scoring
+    from src.score import read_report, resolve_speedup_ratio, scored_roofline_version, task_result_scoring
 
 
 # agent_sandbox.status values; see src/agent_sandbox.py.
@@ -649,6 +650,70 @@ def general_log_report(
         logger.info(line)
 
 
+def _task_package(workspace: Path) -> tuple:
+    """(task id, package digest) of the task package a workspace was made from; None where no framework record names one.
+
+    The record is the framework's own, kept beside the run's workspaces and not inside one
+    (``src/task_materialization.py``). The package is the task as the agent and the evaluator had
+    it, so two results of one task compare only when their packages are the same. The record
+    names the task even where the workspace's report cannot be read.
+    """
+    from src.task_materialization import MaterializationError, load_materialization_record
+
+    try:
+        record = load_materialization_record(workspace)
+    except (MaterializationError, OSError, ValueError):
+        return None, None
+    task, digest = record.get("task_id"), record.get("task_package_sha256")
+    return (task if isinstance(task, str) and task else None), (digest if isinstance(digest, str) and digest else None)
+
+
+def _harness_policy(workspace: Path) -> Optional[str]:
+    """Digest of the candidate source policy a task's session began under; None where no session record names one.
+
+    A session's ``harness.json`` (``<run>/.task-sessions/<workspace>/``, the framework's own)
+    describes the rules a candidate's sources are checked by (``src/harness_guard.py``). A
+    candidate that one policy refuses another can accept, so two results of one task under two
+    policies are not like for like. The policy is the one in force when the session was created;
+    post-processing a run again reads the same record and never names today's policy instead.
+    """
+    try:
+        saved = json.loads((workspace.parent / ".task-sessions" / workspace.name / "harness.json").read_text())
+        policy = saved["effective_guard"]["candidate_source_policy"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+    if not isinstance(policy, dict):
+        return None
+    return hashlib.sha256(json.dumps(policy, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _by_task_and_language(task_details: list, field: str, listed=lambda task: True) -> Dict[str, Dict[str, Any]]:
+    """{task name: {target language: value of ``field``}} over the results that ``listed`` accepts.
+
+    A run can hold one result of a task per target language, so each is listed under its language,
+    "" for a result that names none. Two results of one task and language list None, also where
+    they agree: a run's sums count both, and the table names one.
+    A result whose report could not be read is listed under the task its workspace was made from.
+    Its target language is then not known (no framework record names it), so it lists None: it is
+    not known to be the same task as any result of another run. A report can hold anything where
+    its task name or target language belongs; a result that names neither its task nor its
+    language as text is listed under its workspace's name, with None.
+    """
+    table: Dict[str, Dict[str, Any]] = {}
+    for task in task_details:
+        if not listed(task):
+            continue
+        names = [name for name in (task.get('package_task_id'), task.get('task_name')) if isinstance(name, str) and name]
+        language, value = task.get('target_language') or '', task.get(field)
+        if not task.get('report_read', True):
+            language, value = '', None
+        if not names or not isinstance(language, str):
+            names, language, value = [Path(str(task.get('workspace_path') or '')).name], '', None
+        entry = table.setdefault(names[0], {})
+        entry[language] = None if language in entry else value
+    return table
+
+
 def _unfinished_task(workspace: Path) -> Optional[str]:
     """Why what is at a workspace's task_result.yaml is not the framework's result; None when it may be.
 
@@ -775,6 +840,10 @@ def general_post_processing(
             'error': None
         }
 
+        task_info['package_task_id'], task_info['task_package_sha256'] = _task_package(workspace)
+        task_info['harness_policy'] = _harness_policy(workspace)
+        # Until the framework's report is read, nothing names the result's target language.
+        task_info['report_read'] = False
         unfinished = _unfinished_task(workspace)
         if unfinished is not None:
             # Neither scored nor read: scoring would also rewrite a file that is not the framework's.
@@ -794,12 +863,16 @@ def general_post_processing(
                 raise FileNotFoundError(unusable or "the scored report is missing")
 
             # Extract information
+            task_info['report_read'] = True
             task_info['task_name'] = result_data.get('task_name', task_name)
             for key in ('target_language', 'operator', 'operator_category'):
                 task_info[key] = result_data.get(key)
             task_info['measurement_kind'] = result_data.get('measurement_kind', 'kernel')
             # A report from before score_method existed was scored by speedup.
             task_info['score_method'] = result_data.get('score_method', 'speedup')
+            # The build of the roofline the score is progress toward; None for a speedup score and
+            # for a report whose roofline the scorer refused.
+            task_info['roofline_version'] = scored_roofline_version(result_data)
             task_info['timing_spread'] = _timing_spread(result_data.get('interleaved_statistics'))
             task_info['pass_compilation'] = result_data.get('pass_compilation', False)
             task_info['pass_correctness'] = result_data.get('pass_correctness', False)
@@ -956,6 +1029,16 @@ def general_post_processing(
             'target_languages': language_breakdown,
             'timing_spread': {task.get('task_name', ''): task['timing_spread'] for task in task_details
                               if task.get('timing_spread')},
+            # A roofline's numbers change with its version, and the score of one timing with them:
+            # every result scored by progress is listed, with None where it has no usable roofline.
+            'roofline_versions': _by_task_and_language(
+                task_details, 'roofline_version', lambda task: task.get('score_method') == 'roofline_progress'),
+            # The package each result ran from, None where no record names it. Results of one task
+            # from two packages are not like for like: the instructions or the checks changed.
+            'task_packages': _by_task_and_language(task_details, 'task_package_sha256'),
+            # The source policy each result's candidate was checked by, None where no session
+            # record names it: a candidate one policy refuses another can accept.
+            'harness_policies': _by_task_and_language(task_details, 'harness_policy'),
         }
         if mixed_measurements:
             for key in list(json_data['overall']):

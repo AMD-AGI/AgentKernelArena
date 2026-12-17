@@ -26,8 +26,8 @@ quantization task does not). All-zero blocks are not covered (the production op 
 computed from `x` by the operator, so `x` needs no generator.
 
 **Workloads.** M is the token count. Decode batches 1 to 512 and unaligned counts (3, 17, 100, 1000) are correctness-only (M = 512 moves about 20 MB, under the
-10 us floor); performance cases are prefill token counts from 1024 to 131072 (128x). Estimated baseline time (bytes / 4.5 TB/s + bf16 flops at 1 PFLOP/s + 4 us): M = 1024
-about 14 us (26 MB read and written, 3.8 GFLOP), M = 131072 about 1.9 ms (3.4 GB). The tuned table asks for split-K for M <= 512 (14 partitions for M <= 32, 7 for M <= 128 and 8 up to M = 512
+10 us floor); performance cases are prefill token counts from 1024 to 131072 (128x). M = 1024
+moves 26 MB (read and written) and does 3.8 GFLOP; M = 131072 moves 3.4 GB. The tuned table asks for split-K for M <= 512 (14 partitions for M <= 32, 7 for M <= 128 and 8 up to M = 512
 after `compute_splitk_params`) and none above; partials are float32, written to a per-call allocation and added by the reduce kernel in a fixed order, so the result is
 deterministic (no atomics). Those cases are correctness-only here.
 

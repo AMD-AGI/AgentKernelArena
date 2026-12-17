@@ -18,8 +18,8 @@ The linear output then has a standard deviation of about 1/3 and the GELU input 
 about 0.033.
 
 **Workloads.** Nine performance batches from 16 to 4096 (256x span): the five KernelBench batches plus 16, 32,
-64 and 128. Every case reads the 268 MB weight, so even batch 16 is estimated at well over 10 us on MI355X
-(about 60 us of weight traffic at 4.5 TB/s); batch 4096 is 550 GFLOP of float32 matrix work, several
+64 and 128. Every case reads the 268 MB weight, so even batch 16 is estimated at well over 10 us on MI355X;
+batch 4096 is 550 GFLOP of float32 matrix work, several
 milliseconds. Batches 1 (the axis minimum), 3, 100 and 1000 are correctness-only boundary shapes; one more
 correctness case (`b100_div4`) uses `divisor = 4` so the scalar input cannot be hard-coded.
 
@@ -76,8 +76,7 @@ Inductor's `_scale_mm_configs` does; 2 stages and `matrix_instr_nonkdim=16` as i
 has fewer than 2^31 elements (always true up to the declared batch maximum of 16384). `baseline/LICENSE` is
 the PyTorch BSD-3-Clause license.
 
-**GPU risks (not yet run).** The per-batch configs were not autotuned on MI355X, so the baseline may be well
-below the float32 matrix peak, most likely near the batch-range boundaries; every timed case is still far
+**GPU risks (not yet run).** The per-batch configs were not autotuned on MI355X; every timed case is still far
 above 10 us (batch 16 reads the whole 268 MB weight). The bound was calibrated on a CPU model of the MFMA
 accumulation order: if the hardware's float32 MFMA rounds more often than modelled, the baseline's error and
 the bound grow (safe for candidates); if Triton does not fold `acc += tl.dot(...)` into the MFMA accumulator

@@ -25,7 +25,7 @@
   on the CPU against the kernel's static assertions (warp/tile divisibility, vector-load register counts, pipeline
   depth against k-steps, LDS size, split-K counter capacity for every `m` a row serves); hand-derived rows have
   not been compiled or timed.
-- **Workloads:** m = 1 to 245760. Timed cases are m = 2400 to 245760 (102x). AITER measures about 10.3 us at m = 2048 and 8 us at m = 1024, and the estimate (bytes / 4.5 TB/s plus a 4 us floor) is under 10 us below m of about 3000, so m = 2400 is the case most likely to measure under the floor on the baseline. If the GPU audit moves it to correctness-only, the 100x span cannot be kept (the 2^31-byte limit of the kernel's 32-bit buffer offsets caps `a` at m = 262143, 2.0 GB at m = 245760) and the task should be deferred. Decode batches and sizes up to 2048 are correctness-only.
+- **Workloads:** m = 1 to 245760. Timed cases are m = 2400 to 245760 (102x). AITER measures about 10.3 us at m = 2048 and 8 us at m = 1024, and the estimate is under 10 us below m of about 3000, so m = 2400 is the case most likely to measure under the floor on the baseline. If the GPU audit moves it to correctness-only, the 100x span cannot be kept (the 2^31-byte limit of the kernel's 32-bit buffer offsets caps `a` at m = 262143, 2.0 GB at m = 245760) and the task should be deferred. Decode batches and sizes up to 2048 are correctness-only.
 
 ## FlyDSL 0.3.2 adaptation
 

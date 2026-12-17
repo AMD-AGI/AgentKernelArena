@@ -20,7 +20,7 @@ The reference receives the logical operands (unshuffled `b`, plain `a_scale`) an
 `amax / 448` per 1x128 group and per 128x128 block, so codes and scales are consistent and the output
 is meaningful.
 
-**Workloads.** Derived from the old AITER FlyDSL task of the same shape (M of 1 to 4096). The weight is only 4 MB, so the estimated baseline time stays below 10 us until about M = 2048 (fp8 flops / 2e15 plus a 4 us floor); smaller M, including M = 1024, are correctness-only. Performance cases run from 2048 to 204800 tokens (100x) as prefill chunk sizes.
+**Workloads.** Derived from the old AITER FlyDSL task of the same shape (M of 1 to 4096). The weight is only 4 MB, so the estimated baseline time stays below 10 us until about M = 2048; smaller M, including M = 1024, are correctness-only. Performance cases run from 2048 to 204800 tokens (100x) as prefill chunk sizes.
 
 **Baseline.** AITER's Triton preshuffle kernel `_gemm_a8w8_blockscale_preshuffle_kernel` with its launcher and
 the generic gfx950 tuned-config table inlined (see `provenance` in `task.yaml`; `baseline/LICENSE` is the AITER MIT

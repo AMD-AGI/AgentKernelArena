@@ -47,7 +47,7 @@ pinned to a slot.
 
 **Workloads.** The old task's powers of two: 1, 4, 16, 64, 256, 1024 and 4096 tokens are timed (4096x); 3, 77
 and 1000 tokens are correctness-only boundary cases. The weights are 662 MB (20 MB per expert), so a single
-token (9 experts, 180 MB) is estimated at about 44 us by the 4.5 TB/s + 4 us rule, and from about 16 tokens every
+token reads 9 experts (180 MB), and from about 16 tokens every
 expert is read. The layer does 680 MFLOP per token; at 4096 tokens the float64 reference does 2.8 TFLOP, so the
 old task's largest batch is kept as the largest case.
 

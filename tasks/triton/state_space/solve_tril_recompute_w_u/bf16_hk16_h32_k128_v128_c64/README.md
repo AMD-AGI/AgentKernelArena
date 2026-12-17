@@ -98,9 +98,8 @@ wide margin. The emulation does not model the hardware's accumulation order insi
 Token counts from 2048 to 204800 (100x span): 2048 tokens is the largest batch of the fused kernel,
 larger ones take the split path, so both code paths are timed. Per token the fused kernel reads 20.7 KB
 (`A_raw` 8 KB, `k` 4 KB, `v` 8 KB, `beta` and `g_cumsum` 0.25 KB) and writes 16.4 KB (`w`, `u`); the split
-path additionally writes and reads `Ai` (4 KB each way). The smallest case moves about 76 MB, estimated at
-about 21 us on MI355X (76 MB / 4.5e12 B/s + 4 us; the triangular solve may make it slower), the largest
-about 9.3 GB (about 2 ms). Production prefill chunks are typically 2048 to 16384 tokens; larger counts stand
+path additionally writes and reads `Ai` (4 KB each way). The smallest case moves about 76 MB, the largest
+about 9.3 GB. Production prefill chunks are typically 2048 to 16384 tokens; larger counts stand
 for batched or long-context prefill. Correctness-only cases are 1 (axis minimum), 65 (a full chunk plus
 one token), 100 and 1000 (fused path, not multiples of 16), and 2100 (33 chunks: the first split-path
 batch, partial last chunk). The largest case needs about 4.3 GB of inputs and 6.7 GB of

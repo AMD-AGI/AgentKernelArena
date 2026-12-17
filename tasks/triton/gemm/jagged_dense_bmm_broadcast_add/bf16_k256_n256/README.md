@@ -27,8 +27,8 @@ the sum is rounded to bfloat16 once, after the bias. There are 64 groups; `K = N
   The kernel grid is `(N / BLOCK_N, ceil(max_seq_len / BLOCK_M), n_groups)`; programs past a group's end exit.
 - **Comparison.** Default `baseline_relative`; no override.
 - **Workloads.** 32K to 2M packed rows (64x span; with the longest group growing from 1K to 64K tokens
-  the product of the var axes spans 1000x). At 1 KB moved per row, 32K rows is about 11 us at bandwidth
-  speed, so smaller batches (the old suite had only 64 to 1000 rows) are correctness-only: row counts
+  the product of the var axes spans 1000x). Each row moves 1 KB, and 32K rows is the smallest performance case;
+  smaller batches (the old suite had only 64 to 1000 rows) are correctness-only: row counts
   1, 48, 333, 1000, 5000 and the all-ones case with 64 rows, including a longest group of 129 (just past one
   128-row tile) and most groups empty.
 - **Risk.** Timing of the smallest performance case is near the 10 us floor. The 2M-row case holds about 1 GB of

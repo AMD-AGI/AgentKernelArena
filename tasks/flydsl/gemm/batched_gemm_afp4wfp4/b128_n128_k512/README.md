@@ -49,8 +49,8 @@ largest e2m1 value, codes round to nearest with ties to the even code, saturatin
 
 Same as the Triton task: `m` is the number of tokens of a step, from decode batches to batched prefill chunks. The
 performance cases are memory-bound (about 68 KB moved per token across the 128 heads: 272 B of fp4 activations and
-scales plus 256 B of bfloat16 output per head) and start at 384 tokens, estimated at 10.8 us (bytes / 4.5e12 B/s plus
-4 us; 256 tokens would be about 8.8 us and is correctness-only). 38400 tokens (estimated about 580 us) give the
+scales plus 256 B of bfloat16 output per head) and start at 384 tokens (256 tokens is correctness-only).
+38400 tokens give the
 required 100x span. The largest case holds 1.3 GB of inputs and a 5.0 GB float64 reference output. Boundary cases: 1
 token, 3 (non power of two), 17, 100, 1000 and 3000 (not multiples of 16, above 16).
 

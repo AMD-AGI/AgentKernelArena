@@ -31,8 +31,8 @@ not measured from the model. `a` is the scalar 2.5.
 
 **Workloads.** M is the token count. Decode batches and chunks up to 1000 tokens (including the upstream test sizes 1, 8 and 31) are
 correctness-only; performance cases are prefill token counts from 1024 to 131072 (128x). The kernel is bandwidth-bound: per token it
-reads `b` (14 KB) and writes `out` (14 KB). Estimated baseline time (bytes / 4.5 TB/s + fp4 flops at 4 PFLOP/s + 4 us): M = 1024
-about 12 us, about 1.2x above the 10 us floor (31 MB), M = 131072 about 1.7 ms (3.8 GB).
+reads `b` (14 KB) and writes `out` (14 KB). M = 1024
+moves 31 MB and M = 131072 3.8 GB.
 
 **Baseline.** AITER's Triton `_fused_gemm_afp4wfp4_mul_add_kernel` (`tl.dot_scaled` e2m1 x e2m1) with its reduce kernel, the launcher
 logic and `get_splitk` and the table inlined (see `provenance` in `task.yaml`; `baseline/LICENSE` is the AITER MIT license). The table is

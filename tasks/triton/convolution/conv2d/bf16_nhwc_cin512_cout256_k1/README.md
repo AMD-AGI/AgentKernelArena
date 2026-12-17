@@ -26,9 +26,8 @@ in scale and non-degenerate.
 
 Batch, height and width are the var axes: batch 1-16 images, feature maps 8-512 on a side (decoded images up to
 1024x1024). Performance cases run from 25600 pixels (a 320x320 image) to 3.1M pixels (twelve 1024x1024 images), 123x in
-batch x height x width. Roofline estimate for the baseline (bytes moved / 4.5e12 B/s, 1.5 KB per pixel, plus 4 us):
-about 13 us for the smallest and 1.4 ms for the largest performance case. The 64x64 and 128x128 single-image maps
-would take under 10 us and are correctness-only; small odd shapes (13x29, 17x31, 33x65, 100x75) and batch 3, 5, 7 cover
+batch x height x width. The baseline moves 1.5 KB per pixel. The 64x64 and 128x128 single-image maps
+are below the 10 us timing floor and are correctness-only; small odd shapes (13x29, 17x31, 33x65, 100x75) and batch 3, 5, 7 cover
 ragged M tiles. Largest case: x holds 1.6e9 elements (the kernel uses 32-bit offsets, whose limit is 2.1e9); its float64
 reference needs about 13 GB for x and 6 GB for the output.
 

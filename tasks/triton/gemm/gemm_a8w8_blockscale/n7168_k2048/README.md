@@ -19,7 +19,7 @@ multiplies in float64, chunked over rows.
 PyTorch-oracle FlyDSL task and a reference-kernel competition task (both with M = 16 to 128 at N = 7168, K = 2048),
 and a vLLM Triton `w8a8_block_fp8_matmul` task (toy shapes). N = 7168, K = 2048 is the real shape they share; M of
 16, 64, 96 and 128 come from the competition and tuned-GEMM-table shapes. These decode-sized batches run below
-the 10 us floor (the 15 MB weight read is about 3.3 us) and are correctness-only; performance cases run from 512
+the 10 us floor and are correctness-only; performance cases run from 512
 to 65536 tokens (128x), which are prefill chunks and long prefills.
 
 **Baseline.** AITER's Triton `gemm_a8w8_blockscale_preshuffle` (`_gemm_a8w8_blockscale_preshuffle_kernel`, see
@@ -33,6 +33,6 @@ lacks. The FlyDSL kernel remains reachable as a candidate language. Upstream low
 gfx950 for Triton releases before 3.7 (a compiler bug in the AMD buffer-ops conversion); the baseline keeps that
 guard. The upstream kernel calls `remap_xcd(pid, GRID_MN)` without using the result (a no-op); it is kept unchanged.
 
-**GPU audit risks.** The smallest performance case (512 tokens) is estimated at about 10-12 us and may be dropped
+**GPU audit risks.** The smallest performance case (512 tokens) is estimated close to the 10 us floor and may be dropped
 if the baseline measures under 10 us; the 65536-token case writes 0.94 GB of bfloat16 and compares against a
 3.8 GB float64 reference.

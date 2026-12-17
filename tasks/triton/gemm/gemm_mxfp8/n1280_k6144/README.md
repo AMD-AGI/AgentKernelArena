@@ -15,7 +15,7 @@ codes and scales are mutually consistent and span realistic magnitudes.
 
 **Workloads.** The old task had decode M = 1 and 64 and prefill M = 16384 for this family (and an `o_proj` family,
 N = 6144, K = 1024, which is the sibling scenario `n6144_k1024`). Performance cases run from 1024 to 131072 tokens
-(128x); M = 1024 is estimated at about 12 us (fp8 flops / 2e15 plus the 4 us floor), so M <= 512 is correctness-only.
+(128x); M <= 512 is estimated under the 10 us floor and is correctness-only.
 The largest case holds 805 MB of activations and 335 MB of output. The old tolerance was a 6% relative-norm gate; the
 default baseline-relative bound replaces it.
 

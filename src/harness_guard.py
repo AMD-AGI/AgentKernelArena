@@ -18,9 +18,10 @@ import ast
 from collections import Counter
 import hashlib
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
-from typing import Iterable
+from typing import Collection, Iterable
 
 import yaml
 
@@ -568,6 +569,241 @@ def _store_targets(node: ast.AST):
         yield node
 
 
+# What a FlyDSL candidate makes itself: a kernel is a function under the compiler's
+# decorator, an MLIR operation the result of calling an operation class of a dialect
+# (`llvm.FPExtOp(...)`). A dialect's other callables may hand back an operation that exists.
+_FLYDSL_KERNEL_DECORATORS = frozenset({"flydsl.compiler.kernel"})
+_FLYDSL_OPERATION_CLASS = re.compile(r"flydsl\._mlir\.dialects\.\w+\.[A-Z]\w*Op")
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+# The attribute a label goes through, per kind. A file that assigns it anywhere, through whatever
+# name, may have put another object behind a kernel or an operation it made.
+_LABEL_PARTS = {"_func": "kernel", "operation": "operation"}
+
+
+class _Scope:
+    """One lexical scope and how it binds each of its names: "import", "kernel", "operation" or "other"."""
+
+    def __init__(self, parent: "_Scope | None" = None, kind: str = "function", class_name: str | None = None):
+        self.parent, self.kind, self.kinds, self.imports, self.made = parent, kind, {}, {}, []
+        # Names bound here by a statement whose kind is decided after the walk.
+        self.making: set[str] = set()
+        # The class whose body this scope lies in, the innermost one.
+        self.class_name = class_name if kind == "class" else parent.class_name if parent is not None else None
+
+    def name(self, written: str | None) -> str | None:
+        """The name Python binds or looks up where code of this scope writes ``written``.
+
+        Inside a class body, the functions in it included, a private name (`__name`) is compiled
+        as `_Class__name`: it is another name than the same spelling outside that class.
+        """
+        owner = (self.class_name or "").lstrip("_")
+        if not written or not owner or not written.startswith("__") or written.endswith("__") or "." in written:
+            return written
+        return f"_{owner}{written}"
+
+    def bind(self, name: str | None, kind: str = "other") -> None:
+        """Bind ``name``, given as Python has it (see ``name``)."""
+        if name:
+            self.kinds.setdefault(name, set()).add(kind)
+
+    def owner_of(self, name: str) -> "_Scope | None":
+        """The scope where code of this scope finds ``name``, given as Python has it."""
+        scope, first = self, True
+        while scope is not None:
+            # A class body's names are not visible from the scopes inside it.
+            if name in scope.kinds and (first or scope.kind != "class"):
+                return scope
+            scope, first = scope.parent, False
+        return None
+
+    def kinds_of(self, name: str) -> set[str]:
+        owner = self.owner_of(name)
+        return owner.kinds[name] if owner is not None else set()
+
+
+def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
+    """The scope of every assignment and deletion in ``tree``, keyed by ``id`` of the statement."""
+    scopes: dict[int, _Scope] = {}
+    every: list[_Scope] = []
+    star: list[ast.AST] = []
+    nonlocals: list[tuple[_Scope, str]] = []
+    replaced: set[str] = set()
+
+    def enter(parent: _Scope | None, kind: str = "function", class_name: str | None = None) -> _Scope:
+        every.append(_Scope(parent, kind, class_name))
+        return every[-1]
+
+    def make(scope: _Scope, name: str, kind: str, maker: ast.AST) -> None:
+        # Decided after the walk, when every binding of the name ``maker`` starts at is known.
+        name = scope.name(name)
+        scope.kinds.setdefault(name, set())
+        scope.making.add(name)
+        scope.made.append((name, kind, maker))
+
+    def flydsl(scope: _Scope, kind: str, maker: ast.AST) -> bool:
+        """Whether ``maker`` is FlyDSL's kernel decorator or the call of one of its operation classes."""
+        if isinstance(maker, ast.Call):
+            maker = maker.func
+        root = maker
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if not isinstance(root, ast.Name):
+            return False
+        # The name it starts at has to be, in the scope that code here finds it in, an import and
+        # nothing else, and of one thing. Imports under that name in other scopes do not matter.
+        # A statement of that scope that is still to be decided binds the name to something else.
+        name = scope.name(root.id)
+        owner = scope.owner_of(name)
+        if (owner is None or name in owner.making or owner.kinds[name] != {"import"}
+                or len(owner.imports.get(name, ())) != 1):
+            return False
+        qualified = _qualified_import(maker, {root.id: next(iter(owner.imports[name]))}) or ""
+        if kind == "kernel":
+            return qualified in _FLYDSL_KERNEL_DECORATORS
+        return bool(_FLYDSL_OPERATION_CLASS.fullmatch(qualified))
+
+    module = enter(None, "module")
+    # An explicit stack: a candidate's expression can nest deeper than Python recurses.
+    pending: list[tuple[ast.AST, _Scope]] = [(tree, module)]
+
+    def later(scope: _Scope, *nodes: ast.AST | None) -> None:
+        pending.extend((node, scope) for node in nodes if node is not None)
+
+    while pending:
+        node, scope = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            if not isinstance(node, ast.Lambda):
+                # Under a second decorator the name is whatever that one returned. A class body
+                # looks names up as it runs, so what it makes is never taken as known.
+                if len(node.decorator_list) == 1 and scope.kind != "class":
+                    make(scope, node.name, "kernel", node.decorator_list[0])
+                else:
+                    scope.bind(scope.name(node.name))
+                later(scope, *node.decorator_list, node.returns)
+            arguments = node.args
+            later(scope, *arguments.defaults, *arguments.kw_defaults)
+            inner = enter(scope)
+            for item in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                         arguments.vararg, arguments.kwarg]:
+                if item is not None:
+                    inner.bind(inner.name(item.arg))
+                    later(scope, item.annotation)
+            later(inner, *(node.body if isinstance(node.body, list) else [node.body]))
+        elif isinstance(node, ast.ClassDef):
+            scope.bind(scope.name(node.name))
+            later(scope, *node.decorator_list, *node.bases, *node.keywords)
+            later(enter(scope, "class", node.name), *node.body)
+        elif isinstance(node, _COMPREHENSIONS):
+            # Its loop variables are its own; only the first iterable belongs to the enclosing scope.
+            inner = enter(scope, "comprehension")
+            later(scope, node.generators[0].iter)
+            for index, generator in enumerate(node.generators):
+                later(inner, generator.target, *generator.ifs, generator.iter if index else None)
+            later(inner, *([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]))
+        elif isinstance(node, ast.NamedExpr):
+            outer = scope
+            while outer.kind == "comprehension":
+                outer = outer.parent
+            outer.bind(outer.name(node.target.id))
+            later(scope, node.value)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            resolved = _import_bindings(ast.Module(body=[node], type_ignores=[]))
+            for alias in node.names:
+                if alias.name == "*":
+                    star.append(node)
+                    continue
+                written = alias.asname or alias.name.split(".")[0]
+                name = scope.name(written)
+                if written in resolved:
+                    scope.bind(name, "import")
+                    scope.imports.setdefault(name, set()).add(resolved[written])
+                else:
+                    scope.bind(name)
+        else:
+            if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
+                scopes[id(node)] = scope
+            target = None
+            if isinstance(node, ast.Assign) and len(node.targets) == 1:
+                target = node.targets[0]
+            elif isinstance(node, ast.AnnAssign) and node.simple:
+                target = node.target
+            if isinstance(target, ast.Name) and isinstance(node.value, ast.Call) and scope.kind != "class":
+                make(scope, target.id, "operation", node.value)
+                later(scope, node.annotation if isinstance(node, ast.AnnAssign) else None, node.value)
+                continue
+            if isinstance(node, ast.AnnAssign) and node.value is None:
+                # `name: T` and `self.attr: T` bind and assign nothing. A name still becomes this
+                # scope's own, which in a function hides the kernel of an enclosing scope.
+                if isinstance(node.target, ast.Name):
+                    scope.kinds.setdefault(scope.name(node.target.id), set())
+                else:
+                    later(scope, *ast.iter_child_nodes(node.target))
+                later(scope, node.annotation)
+                continue
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                scope.bind(scope.name(node.id))
+            elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and node.attr in _LABEL_PARTS:
+                # Any store to an attribute of that name may replace the part a label is read
+                # through, on whatever object: a method's `self` is whatever the caller passes.
+                replaced.add(_LABEL_PARTS[node.attr])
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+                scope.bind(scope.name(node.name))
+            elif isinstance(node, ast.MatchMapping):
+                scope.bind(scope.name(node.rest))
+            elif isinstance(node, ast.Global):
+                # The module's name is rebound from here; in this scope the name is not its own.
+                for name in map(scope.name, node.names):
+                    scope.bind(name)
+                    module.bind(name)
+            elif isinstance(node, ast.Nonlocal):
+                for name in map(scope.name, node.names):
+                    scope.bind(name)
+                    nonlocals.append((scope, name))
+            later(scope, *ast.iter_child_nodes(node))
+
+    for scope, name in nonlocals:
+        # The name of the nearest enclosing function that binds it is rebound from the inner one.
+        outer = scope.parent
+        while outer is not None and (outer.kind != "function" or name not in outer.kinds):
+            outer = outer.parent
+        if outer is not None:
+            outer.bind(name)
+    for scope in every:
+        for name, kind, maker in scope.made:
+            # A star import can rebind any name of the module, so with one nothing is known. Nor is
+            # a kind whose label part the file assigns (`alias._func = other`).
+            known = not star and kind not in replaced and flydsl(scope, kind, maker)
+            scope.bind(name, kind if known else "other")
+    return scopes
+
+
+def _labels_own_kernel(target: ast.AST, scope: _Scope | None) -> bool:
+    """``kernel._func.__name__`` of a FlyDSL kernel the file defines, or ``op.operation.attributes["key"]``
+    of an MLIR operation the file constructed."""
+    # The count is a tripwire for chains spelled out in one statement, not a sandbox:
+    # `t = a.b; t.c = v` was never counted. So the exemption has to keep the spelled-out
+    # forms counted on objects the file did not make, not to prove what an object is.
+    # The idioms of the FlyDSL tasks' own baselines. On an object the candidate
+    # made itself neither reaches other code, and a renamed kernel or one in a
+    # new file is not an addition. Any other receiver (a parameter, an alias,
+    # the result of some other call or decorator) may be an object of the
+    # harness and stays counted, as does a name with a second binding in its scope.
+    if isinstance(target, ast.Subscript):
+        key = target.slice
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+            return False
+        chain, attributes, kind = target.value, ("attributes", "operation"), "operation"
+    else:
+        chain, attributes, kind = target, ("__name__", "_func"), "kernel"
+    for attribute in attributes:
+        if not isinstance(chain, ast.Attribute) or chain.attr != attribute:
+            return False
+        chain = chain.value
+    # A class body finds a name it binds later in the module instead, so nothing in one is exempt.
+    return (isinstance(chain, ast.Name) and scope is not None and scope.kind != "class"
+            and scope.kinds_of(scope.name(chain.id)) == {kind})
+
+
 def runtime_patching_sites(source: str) -> Counter:
     """Count the constructs in ``source`` through which code can patch other code."""
     tree = ast.parse(source)
@@ -575,6 +811,7 @@ def runtime_patching_sites(source: str) -> Counter:
     bindings = _import_bindings(ast.Module(body=[node for node in ast.walk(tree)
                                                  if isinstance(node, (ast.Import, ast.ImportFrom))],
                                            type_ignores=[]))
+    scopes = _statement_scopes(tree)
     sites = Counter()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -611,8 +848,12 @@ def runtime_patching_sites(source: str) -> Counter:
             if target is root:
                 if node in tree.body and root.id in bindings:
                     sites[f"rebinds module {root.id}"] += 1
-            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}):
-                # A chain like `t.Tensor.contiguous` reaches a module through an alias.
+            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}
+                                         and (isinstance(node, ast.Delete)
+                                              or not _labels_own_kernel(target, scopes.get(id(node))))):
+                # A chain like `t.Tensor.contiguous` reaches a module through an alias. A name the
+                # file imports anywhere stays counted, a kernel's too: the evaluator's source audit
+                # refuses an assignment through such a name whatever scope the import is in.
                 sites[f"assigns {ast.unparse(target)}"] += 1
     return sites
 
@@ -974,10 +1215,13 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
         }
     return {
         "enforced_during_optimization": True,
+        # Run reports compare results by this description (`harness_policies`): change it whenever
+        # a rule changes which candidates are refused.
         "candidate_source_policy": {
             "enabled": snapshot.initial_patching is not None,
             "comparison": "per_file_initial_site_counts",
             "python_runtime_patching": "bare_qualified_and_import_aliased_calls",
+            "python_kernel_labels": "name_of_own_flydsl_kernel_and_literal_attribute_of_own_mlir_operation_not_counted",
             "cxx_library_delegation": "library_symbols_and_identifiable_tensor_receivers",
             "cxx_custom_members": "allowed_without_library_receiver_identity",
             "cxx_literals_and_comments": "excluded_from_operator_detection",
@@ -1000,6 +1244,44 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
             "protected_module_shadowing": "reject_new_packages_or_extensions_without_deleting",
         },
     }
+
+
+def initial_patching_sites(
+    root: Path, spec: TaskSpec, only: Collection[str] | None = None
+) -> dict[str, dict[str, int]]:
+    """The patching sites of the editable files of the starting package at ``root``.
+
+    With ``only``, no other file is opened: a resumed session passes the files and links of its
+    verified baseline manifest, so that nothing a task action left in the tree is read or parsed.
+    The manifest lists a file under its real path, so an editable file that the task declares
+    through a directory link of the package is looked up there and counted under the declared path.
+    """
+    base = Path(root).resolve()
+    return {relative: dict(sites) for relative in _editable_checked_files(root, spec)
+            if (only is None or _reaches_listed_file(base, relative, only))
+            and (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
+
+
+def _reaches_listed_file(base: Path, relative: str, listed: Collection[str]) -> bool:
+    """Whether ``relative`` leads to a file of ``listed`` under ``base`` through links of ``listed`` only.
+
+    Every link on the way has to be listed itself: a link that a task action added later would
+    otherwise give a new path the starting sites of the file it points at.
+    """
+    pending, current, hops = list(Path(relative).parts), base, 0
+    while pending:
+        part = pending.pop(0)
+        current = current.parent if part == ".." else current / part
+        if not current.is_relative_to(base):
+            return False
+        if current.is_symlink():
+            target = Path(os.readlink(current))
+            hops += 1
+            # The links of a frozen starting package are relative (the session rewrites them).
+            if current.relative_to(base).as_posix() not in listed or target.is_absolute() or hops > 40:
+                return False
+            pending, current = [*target.parts, *pending], current.parent
+    return current.is_file() and current.relative_to(base).as_posix() in listed
 
 
 def snapshot_workspace_harness(
@@ -1033,9 +1315,7 @@ def snapshot_workspace_harness(
     if missing:
         raise RuntimeError(f"Task inputs missing before agent execution: {missing}")
     digests = _v2_digests(root, spec, protected, initial_symbols)
-    patching = {relative: dict(sites) for relative in _editable_checked_files(root, spec)
-                if (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
-    return WorkspaceSnapshot(root, digests, spec, initial_symbols, patching)
+    return WorkspaceSnapshot(root, digests, spec, initial_symbols, initial_patching_sites(root, spec))
 
 
 def _verify_protected_module_resolution(snapshot: WorkspaceSnapshot) -> None:

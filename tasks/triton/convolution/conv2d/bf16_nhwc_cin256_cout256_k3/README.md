@@ -26,9 +26,8 @@ Trained weights have other statistics; the kernel is data-independent.
 ## Workloads
 
 Var axes: batch 1-16, height and width 8-512. Performance cases run from one 128x128 map (a 256x256 image, 16384 pixels)
-to eight 512x512 maps (2.1M pixels), 128x in batch x height x width. The kernel is compute-bound (1.18 MFLOP per pixel):
-estimate at 1.0e15 FLOP/s plus 4 us is about 23 us for the smallest and 2.5 ms for the largest case. The 64x64 map would
-take under 10 us; it and the small, odd or ragged shapes (13x29, 17x31, 100x75, batch 3 and 5) are correctness-only. The
+to eight 512x512 maps (2.1M pixels), 128x in batch x height x width. The kernel is compute-bound (1.18 MFLOP per pixel).
+The 64x64 map is below the 10 us timing floor; it and the small, odd or ragged shapes (13x29, 17x31, 100x75, batch 3 and 5) are correctness-only. The
 largest case's float64 reference is a 2.5 TFLOP convolution.
 
 ## Baseline

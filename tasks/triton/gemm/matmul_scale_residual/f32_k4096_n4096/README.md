@@ -19,9 +19,9 @@ uniform on [-1/64, 1/64], the range of PyTorch's default `nn.Linear` initializat
 has a standard deviation of about 1/3.
 
 **Workloads.** Eight performance batches from 256 to 32768 (128x span): the five KernelBench batches plus
-256, 512 and 1024, which the original 16x span lacked. Batch 256 is 8.6 GFLOP of float32 matrix work, at
-least 55 us at the MI355X float32 matrix peak (about 157 TFLOP/s); batch 32768 is 1.1 TFLOP, about 7 ms at
-peak. Batches 1 (the axis minimum), 3, 100 and 1000 are correctness-only boundary shapes (100 and 1000 are
+256, 512 and 1024, which the original 16x span lacked. Batch 256 is 8.6 GFLOP of float32 matrix work;
+batch 32768 is 1.1 TFLOP.
+Batches 1 (the axis minimum), 3, 100 and 1000 are correctness-only boundary shapes (100 and 1000 are
 not multiples of 16 or of the 128-row tile). Batch 100 is checked a second time with
 `scaling_factor = 2.0` (`b100_s2`), so a kernel that hard-codes the module's 0.5 fails. The largest case
 holds 0.5 GB of activation, 0.5 GB of output and about 3 GB of float64 reference temporaries.
@@ -85,8 +85,8 @@ the warp count capped as Inductor's `_scale_mm_configs`/`_finalize_mm_configs` d
 elements (always true up to the declared batch maximum). `baseline/LICENSE` is the PyTorch BSD-3-Clause
 license.
 
-**GPU risks (not yet run).** The config choice was not autotuned on MI355X, so the baseline may be well
-below the float32 matrix peak. The emulation assumes Triton folds the template's `acc += tl.dot(a, b)` into
+**GPU risks (not yet run).** The config choice was not autotuned on MI355X.
+The emulation assumes Triton folds the template's `acc += tl.dot(a, b)` into
 one accumulator chain (its dot-add combine), as it does for float32; if each BLOCK_K block were summed
 separately and then added, the baseline would be about 3x more accurate and single-chain candidates would
 exceed the 0.5% allowance. The 16-ulp shift control is rejected through the bias test only, which relies on

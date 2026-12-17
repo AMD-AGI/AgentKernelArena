@@ -38,9 +38,8 @@ in floor mode, so the output is `[batch, 64, (height - 2) // 4, (width - 2) // 4
 - **Workloads.** The five KernelBench test shapes of the earlier task (batch 32, 64, 128 at
   128x128; 64 and 128 at 256x256) plus batch 8 at 128x128 and batch 256 at 256x256, which the 100x
   span of `batch * height * width` (here 128x) requires; smaller batches would run below the 10 us
-  floor. Estimated baseline time: 1.17 GFLOP for batch 8 at 128x128, at least 12 us at the
-  157 TFLOP/s float32 MFMA peak plus launch (the 72-term reduction keeps the fixed tile far from
-  peak), up to 152 GFLOP for batch 256 at 256x256. Correctness-only cases: the axis minimum (1x6x6,
+  floor. Work: 1.17 GFLOP for batch 8 at 128x128 (a 72-term reduction in a fixed tile),
+  up to 152 GFLOP for batch 256 at 256x256. Correctness-only cases: the axis minimum (1x6x6,
   one 1x1 pooled output), the minimum height with a 32-column pooled row, odd sizes where floor-mode
   pooling drops the last convolution rows and columns (3x13x11), an unaligned image with 62 pooled
   columns (2x131x250), a non-square image with an odd batch whose 17 pooled columns cross a column

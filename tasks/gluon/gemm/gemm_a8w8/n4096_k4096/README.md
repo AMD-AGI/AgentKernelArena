@@ -45,10 +45,9 @@ upstream directory records a third-party origin.
 
 ## Estimated timing
 
-Roofline estimate (fp8 2e15 flop/s, 4.5e12 B/s, 4 us fixed): `m = 512` is 1.7e10 flop = 8.6 us + 4 us, about 12.6 us;
-`m = 65536` is 2.2e12 flop, about 1.1 ms. The real kernel computes whole 256x256 output tiles, so decode-sized `m`
-(below 512) would take well over the roofline estimate (tens of microseconds for 16 tiles of K = 4096), but those
-counts are not scored.
+`m = 512` is 1.7e10 flop and `m = 65536` is 2.2e12 flop. The real kernel computes whole 256x256 output tiles, so
+decode-sized `m` (below 512) is estimated at tens of microseconds (16 tiles of K = 4096), but those counts are not
+scored.
 
 ## Notes
 

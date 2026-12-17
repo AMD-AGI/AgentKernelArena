@@ -35,8 +35,8 @@ gate/up concatenation is the layout of fused `gate_up_proj` projections in servi
 ## Workloads
 
 `m` is the number of tokens in the step: decode batches of 1 to 64 sequences and prefill chunks of 256 to 8192 tokens.
-The 235 MB weight alone takes about 52 us to stream at 4.5 TB/s, so even `m = 1` is above the 10 us floor (estimated
-about 56 us); `m = 8192` is 3.85 TFLOP, estimated about 3.9 ms. Seven performance cases span 8192x. Correctness-only
+The weight is 235 MB, so even `m = 1` is above the 10 us floor;
+`m = 8192` is 3.85 TFLOP. Seven performance cases span 8192x. Correctness-only
 cases: `m = 3`, `17`, `65`, `100`, `129`, `1000` and `2049`. They include the minimum, a non-power-of-two size,
 sizes that are not multiples of 16, and the first size above each of the baseline's `M_LEQ_64`, `M_LEQ_128` and
 `M_LEQ_2048` configurations. Memory: the float64 reference of the largest case needs 0.9 GB for the weight, 0.9 GB for

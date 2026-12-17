@@ -17,8 +17,7 @@ production the activation quantization is a separate upstream kernel, so it is p
 
 **Workloads.** The old tasks ran (M, N, K) of (192, 7168, 4608) and neighbouring shapes with a PyTorch model or
 AITER as baseline. M is extended to prefill token counts so that 100x of var-axis span is reachable. The weight is
-16.5 MB; estimated baseline time at M = 256 is fp8-rate flops (2e15, conservative for fp4) plus a 4 us floor, about
-12.5 us, so counts up to 192 (decode, and the old task's 128 and 192) are correctness-only and performance cases run
+16.5 MB. Counts up to 192 (decode, and the old task's 128 and 192) are correctness-only and performance cases run
 from 256 to 65536 tokens (256x). The largest case writes a 940 MB output; its float64 reference output is 3.8 GB.
 
 **Baseline.** AITER's Triton `_gemm_afp4wfp4_kernel` (`tl.dot_scaled` e2m1 x e2m1) with the launcher, `get_splitk`,

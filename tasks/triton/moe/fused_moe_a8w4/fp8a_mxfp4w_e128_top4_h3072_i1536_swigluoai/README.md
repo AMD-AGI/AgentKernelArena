@@ -157,7 +157,7 @@ tensor-descriptor and unpadded-size paths are not vendored, and the reduction wr
 Token counts from decode batches to prefill chunks: 4 to 16384 tokens are timed (4096x). The weights dominate small
 batches: one expert is 4.7 MB of `W1` + 2.4 MB of `W2` + 0.4 MB of scales (about 7.5 MB), so 4 tokens (16 routed slots,
 about 13 distinct experts) read about 100 MB (an estimated 26 us) and 64 tokens touch nearly every expert (about 0.9 GB,
-an estimated 200 us). At 16384 tokens the two GEMMs are 1.9 TFLOP of FP8 (an estimated 1 ms at peak). Batches of 1-3
+an estimated 200 us). At 16384 tokens the two GEMMs are 1.9 TFLOP of FP8. Batches of 1-3
 tokens touch at most 12 experts, within about 10 us of the floor, so they are correctness-only, together with unaligned
 batches (17, 33, 100, 1000, 3000). 17 tokens is the first batch past the fused-routing bound (at most 16 tokens);
 16384 tokens is the first with more than 65535 routed rows (32-bit permutation indices). The 8192/16384 chunks are the

@@ -32,8 +32,8 @@ the scenario keeps those constants, float32 and row-major layouts; `batch` is th
 ## Workloads
 
 KernelBench's `get_inputs` sweep is batch 4096 to 65536 (16x). The performance cases extend it down to
-256 so that they span 256x: batch 256, 512, ..., 65536 (nine cases, 2.1 to 563 GFLOP). Even the smallest
-needs about 14 us at the MI355X float32 matrix peak (256 tiles of 64 x 64, each a 1024-deep dot), so it
+256 so that they span 256x: batch 256, 512, ..., 65536 (nine cases, 2.1 to 563 GFLOP). The smallest
+is 256 tiles of 64 x 64, each a 1024-deep dot, and
 is expected well above the 10 us floor. Batches 1, 3, 100, 128 and 1000 are correctness-only: the
 minimum, an odd batch, a batch that is not a multiple of 16, and partial last row tiles.
 
@@ -101,8 +101,7 @@ with the 4 warps its heuristic gives on wave64); its two-pass statistics are wha
 ## GPU risks (not yet run)
 
 - The kernels were written and reviewed without a GPU or a Triton install; compilation, the batch-bucket
-  configs and timing are unverified. The configs were not autotuned on MI355X, so the GEMM may be well
-  below the float32 matrix peak.
+  configs and timing are unverified. The configs were not autotuned on MI355X.
 - The 130 dB threshold comes from CPU emulation of the MFMA accumulation order; if the GPU baseline's
   SQNR is much lower than the modelled 142 dB (for example from MFMA internals or approximate
   `exp`/`rsqrt`), the threshold needs recalibration from the audit's data.

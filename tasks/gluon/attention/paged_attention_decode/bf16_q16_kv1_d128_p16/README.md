@@ -66,8 +66,8 @@ Ten timed cases, 512 or 1024 sequences with `max_seq_len` 256 to 16384; they spa
 8.4M cached tokens (4.3 GB of keys and 4.3 GB of values allocated per layer), the same order as one MI355X
 rank's KV capacity for Qwen3-235B-A22B at FP8 weights (about 4M tokens summed over its layers, so the
 per-layer cache of this case is a benchmark upper bound, not a serving configuration). Estimated baseline time:
-about 15 us for `s512_l256` (34 MB of cache read plus launch; the smallest timed case) and about 1 ms for `s1024_l16384` (4.3 GB read
-at near-peak bandwidth). Every smaller or low-concurrency shape runs below the timing floor or needs the
+about 15 us for `s512_l256` (34 MB of cache read plus launch; the smallest timed case); `s1024_l16384` reads 4.3 GB.
+Every smaller or low-concurrency shape runs below the timing floor or needs the
 split path and is correctness-only: single requests, the page and partition tails (17 and 257 tokens),
 contexts 255 and 1025, unaligned batches and contexts (37 x 1000, 7 x 9999), and one request at 16384
 tokens, which is 64 sequential partitions in one program.

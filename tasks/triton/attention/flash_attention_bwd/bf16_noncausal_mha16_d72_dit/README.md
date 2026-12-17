@@ -36,10 +36,10 @@ in float64 from `q`, `k`, `v` and `do`, ignoring the saved `o` and `lse`.
 ## Workloads
 
 Performance cases run 1 to 128 images at 512 px and 16 to 64 images at 256 px (1k to 131k tokens, a 128x
-span). The shortest, one 1024-token image, is 5 x 2 x 1024^2 x 72 x 16 = 1.2e10 FLOP: 12 us at
-1 PFLOP/s plus fixed cost, and the baseline is far from peak with 16 heads x 8 key blocks = 128 programs, so it is
-estimated at 30 us or more; 16 images of 256 px is also 1.2e10 FLOP. The largest, 128 x 1024, is 1.5e12 FLOP
-(about 2 ms at peak). Smaller batches of 256-token images are correctness-only, as are the boundary
+span). The shortest, one 1024-token image, is 5 x 2 x 1024^2 x 72 x 16 = 1.2e10 FLOP;
+the baseline runs 16 heads x 8 key blocks = 128 programs there and is
+estimated at 30 us or more; 16 images of 256 px is also 1.2e10 FLOP. The largest, 128 x 1024, is 1.5e12 FLOP.
+Smaller batches of 256-token images are correctness-only, as are the boundary
 cases: two tokens, 17, 127, 129, 200, 333, 576 and 577 tokens and batches of 1-5, and a case with
 `sm_scale = 0.125`.
 

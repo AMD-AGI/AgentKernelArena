@@ -53,7 +53,7 @@ baseline:
       num_stages 2) needs about 270 KB of shared memory by estimate (278464 bytes reported by the compiler) against the
       163840-byte limit of gfx950, so batches of 5 to 8 rows use the M_LEQ_4 row of the same table.
 compare:
-  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.0001}
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00025}
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]

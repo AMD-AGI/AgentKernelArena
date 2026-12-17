@@ -68,7 +68,7 @@ misplaced elements. No bound is relaxed.
 ## Workloads
 
 Token counts from 1024 to 131072 (128x span). The kernel reads 24.7 KB and writes 24.7 KB per token, so
-the smallest performance case moves about 51 MB, estimated at 15 us on MI355X (51 MB / 4.5e12 B/s + 4 us),
-and the largest 6.5 GB (about 1.4 ms). Prefill steps of 2048 to 16384 tokens are typical;
+the smallest performance case moves about 51 MB
+and the largest 6.5 GB. Prefill steps of 2048 to 16384 tokens are typical;
 the larger counts stand for long-context prefill. The boundary correctness cases are 1 (minimum), 3
 (not a power of two), 100 and 513 (not multiples of 16).

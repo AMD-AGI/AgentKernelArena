@@ -8,7 +8,7 @@ Both inputs are standard normal.
 
 A tensor-parallel slice of a very deep projection (reduction width 16384, 6144 output columns, as in the output
 projection of a Llama-405B-class model). The 201 MB weight makes every `m` up to a few hundred weight-read
-bound (about 45 us at 4.5 TB/s), and large `m` compute bound (201 MFLOP per row).
+bound, and large `m` compute bound (201 MFLOP per row).
 
 ## Workloads
 

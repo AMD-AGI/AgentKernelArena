@@ -30,8 +30,8 @@ chosen for sensitivity, they are not measured from the model. `a` is the scalar 
 **Workloads.** M is the token count. M >= 2 because the upstream test notes that M = 1 fails to compile under Triton without an
 environment workaround ("TODO M = 1 triton upstream compilation error without AMDGCN_USE_BUFFER_OPS=0"); the axis minimum is
 therefore 2. The upstream note suggests that nearby decode tile rows (BLOCK_SIZE_M 4 at M <= 8) could also be affected; M = 2 and 3 exercise that row. Decode batches and chunks up to 1000 tokens are correctness-only; performance cases are prefill token counts from
-1024 to 131072 (128x). The kernel is bandwidth-bound: per token it reads `b` (14 KB) and writes `out` (14 KB). Estimated baseline
-time (bytes / 4.5 TB/s + fp8 flops at 2 PFLOP/s + 4 us): M = 1024 about 13 us, about 1.3x above the 10 us floor (31 MB), M = 131072 about 1.7 ms (3.8 GB).
+1024 to 131072 (128x). The kernel is bandwidth-bound: per token it reads `b` (14 KB) and writes `out` (14 KB). M = 1024 moves 31 MB
+and M = 131072 3.8 GB.
 
 **Baseline.** AITER's Triton `_fused_gemm_a8w8_blockscale_mul_add_kernel` with its reduce kernel, the launcher logic and the table
 inlined (see `provenance` in `task.yaml`; `baseline/LICENSE` is the AITER MIT license). For `fuse_type=1` on gfx950 upstream

@@ -31,7 +31,7 @@ row tiles and split-K over `k` decide the speed for small `m`.
   64x64x128 tile with the shape of AITER's rows for N = 256, K = 4096. These two ranges are hand-derived.
 - **Workloads:** decode batches and the tuned sizes up to 256 are correctness-only; timed cases are 512 to 131072
   tokens (`m` spans 256x; the largest case keeps `a` at 1.6 GB, below the 2^31 bytes that the kernel's 32-bit
-  buffer offsets need). AITER measured 9.1 us at m = 256, so m = 512 is estimated at 10 to 12 us and is the case most
+  buffer offsets need). AITER measured 9.1 us at m = 256, so m = 512 is estimated close to the 10 us floor and is the case most
   likely to move to correctness-only if the GPU audit finds it under 10 us.
 
 ## FlyDSL 0.3.2 adaptation

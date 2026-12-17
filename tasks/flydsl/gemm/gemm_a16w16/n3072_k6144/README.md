@@ -24,7 +24,7 @@ b is 37.8 MB; row tiles and split-K over `k` decide the speed for small `m`.
   (hipBLASLt, torch, assembly or FlyDSL depending on `m`) and gated every element at 1e-2 against an
   FP32 reference. `platform_support` is gfx950; the HGEMM kernel also has a gfx942 path, which is not
   verified for this table.
-- **Workloads:** 64 to 131072 tokens (2048x); the largest case keeps `a` (1.6 GB) below 2^31 bytes, which the kernel's 32-bit buffer offsets need. Decode batches and sizes below the timing floor are correctness-only. Each timed case reads at least the 37.8 MB weight (about 8.4 us at 4.5 TB/s plus launch), so even m = 64 is estimated above 10 us (AITER's tuned assembly kernel measures 13.6 to 15.4 us at m = 1 to 64).
+- **Workloads:** 64 to 131072 tokens (2048x); the largest case keeps `a` (1.6 GB) below 2^31 bytes, which the kernel's 32-bit buffer offsets need. Decode batches and sizes below the timing floor are correctness-only. Each timed case reads at least the 37.8 MB weight, so even m = 64 is estimated above 10 us (AITER's tuned assembly kernel measures 13.6 to 15.4 us at m = 1 to 64).
 - **Not verified here:** the kernel needs FlyDSL and gfx950; only the CPU contract check was run.
 
 ## FlyDSL 0.3.2 adaptation

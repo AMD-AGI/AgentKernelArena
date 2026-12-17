@@ -60,9 +60,9 @@ stacked gate+up weight has 2 x 14336 = 28672 rows.
 
 `n_tokens` is the number of tokens of a decode step: 1 to 256 concurrent sequences. AITER documents this kernel as
 meant for small batches (the wrapper warns above 64 rows because the unfused pair of GEMMs is faster there), so the
-axis stops at 256; the cases above 64 exercise the default configuration. The three matrices (352 MB) take about 78 us
-to stream at 4.5 TB/s, so even `n_tokens = 1` is above the 10 us floor (estimated about 82 us); `n_tokens = 256` is
-90 GFLOP, about 90 us of compute and about the same of streaming (estimated 100 us). Seven performance cases (1, 4, 8, 32, 64,
+axis stops at 256; the cases above 64 exercise the default configuration. The three matrices are 352 MB,
+so even `n_tokens = 1` is above the 10 us floor; `n_tokens = 256` is
+90 GFLOP. Seven performance cases (1, 4, 8, 32, 64,
 128 and 256 tokens) span 256x. Correctness-only cases: `n_tokens` = 3, 17, 65 and 100, covering the minimum, a non-power-of-two size, sizes that are not multiples of 16, and the
 first size of the default configuration.
 
@@ -72,7 +72,7 @@ first size of the default configuration.
 variance (AITER's test generator scales weights this way); `w_down` has standard deviation 0.008352 =
 1/sqrt(14336), so the output keeps a standard deviation of about 0.6. SiLU sees both signs and values beyond 3.
 
-## Comparison override: `k = 8`, `max_violation_fraction = 1e-4`
+## Comparison override: `k = 8`, `max_violation_fraction = 2.5e-4`
 
 Every output element is the sum of 112 partial products (28672 / 256 programs along the up dimension) that the programs
 add into the bfloat16 `out` with atomic adds in an arbitrary order, rounding to bfloat16 at every add. Two runs of the
@@ -90,11 +90,22 @@ after every add; two random block orders; the bound of `src/tools/arena_eval/com
 - The framework controls at `k` = 8 without a violation fraction: `fp8_rounded` violates 0.31% of the elements (peak
   2.1x) and `shifted_16_ulp` 4.7% (peak 2.6x), so both are rejected.
 
-`k` = 8 alone would reject the baseline's own second run (a few tail elements), so the task also admits
-`max_violation_fraction` = 1e-4: it passes the second run (7.6e-6, 13x margin) and still rejects both controls (31x and
-470x over the admitted fraction). Admitted elements stay within 16x the bound by the framework rule, and the simulated peak is
-1.12x. Choosing a looser `k` was not needed. The simulation is a model of the kernel's accumulation, one seed, one
-batch size (the script is not part of the task).
+`k` = 8 alone would reject the baseline's own second run (a few tail elements), so the task also admits a violation
+fraction. Admitted elements stay within 16x the bound by the framework rule. Choosing a looser `k` was not needed. The
+simulation is a model of the kernel's accumulation, one seed, one batch size (the script is not part of the task).
+
+The fraction is 2.5e-4, the smallest that admits one element of the smallest output: a fraction admits
+`floor(fraction x elements)` elements, and `t1` has 4096. The evaluator checks every call of every timed sample, about
+600 checks per performance case, so an element that one comparison rarely puts over the bound shows up in many
+evaluations. On MI355X, a baseline copy checked against a baseline run (the evaluator's draws, several baseline runs
+each) had one element over the bound in about 0.1% of the `t1` checks, at most 1.16x the bound, and never two. The
+earlier fraction of 1e-4 admitted no element at `t1`, so the unmodified baseline failed that case in a large share of
+evaluations. The larger cases had one to four such elements per check (at most 1.57x the bound), all admitted at either
+fraction. At 2.5e-4, `t1` admits 1 element, `t4` 4 and `t256` 262. A comparison declares one fraction for an output, the
+same for every case, so the larger cases admit more elements than they have needed; every admitted element still has
+to lie within 16x the bound. In the simulation above, the two controls violate 12x
+(`fp8_rounded`) and 188x (`shifted_16_ulp`) the admitted fraction. Results from earlier revisions of this task, which
+could reject a correct candidate at `t1`, are not comparable.
 
 ## Atomics
 

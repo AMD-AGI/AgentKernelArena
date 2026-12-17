@@ -104,11 +104,10 @@ serving configuration and not yet confirmed by a live capture. Correctness-only 
 (non-power-of-two), 27 (not a multiple of 16, > 16, in the 32-row build), 100 (unaligned in the 128-row
 tile) and 333 (ending inside the second 192-row tile).
 
-Estimated baseline times (not measured; from bytes moved at about 5 TB/s and the MFMA rate, with a few
-microseconds for the push and flag round trip and the `out` memset): every case reads each rank's 90 MB
-weight (18 us at 5 TB/s), so about 23-32 us for m <= 32, 28-38 us for 64 to 136 (one row tile, 200 or 100
-GEMM tasks) and 45-58 us for 288 and 384 (two 192-row tiles: the weight is read twice, partly from the
-MALL). Every performance case is above the 10 us floor with margin.
+Baseline times were not measured. Every case reads each rank's 90 MB weight and adds the push and flag
+round trip and the `out` memset; 64 to 136 rows are one row tile (200 or 100 GEMM tasks), and 288 and 384
+are two 192-row tiles (the weight is read twice, partly from the MALL). Every performance case is expected
+to be above the 10 us floor with margin.
 
 Evaluation budget: four builds an implementation (16, 32, 128 and 384 rows; the 384-row build unrolls 56
 K steps of 24 MFMAs a wave, like the single-GPU sibling's, whose whole QA evaluation took 33 s);

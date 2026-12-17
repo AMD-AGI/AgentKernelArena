@@ -82,6 +82,102 @@ This topic summarizes the features available in each AgentKernelArena release. F
   with the same rule; workspaces of earlier runs do not resume. An agent that
   runs outside the [agent sandbox](../how-to/agents.md#agent-sandbox) can still
   read the task package in the checkout.
+- The hard lower bounds of 380 tasks are rebuilt; their `roofline.json` has
+  version `2026-12-17.1`. The earlier bounds charged the bytes an operator
+  must move at a measured 7.02 TB/s, and correct candidates that do the full
+  work ran below the bounds of five tasks (up to 7.55 TB/s), each raising a
+  `candidate_below_bound` alert. `bound_us` is now the largest of the launch
+  overhead, the bytes at the datasheet's 8.192 TB/s and the useful arithmetic
+  at the datasheet's peak rates. No bound rose and no `estimate_us` changed. A
+  bound enters a score only as the limit on a case that has passed its
+  estimate, so the scores of such candidates rise a little and every other
+  score is unchanged; compare scores only between results of one roofline
+  version. A run report now lists the roofline version of each result scored
+  by roofline progress (`roofline_versions` in `task_type_breakdown.json`, by
+  task and target language; `null` for a result whose roofline the scorer
+  refused), and `compare_runs.py` marks no score difference as better or worse
+  when a result of both runs was scored against different versions, or when a
+  report names no version for a result it scored by roofline progress
+  (post-process an earlier run again to record them). The package digests of
+  these tasks change, so their earlier QA reports are stale.
+- Task READMEs no longer state a roofline time or a figure it follows from.
+  The READMEs of 124 tasks gave the time of a case at the device's peak
+  bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
+  time, said how far the baseline is from it, estimated the baseline's time
+  from its bytes at an assumed read rate, or gave an estimate that equals a
+  time of the task's roofline; an agent reads the README, so each of these
+  gave away what hiding the roofline withholds. The work of a case, measured
+  baseline times and which cases are timed are kept, and a test now refuses a
+  stated limit, a device rate and an estimated time that equals a roofline
+  time at the digits it is written with, in the README and in
+  `workload_evidence.json`. The workload evidence of three multi-GPU tasks,
+  which the workspace also receives, no longer names a read rate or a time
+  estimated from one. The prompt of these tasks changes: compare their scores
+  only between runs with the same text.
+- The harness guard no longer refuses a FlyDSL candidate for naming its own
+  kernel. `kernel._func.__name__ = NAME`, the line the FlyDSL GEMM and GDN
+  baselines use, was counted as added runtime patching whenever the candidate
+  renamed the kernel, moved it to another file or started from an empty
+  template, and the evaluation an agent runs in its workspace does not apply
+  the rule, so the agent could not see the refusal coming. Two assignments are
+  no longer counted: the name of a kernel the file itself defines with
+  FlyDSL's `kernel` decorator and no other (`kernel._func.__name__`), and an
+  attribute with a literal key of an MLIR operation the file itself
+  constructed by calling an operation class of a FlyDSL dialect, such as
+  `llvm.FPExtOp` (`op.operation.attributes["fastmathFlags"] = value`). The
+  receiver, and the import the decorator or constructor is reached through,
+  are looked up in the scope where they are used, under the name Python
+  compiles there (a private `__name` inside a class is `_Class__name`), and
+  must have no other binding there. The same lines on a parameter, an
+  imported name, an alias or the result of any other call, in a class body
+  or in a file with a star
+  import, through a name the file imports anywhere, a kernel name in a file
+  that assigns a `_func` attribute of any object (`self._func = f` included:
+  a method's `self` is whatever its caller passes), an operation attribute in
+  a file that assigns an `operation` attribute, deletions and every other
+  assignment through an attribute chain are still counted. A bare annotation
+  (`kernel: object`) assigns nothing and changes none of this. The count stays
+  a check on
+  chains written out in one statement, as before, and not a sandbox. A
+  resumed session counts the starting file's sites again with the current
+  rule instead of using the counts it saved, opening only the files of its
+  verified starting package.
+- `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`:
+  `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction admits
+  whole elements, and 0.0001 of the smallest case's 4096 elements admitted
+  none, so one element outside the bound failed a correct kernel, the
+  baseline's own copy included, in about a quarter of the runs. A comparison
+  declares one fraction for all cases of an output, so the larger cases admit
+  more elements than before (262 instead of 104 at 256 tokens); every admitted
+  element still has to lie within 16 times the bound. A candidate that failed
+  the earlier check can pass this one, so results of this task from before and
+  after the change are not like for like.
+- A run report now lists the package digest of each result (`task_packages`
+  in `task_type_breakdown.json`, by task and target language, read from the
+  framework's record of the workspace). A package is the task as the agent and
+  the evaluator had it: instructions, inputs, checks and tolerances.
+  `compare_runs.py` marks no line as better or worse, the pass rates and
+  speedups included, unless both runs hold the same tasks and each ran in the
+  same target languages from the same package in both: a candidate that fails
+  one package's checks can pass another's, as between a run of this release
+  and an earlier run of a task these notes change, a candidate in another
+  target language starts from another state and its score from another base,
+  and a task that only one run has moves that run's sums and rates (a run
+  without the task the other failed shows a higher pass rate). The lines
+  still print both runs' numbers. A report that names no package for a task
+  gets no verdict either; post-process an earlier run again to record its
+  packages.
+- A run report also lists the candidate source policy each result's session
+  began under (`harness_policies`, a digest of the policy description in the
+  session's `harness.json`). `compare_runs.py` marks no line as better or
+  worse where a result of both runs was checked by another policy or no
+  session record names one: a candidate that the earlier rules refused, such
+  as the FlyDSL candidates above, is accepted by the later ones with nothing
+  else changed. Post-processing an earlier run again reads that run's own
+  records, so its results never count as checked by the current policy. The
+  record is the policy in force when a session began: a session resumed under
+  a later framework is checked by that one's rules and still lists the
+  earlier policy.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

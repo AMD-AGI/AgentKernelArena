@@ -28,5 +28,5 @@ count is read through `torch.cuda.get_device_properties`. The kernel is otherwis
 
 ## Risks for the GPU audit
 
-At `m = 64` the baseline launches only 16 tiles; its real time is expected above 10 us (the
-bandwidth estimate for streaming `b` alone is about 11 us) but has not been measured.
+At `m = 64` the baseline launches only 16 tiles; its real time is expected above 10 us
+but has not been measured.

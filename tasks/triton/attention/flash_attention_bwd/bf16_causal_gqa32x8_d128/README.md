@@ -61,9 +61,9 @@ its error, as in training.
 
 Performance cases are training micro-batches of 1 to 64 sequences of 1k to 8k tokens (1k to 131k tokens per
 micro-batch, a 128x span). The shortest case, one 1024-token sequence, is 2.1e10 FLOP of causal backward attention
-(5 matrix products of 2 x S^2/2 x 128 FLOP per head, 32 heads): 21 us at 1 PFLOP/s plus about 4 us of fixed cost, and the
-fused kernel is far from peak there (8 KV heads x 8 key blocks = 64 programs), so it is estimated at
-40 us or more. The largest, 64 x 2048 tokens, is 5.5e12 FLOP, about 6 ms at peak and an estimated 15-30 ms.
+(5 matrix products of 2 x S^2/2 x 128 FLOP per head, 32 heads); the
+fused kernel runs 8 KV heads x 8 key blocks = 64 programs there and is estimated at
+40 us or more. The largest, 64 x 2048 tokens, is 5.5e12 FLOP, an estimated 15-30 ms.
 Sequences shorter than 1024 tokens are correctness-only. The correctness boundary cases are two tokens,
 17 and 129 (one past a tile), 127 and 128, 200, 333, 513, 640 and 1000 tokens, with batches of 1-4, and one case with a
 non-default `sm_scale = 0.125`.

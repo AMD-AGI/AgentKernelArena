@@ -49,9 +49,8 @@ asserts `min_kv_seq_len > 3 * BLOCK_N`), hence the axis minimum of 256 makes the
 193..256 tokens. Q is N(0, 0.5), the latent cache N(0, 1), giving logit std about 1.6.
 
 Performance cases (9) span 65536 to 8388608 batch*ctx cache tokens (128x). Cache streamed is about
-56 MB to 7.2 GB (sequences average 0.75 ctx), and the kernel is compute-bound at 128 heads (upstream
-reports about 560 TFLOPS), so the estimated baseline time runs from about 20 us (batch 128, ctx 512)
-to about 3 ms (batch 256, ctx 32768). Six correctness-only cases cover the axis minimum (128, 256), a
+56 MB to 7.2 GB (sequences average 0.75 ctx), and the kernel is compute-bound at 128 heads; the smallest performance case is batch 128 at ctx 512 and the
+largest batch 256 at ctx 32768. Six correctness-only cases cover the axis minimum (128, 256), a
 non-power-of-two context (333), contexts that are not multiples of 16 (333, 777, 1000, 4097), and
 batch 256 with short contexts. The largest cache plus inputs is about 10 GB.
 

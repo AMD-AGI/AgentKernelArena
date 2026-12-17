@@ -64,10 +64,10 @@ sequences (256-2048) are correctness cases here as well.
 
 Prompt lengths of 1k-32k tokens at batch 1, and batches of 2-8 prompts of 2k-16k tokens (`batch * seq_len` from 1024 to
 131072, 128x). Single prompts shorter than the window are plain causal attention and the 8k+ cases exercise the band.
-Estimated baseline time from the banded flops (`4 * heads * head_dim` per query-key pair) at 1.0 PFLOP/s plus 4 us:
-the smallest performance case (1, 1024) has 524k pairs, about 8.6 GFLOP, so about 13 us; the largest (8, 16384) has
-58.7M pairs per sequence, about 7.7 TFLOP, so about 7.7 ms. The shortest case runs only 128 workgroups on 256 compute
-units, so its real time is likely higher.
+By the banded flops (`4 * heads * head_dim` per query-key pair),
+the smallest performance case (1, 1024) has 524k pairs, about 8.6 GFLOP; the largest (8, 16384) has
+58.7M pairs per sequence, about 7.7 TFLOP. The shortest case runs only 128 workgroups on 256 compute
+units.
 
 Correctness-only cases: the minimum `(1, 256)`, odd batch and sequence `(3, 768)`, batch 17 `(17, 256)`, and `(1, 4352)`
 and `(2, 5120)`, whose first keys fall out of the window by 256 and 1024 positions. Q, K and V are N(0, 1): scores have

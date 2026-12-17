@@ -28,9 +28,9 @@ rule; `w_bf16` is a normal weight with std 0.02. Activation quantization is a se
 is input here, not timed.
 
 **Workloads.** M is the token count of the layer input. The decode batches up to 256 and the unaligned counts (3, 17, 100,
-1000) are correctness-only: M = 256 moves about 12 MB, which estimates to about 8.6 us. Performance cases are token counts
-from 512 to 65536 (128x). Estimated baseline time (bytes / 4.5 TB/s + flops at 2 PFLOP/s fp8 and 1 PFLOP/s bf16 + 4 us):
-M = 512 about 12 us, about 1.2x above the 10 us floor (19 MB, 3.8 GFLOP fp8 and 1.9 GFLOP bf16), M = 65536 about 0.9 ms. The largest case is bounded by the
+1000) are correctness-only: M = 256 moves about 12 MB, which is estimated under the 10 us floor. Performance cases are token counts
+from 512 to 65536 (128x).
+M = 512 moves 19 MB and does 3.8 GFLOP of fp8 and 1.9 GFLOP of bf16. The largest case is bounded by the
 inputs (about 1.4 GB of activations) and the float64 reference outputs (0.4 GB).
 
 **Baseline.** AITER's Triton `_fused_gemm_a8w8_blockscale_a16w16_kernel` (one 1D grid whose first programs tile the fp8 GEMM

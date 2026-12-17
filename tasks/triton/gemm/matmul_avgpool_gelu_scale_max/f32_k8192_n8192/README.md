@@ -24,8 +24,8 @@ The linear output has a standard deviation of about 1/3, the pooled values about
 largest of 512 pooled values after GELU and scaling) lies around 0.2 to 0.4.
 
 **Workloads.** Nine performance batches from 16 to 4096 (256x span): the five KernelBench batches plus 16, 32,
-64 and 128. Every case reads the 268 MB weight, so even batch 16 is estimated at well over 10 us on MI355X
-(about 60 us of weight traffic at 4.5 TB/s); batch 4096 is 550 GFLOP of float32 matrix work, several
+64 and 128. Every case reads the 268 MB weight, so even batch 16 is estimated at well over 10 us on MI355X;
+batch 4096 is 550 GFLOP of float32 matrix work, several
 milliseconds, plus a 134 MB linear-output temporary written and read back. Correctness-only boundary shapes:
 100 and 1000 (not powers of two, not multiples of 16: partial last row tiles of the medium- and large-tile
 configurations), and 1000 with `scale_factor = -1.5`, so the scalar cannot be hard-coded and the maximum must
@@ -100,8 +100,8 @@ pick the vendor BLAS for the GEMM instead):
 
 `baseline/LICENSE` is the PyTorch BSD-3-Clause license.
 
-**GPU risks (not yet run).** The per-batch configs were not autotuned on MI355X, so the baseline GEMM may be
-well below the float32 matrix peak; every timed case is still far above 10 us (batch 16 reads the whole
+**GPU risks (not yet run).** The per-batch configs were not autotuned on MI355X;
+every timed case is still far above 10 us (batch 16 reads the whole
 268 MB weight). The bound was calibrated on a CPU model of the MFMA accumulation order: if Triton does not
 fold `acc += tl.dot(...)` into the MFMA accumulator and adds each BLOCK_K partial dot separately (a more
 accurate order), correct but less accurate candidates (the FMA loop) fail more often than estimated above;

@@ -177,6 +177,21 @@ def test_resume_preserves_baseline_and_requires_fresh_candidate_checks(tmp_path)
     assert not resumed.candidate_action("correctness").result.passed
 
 
+def test_resume_counts_the_starting_patching_sites_with_the_current_rule(tmp_path):
+    session = create(tmp_path)
+    saved = session.state_directory / "harness.json"
+    harness = json.loads(saved.read_text())
+    assert harness["initial_patching"] == {"kernel.py": {}}
+    # Saved under an earlier rule, which counted a site that today's rule does not find in the starting file.
+    harness["initial_patching"] = {"kernel.py": {"assigns mod.attr.name": 1}}
+    saved.write_text(json.dumps(harness))
+    resumed = TaskSession.load(session.spec, session.workspace, session.state_directory)
+    assert resumed.harness.initial_patching == {"kernel.py": {}}
+    (session.workspace / "kernel.py").write_text("import mod\ndef compute():\n    mod.attr.name = 1\n    return 3\n")
+    with pytest.raises(RuntimeError, match="adds runtime patching"):
+        TaskSession.load(session.spec, session.workspace, session.state_directory)
+
+
 def test_resume_rejects_stale_config_and_forged_lifecycle_pass(tmp_path):
     session = create(tmp_path)
     assert session.validate_initial().accepted

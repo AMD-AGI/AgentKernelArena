@@ -60,12 +60,9 @@ yet confirmed by a live capture. Request-count frequencies are not known, so no 
 Performance cases M = 1, 8, 16, 96, 128, 288, 384 (a 384x span) use three buckets (16, 128 and 384
 rows), so an evaluation builds three GEMM configurations and three partial-sum kernels per
 implementation. Every case reads the 90 MB weight once (the 384-row bucket's second row tile reads it
-again), so even M=1 needs about 11 us at the MI355X peak HBM bandwidth after the cold-cache flush.
+again) after the cold-cache flush, so even M=1 is a performance case.
 Correctness-only cases add M=3 and the unaligned M=100 and M=333 (the latter ends inside the second
 192-row tile). Inputs are standard-normal for both operands, as in the other scenarios.
-
-Estimated baseline times (not measured; from bytes moved at about 5 TB/s and the MFMA rate): about
-20-26 us for M <= 16, 25-33 us for M = 96 and 128, and 40-50 us for M = 288 and 384.
 
 ## Correctness bound
 

@@ -22,7 +22,7 @@ N = 2112, K = 7168; the GEAK sweep used M of 1 to 128 for it and the FlyDSL task
 here to prefill token counts so that 100x of var-axis span is reachable: decode-sized counts (1 to 129) are
 correctness-only and performance cases run from 512 to 65536 tokens. The baseline's production tile is 8 rows
 high, so even M = 512 runs 1088 programs each looping over 14 K steps with an in-kernel quantization, which is
-expected to be above 10 us on MI355X although the bandwidth estimate alone is below it.
+expected to be above 10 us on MI355X.
 
 **Baseline.** AITER's Triton `_gemm_a16wfp4_kernel` with the launch configuration of the gfx950 table (see
 `provenance` in `task.yaml`; `baseline/LICENSE` is the AITER MIT license). The previous GEAK copy was taken from a

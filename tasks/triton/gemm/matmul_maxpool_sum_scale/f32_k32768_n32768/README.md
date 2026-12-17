@@ -71,8 +71,8 @@ microseconds the reduction takes next to the millisecond product. The intermedia
 allocated on each call, as Inductor's generated wrapper does. Extern (rocBLAS) choices that max-autotune would
 also benchmark are not part of a vendorable baseline. `baseline/LICENSE` is the PyTorch BSD-3-Clause license.
 
-**GPU risks (not yet run).** The block configs were not autotuned on MI355X, so the baseline may be well below
-the float32 matrix peak; batch 512 is expected to take on the order of 10 ms. Each correctness draw holds a
+**GPU risks (not yet run).** The block configs were not autotuned on MI355X;
+batch 512 is expected to take on the order of 10 ms. Each correctness draw holds a
 4 GiB weight and the evaluator keeps several copies (two draws, a working copy, the reference's input clone),
 about 20 GiB of device memory; the chunked float64 reference adds about 1 GiB. The simulated MFMA rounding is
 a model; the baseline's SQNR (147.7 dB simulated) has 25 dB of margin to the threshold.

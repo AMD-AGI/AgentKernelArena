@@ -15,8 +15,8 @@ codes and scales are mutually consistent and span realistic magnitudes.
 
 **Workloads.** The old task had decode M = 1 and 64 and prefill M = 16384 for this family (the `qkv_proj` family,
 N = 1280, K = 6144, is the sibling scenario `n1280_k6144`). Performance cases run from 2048 to 262144 tokens (128x); the
-output is only 12 KB per token, so the GEMM is compute-bound from M = 2048 (about 13 us: fp8 flops / 2e15 plus the 4 us
-floor) while M = 1024 (about 10.5 us, too close to the floor) and below are correctness-only. The largest case holds
+output is only 12 KB per token, so the GEMM is compute-bound from M = 2048
+while M = 1024 (too close to the floor) and below are correctness-only. The largest case holds
 268 MB of activations and 3.2 GB of output. The old tolerance was a 6% relative-norm gate; the default
 baseline-relative bound replaces it.
 

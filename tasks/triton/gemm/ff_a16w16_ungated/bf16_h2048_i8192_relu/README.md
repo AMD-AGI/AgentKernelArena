@@ -15,7 +15,7 @@ projection; production passes its transpose, which `run()` does as a view.
   The intermediate buffer is allocated inside `run()`; the second GEMM writes straight into `out`.
 - **Inputs.** Normal weights with the standard deviations `1/sqrt(intermediate)` (`w_up`) and `1/sqrt(hidden)`
   (`w_down`) of the AITER test generator.
-- **Workloads.** Token counts 1 to 8192. The weights alone are 67 MB, about 15 us to stream, so even a batch-1
+- **Workloads.** Token counts 1 to 8192. The weights alone are 67 MB, so even a batch-1
   decode exceeds the 10 us floor; the 8192-token case is about 0.55 TFLOP. Counts 3, 48 and 1000 are correctness-only
   boundary cases (together with the batch-1 case, which is also timed). The largest case holds a 537 MB float64
   intermediate in the reference.

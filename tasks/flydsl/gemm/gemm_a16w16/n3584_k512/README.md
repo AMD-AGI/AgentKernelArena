@@ -24,7 +24,7 @@ b is 3.7 MB; row tiles and split-K over `k` decide the speed for small `m`.
   (hipBLASLt, torch, assembly or FlyDSL depending on `m`) and gated every element at 1e-2 against an
   FP32 reference. `platform_support` is gfx950; the HGEMM kernel also has a gfx942 path, which is not
   verified for this table.
-- **Workloads:** 3584 to 360448 tokens (100.6x); timed cases start at m = 3584, whose estimate (bytes / 4.5 TB/s plus a 4 us floor, about 11 us) clears 10 us; m = 2048 (about 8.5 us) and smaller are correctness-only. The problem is output-bound (7 KB of output per row against 1 KB of input). The kernel addresses `a` and `out` with 32-bit byte offsets, so `run()` launches at most 131072 rows per call (a 940 MB slice of `out`) and picks the table row for each chunk; the largest case (2.6 GB of output, 10.3 GB of float64 reference) therefore runs as three launches (131072, 131072 and 98304 rows). It is the 100x span that requires this large m.
+- **Workloads:** 3584 to 360448 tokens (100.6x); timed cases start at m = 3584, whose estimate clears 10 us; m = 2048 and smaller are correctness-only. The problem is output-bound (7 KB of output per row against 1 KB of input). The kernel addresses `a` and `out` with 32-bit byte offsets, so `run()` launches at most 131072 rows per call (a 940 MB slice of `out`) and picks the table row for each chunk; the largest case (2.6 GB of output, 10.3 GB of float64 reference) therefore runs as three launches (131072, 131072 and 98304 rows). It is the 100x span that requires this large m.
 - **Not verified here:** the kernel needs FlyDSL and gfx950; only the CPU contract check was run.
 
 ## FlyDSL 0.3.2 adaptation

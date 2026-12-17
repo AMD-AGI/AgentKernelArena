@@ -50,8 +50,8 @@ would race; a sequence here spans at most 4 positions. Prefill chunks with long 
 of this scenario (the production caller must filter them with `write_indices`, which this task does not model).
 
 Per token the operator moves about 195 KB (two partials 131 KB read, `q_out` 65 KB written, about 3 KB for kv,
-the ring-buffer cell and the cos/sin rows), so 256 tokens take about 15 us (50 MB / 4.5e12 B/s + 4 us) and
-32768 tokens about 1.5 ms (a 128x span). Smaller batches are correctness-only (1, 3, 17 and 100 are the boundary
+the ring-buffer cell and the cos/sin rows), so 256 tokens move 50 MB; the performance cases run
+to 32768 tokens (a 128x span). Smaller batches are correctness-only (1, 3, 17 and 100 are the boundary
 cases; 3 and 1000 also leave a partial last sequence).
 
 ## Comparison

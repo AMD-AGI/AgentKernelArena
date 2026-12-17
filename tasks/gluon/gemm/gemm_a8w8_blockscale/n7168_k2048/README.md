@@ -88,11 +88,9 @@ Provenance: `ROCm/aiter` at `652f2d4b768239aefd515c929e84817681ff598d`, MIT; `ba
 file's history starts with AITER commits ("Add Gluon Blockscale A8W8 GEMM"); neither the file nor its directory
 records a third-party origin.
 
-## Estimated timing
+## Work per case
 
-Roofline estimate (fp8 2e15 flop/s, 4.5e12 B/s, 4 us fixed): `m = 512` is 1.5e10 flop = 7.5 us + 4 us, about 11.5 us;
-`m = 65536` is 1.9e12 flop, about 1 ms (it writes 0.94 GB of bfloat16). The real kernel is
-slower than the roofline.
+`m = 512` is 1.5e10 flop; `m = 65536` is 1.9e12 flop and writes 0.94 GB of bfloat16.
 
 ## Notes
 

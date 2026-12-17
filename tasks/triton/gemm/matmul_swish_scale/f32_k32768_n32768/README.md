@@ -24,8 +24,8 @@ fan-in. `scaling_factor` is a scalar input with the module's value 2.0.
 
 KernelBench's `get_inputs` sweep is batch 32 to 512 (16x). The performance cases extend it down to a
 single row so that they span 512x: batch 1, 4, 16, 32, 64, 128, 256 and 512. Every batch reads the whole
-4 GiB float32 weight (about 1 ms at 4.5 TB/s), so even one row is far above the 10 us floor; from about
-64 rows on, the float32 MFMA rate limits (1.1 TFLOP at batch 512). Batches 3, 100 and 1000 are
+4 GiB float32 weight, so even one row is far above the 10 us floor; from about
+64 rows on, the float32 matrix work dominates (1.1 TFLOP at batch 512). Batches 3, 100 and 1000 are
 correctness-only: an odd batch, a batch that is not a multiple of 16 and partial last row tiles (the
 minimum, 1, is a performance case).
 

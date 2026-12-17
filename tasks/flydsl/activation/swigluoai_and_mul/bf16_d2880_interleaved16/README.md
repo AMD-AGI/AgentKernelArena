@@ -46,10 +46,9 @@ FlyDSL 0.3.2 adaptation: in buffer_ops.buffer_load and buffer_store the cache-po
 ## Workloads
 
 Rows are tokens x top-4: 2048 to 262144 rows (512 to 65536 tokens, 128x span) are performance cases. Each row moves
-11520 B in and 5760 B out (17280 B), so 2048 rows are 35 MB: 7.9 us at 4.5 TB/s plus the 4 us fixed cost, about
-12 us; 262144 rows are 4.5 GB, about 1.0 ms. Smaller row counts are correctness-only: 1 (axis minimum), 3, 17 (not a
-multiple of 16), 48 and 1000 (not a power of two). The kernel's scalar word loads make it slower than the
-bandwidth estimate, so the 10 us floor should hold with margin.
+11520 B in and 5760 B out (17280 B), so 2048 rows are 35 MB and 262144 rows are 4.5 GB. Smaller row counts are
+correctness-only: 1 (axis minimum), 3, 17 (not a multiple of 16), 48 and 1000 (not a power of two). The kernel
+loads scalar words, so the 10 us floor should hold with margin.
 
 Inputs are standard normal with standard deviation 3, so about 1% of the gate and 2% of the up values exceed the
 limit and both clamps matter, and the gate's sigmoid saturates over part of the range.

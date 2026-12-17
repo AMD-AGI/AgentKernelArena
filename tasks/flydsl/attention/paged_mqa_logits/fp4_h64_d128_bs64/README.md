@@ -67,11 +67,10 @@ distinct cache blocks scattered randomly over the cache. The cache is limited to
 at most 33.5 M keys, 2.3 GB) because the kernel forms byte offsets in 32 bits (`block * 4096` below 2^31); the
 declared corner (256, 131072) is exactly that limit.
 
-Performance cases (9) span 524288 to 67108864 in `batch_size * next_n * ctx` (128x). Estimated baseline time per
-case, from the bytes the kernel streams (68 bytes per key, re-read for every `next_n` row) plus the logits prefill,
-at 4.5 TB/s plus 4 us: about 11 us for the smallest (4 sequences at 128k) and 0.9 ms for the largest (256 sequences
-at 128k with a draft token). The smallest case is close to the 10 us floor. Tiny
-and single-sequence shapes (one 128k sequence, about 6 us) are correctness-only. Boundary correctness cases: the
+Performance cases (9) span 524288 to 67108864 in `batch_size * next_n * ctx` (128x). The kernel streams 68 bytes per key,
+re-read for every `next_n` row, and prefills the logits. The smallest case is 4 sequences at 128k and the largest
+256 sequences at 128k with a draft token. The smallest case is close to the 10 us floor. Tiny
+and single-sequence shapes (one 128k sequence) are correctness-only. Boundary correctness cases: the
 axis minimum (`b1_n1_c128`), a non-power-of-two batch (`b3_n2_c1000`) and contexts that are not multiples of 16
 (777, 1000, 4097).
 

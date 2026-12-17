@@ -83,8 +83,8 @@ uses 128 x 128 x 32 with 8 warps, all with 2 stages and `matrix_instr_nonkdim=16
 Inductor does when every operand has fewer than 2^31 elements (always true up to the declared maximum m of
 16384). `baseline/LICENSE` is the PyTorch BSD-3-Clause license.
 
-**GPU risks (not yet run).** The per-range configs were not autotuned on MI355X, so the baseline may be well
-below the float32 matrix peak, most likely at the range boundaries. The 4 u and 16 u output-shift controls
+**GPU risks (not yet run).** The per-range configs were not autotuned on MI355X.
+The 4 u and 16 u output-shift controls
 are rejected by the bias test, not elementwise; that relies on the MI355X float32 MFMA accumulation
 rounding to nearest (unbiased), as modelled. If it truncated instead, the baseline's own mean error would
 let a shifted result through the bias test's fallback. The violation rates above assume one rounding per

@@ -93,9 +93,8 @@ non-power-of-two boundary; rows 8 is the minimum). Five compiled widths (8, 16, 
 cases on the one var axis need four distinct widths, and the non-power-of-two boundary a fifth, more than the
 two to three the 10-minute budget guidance asks for.
 
-Estimated baseline time per rank (the 209 MB of weights a rank stream once: the kernel projection 33.6 MB, gate
-/ up 117 MB, down 58.7 MB, at ~5 TB/s, plus ~15 us for the seven mailbox hops): r8 ~57 us, r16 ~58 us, r32
-~60 us, r64 ~65 us (the work is weight-bound: the rows add little).
+Work of the baseline per rank: the 209 MB of weights a rank stream once (the kernel projection 33.6 MB, gate
+/ up 117 MB, down 58.7 MB) and seven mailbox hops. The work is weight-bound: the rows add little.
 
 ## Comparison
 

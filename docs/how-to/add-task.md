@@ -207,7 +207,7 @@ value before every call.
 Use the default unless the operator needs another rule; the QA auditor reports
 every departure as a warning that README.md must justify. `k` stays within
 `[1, 8]`; `max_violation_fraction` within `[0, 0.01]`. Tune them per task, never
-globally. Elements admitted by `max_violation_fraction` must still lie within 16 times the bound, so it absorbs accumulation-order outliers, not skipped or zeroed elements. `element_order: any_in_full_rows` compares sorted rows (top-k ids with
+globally. Elements admitted by `max_violation_fraction` must still lie within 16 times the bound, so it absorbs accumulation-order outliers, not skipped or zeroed elements. A fraction admits whole elements, `floor(fraction x elements)` of each output, so a case with fewer than `1 / fraction` elements admits none. When the baseline's own repeated runs differ (atomics, nondeterministic reduction order), size the fraction for the smallest checked output: the evaluator checks every call of every timed sample, so an outlier that a single comparison rarely shows fails many evaluations. `element_order: any_in_full_rows` compares sorted rows (top-k ids with
 ties).
 
 #### Decoded packed outputs
@@ -584,7 +584,8 @@ little room and a task with much room are scored on one scale.
   - `bound_us`: a hard lower bound, `0 < bound_us <= estimate_us`. No correct
     kernel is faster: it is the largest of the launch overhead, the bytes the
     operator must move at the memory bandwidth, and its useful arithmetic at
-    the best rate.
+    the best rate. Both rates are the datasheet's peaks, not measured ones: a
+    kernel can pass a rate that another kernel was measured at.
   - `data_dependent: true` marks a case whose work depends on the generated
     input values (routing, lengths, sparsity). Its times describe typical
     inputs and the evaluation draws its own, so a time under the bound is not
@@ -610,7 +611,18 @@ roofline record it scores 0 with a `framework_error`.
 
 Every other file of the package is copied into the workspace. Do not state the
 roofline's times, or figures they follow from, in `README.md`, `task.yaml`,
-`workloads.json` or the sources.
+`workloads.json`, `workload_evidence.json` or the sources. A rate of the
+device is such a figure (a bandwidth in TB/s, an arithmetic rate in TFLOP/s),
+a measured one included: the estimate is the operator's work at the rates the
+device sustains. Give the work of a case and measured times instead; an
+estimate of a case's time that equals a time of the roofline at the digits it
+is written with is refused as well. Where a
+measured time happens to agree with a time of the roofline to four digits, or
+two measured times each to three (both ends of a range such as `13.6 to 15.4
+us` count), record the passage of the README that reports it, with its source,
+in `MEASURED` of `tests/test_task_readmes_hide_roofline.py` instead of
+rounding it. Neither check reads that passage; the same figure anywhere else
+in the README is still refused.
 
 How far this holds depends on the [agent sandbox](agents.md#agent-sandbox). A
 confined agent cannot open the repository checkout, so it reads neither the

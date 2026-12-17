@@ -45,9 +45,9 @@ the baseline gathers keys with 32-bit offsets (`block * 132` must stay below 2^3
 and the largest case holds `batch_size * ctx` = 14.7 M of them (1.9 GB).
 
 Performance cases (9) span 229376 to 29360128 in `batch_size * next_n * ctx` (128x), from two 112k-token
-sequences to 128 sequences at 112k with a draft token. Estimated baseline time per case, from the bytes the
-kernel streams (every `next_n` row reads the keys again) plus the logits prefill, at 4.5 TB/s plus 4 us: about
-10 us for the smallest and 0.75 ms for the largest. The smallest case is close to the 10 us floor. Single-token, tiny and single-sequence shapes (for example one 112k-token sequence, about 8 us)
+sequences to 128 sequences at 112k with a draft token. The
+kernel streams the keys again for every `next_n` row and prefills the logits.
+The smallest case is close to the 10 us floor. Single-token, tiny and single-sequence shapes (for example one 112k-token sequence)
 are correctness-only. Boundary correctness cases: the axis minimum (`b1_n1_c128`), a non-power-of-two batch
 (`b3_n2_c1000`) and contexts that are not multiples of 16 (777, 1000, 4097).
 

@@ -71,9 +71,8 @@ None: the vendored FlyDSL is the version of the evaluation image, and `conv3d_im
 
 Cases are decoding steps of the VAE at the latent maps above: one new frame (depth 3) at 32 x 32 (tile), 60 x 104, 90 x
 160, and at twice those maps 120 x 208 and 180 x 320; and a whole 21-latent clip (depth 23) at 60 x 104 and 90 x 160.
-Estimated baseline time (dense bf16 flops 2 * 384 * 10368 * `npq` / 1.0e15 plus 4 us): 12 us for the smallest case (32 x
-32, 1024 output pixels) and 2.4 ms for the largest (302400 pixels), 108x in `d * h * w` (the product of the var axes:
-3072 .. 331200). Correctness-only cases: depth 3 and 8 x 8 (the axis minimum, estimated about 4.5 us), 4 x 17 x 19, 5 x 30
+The performance cases run from 32 x 32 (1024 output pixels) to 302400 pixels, 108x in `d * h * w` (the product of the var axes:
+3072 .. 331200). Correctness-only cases: depth 3 and 8 x 8 (the axis minimum), 4 x 17 x 19, 5 x 30
 x 53, 3 x 45 x 80 (360p latent map) and 7 x 33 x 40 (odd and unaligned extents, which exercise the kernel's M and N tail
 masks). The largest case needs a 254 MB input, a 232 MB bf16 output and about 1.9 GB for the float64 reference output
 (and 2 GB for the float64 input copy).
@@ -81,7 +80,7 @@ masks). The largest case needs a 254 MB input, a 232 MB bf16 output and about 1.
 ## Kernel notes
 
 The smallest performance case (1024 output pixels) fills only 24 of the 256 CUs
-with 128 x 128 tiles and is estimated near 12 us from the roofline; the actual kernel is likely slower. The conv kernel first compiles per shape (each case has its own extents), so
+with 128 x 128 tiles. The conv kernel first compiles per shape (each case has its own extents), so
 the correctness phase precedes timing; compile time grows with the number of cases (12). The transpose scratch
 (`n * d * h * w * c` bf16) is allocated in `run()` on each call. Weight rows are `27 * 384 = 10368` elements, so
 `crs % 32 == 0` and the K loop has no masked tail.

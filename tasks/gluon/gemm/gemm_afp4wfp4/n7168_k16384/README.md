@@ -23,8 +23,8 @@ microscaling: e2m1 values, e8m0 scale per 32 values) is the operator's own, appl
 layer shape of the model (AITER's MXFP4 GEMM tests use other 7168-wide shapes, for example N = 7168, K = 4608, which
 the Triton scenario of this operator uses; this scenario picks the layer whose dimensions are public config fields).
 
-`m` is the token count of the call. The fp4 weight is 58.7 MB, so reading it alone takes about 13 us on the
-roofline model; decode-sized batches are therefore real performance cases (the first has `m = 16`), and the span runs
+`m` is the token count of the call. The fp4 weight is 58.7 MB, large enough that decode-sized batches
+are real performance cases (the first has `m = 16`), and the span runs
 to very large batched prefills: 10 performance cases from `m = 16` to `m = 65536` (4096x). The largest case writes a
 940 MB output; its float64 reference output is 3.8 GB. Correctness-only cases: `m = 1` (axis minimum),
 `m = 3` (not a power of two), `m = 17, 100, 129, 257, 1000` (not multiples of 16 and above 16; 129 and 257 straddle
@@ -49,11 +49,10 @@ as `baseline/LICENSE`; `pid_preprocessing.py` keeps its upstream header (`SPDX-L
 `Copyright (C) 2024-2026, Advanced Micro Devices, Inc. All rights reserved.`). The file's history starts with the AITER
 commit "gluon gemm_afp4wfp4"; neither the file nor its directory records a third-party origin.
 
-## Estimated timing
+## Work per case
 
-Roofline estimate (fp4 4e15 flop/s, 4.5e12 B/s, 4 us fixed): `m = 16` is bound by the weight read, 13 us + 4 us, about
-17 us; `m = 65536` is 1.5e13 flop, about 3.8 ms. The 256x256 tile makes the real kernel slower than the roofline at
-small `m` (28 tiles for 256 compute units, each padded to 256 rows).
+`m = 16` is dominated by the weight read; `m = 65536` is 1.5e13 flop. At small `m` the 256x256 tile gives 28 tiles
+for 256 compute units, each padded to 256 rows.
 
 ## Notes
 

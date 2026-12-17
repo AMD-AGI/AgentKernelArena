@@ -18,7 +18,7 @@ square outputs of the original cases cannot give the required 100x span: with n 
 alone writes 17 GB, more than the evaluator can hold with its float64 references and comparison temporaries.
 With n fixed, the KernelBench tall sides 8192, 16384, 32768 and 65536 are all timed, the 16384 case being
 the original case_1 exactly (the 32768 cases had k = 32 and 64 there). The smallest timed case is sized for
-the floor: 42 MB of writes, about 13 us by the bytes / 4.5 TB/s + 4 us estimate. Correctness-only boundary
+the floor: 42 MB of writes. Correctness-only boundary
 shapes: 1 (the axis minimum), 3 (not a power of two), 100 (not a multiple of 16) and 5000 (a partial last
 row tile). Inputs keep KernelBench's `torch.rand` distribution, uniform on [0, 1).
 
@@ -62,8 +62,8 @@ turns BLOCK_K into 16 = k: one k step per tile (and 16-row tiles for the m < 16 
 int32, as Inductor does when every operand has fewer than 2^31 elements (the largest output, 65536 x 16384,
 has 2^30). `baseline/LICENSE` is the PyTorch BSD-3-Clause license.
 
-**GPU risks (not yet run).** The timing floor of the smallest case: `m640` writes 42 MB, estimated at about
-13 us, but if the MI355X memory-side cache absorbs those writes faster than HBM bandwidth it can fall below
+**GPU risks (not yet run).** The timing floor of the smallest case: `m640` writes 42 MB;
+if the MI355X memory-side cache absorbs those writes it can fall below
 10 us, and a larger smallest case would break the 100x span (the largest case is already at the memory the
 comparison can hold). The 4.3 GB `m65536` output needs about 150 GB of device memory for its two float64
 references, the baseline copies and the comparison temporaries. The fixed config was not autotuned on

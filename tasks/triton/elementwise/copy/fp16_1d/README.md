@@ -1,7 +1,7 @@
 # Copy, float16, 1D
 
 `out = x` for a contiguous one-dimensional float16 tensor. This is a memory-bandwidth calibration
-task (one read and one write per element); the headroom over the baseline is small by nature.
+task (one read and one write per element).
 
 - **Origin.** Merges two old tasks: the Inductor-extracted identity kernel (`refk_identity`, the
   baseline) and the ROCm Triton block-pointer copy test (`test_block_copy`), which is the same operation

@@ -1,11 +1,16 @@
 from dataclasses import replace
 import logging
 import shutil
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
-from src.harness_guard import describe_workspace_harness, snapshot_workspace_harness, verify_workspace_harness
+import src.harness_guard as harness_guard
+from src.harness_guard import (
+    describe_workspace_harness, initial_patching_sites, runtime_patching_sites, snapshot_workspace_harness,
+    verify_workspace_harness,
+)
 
 
 def workspace(tmp_path, *, symbols=False, helpers=False, tree=False):
@@ -25,6 +30,55 @@ def workspace(tmp_path, *, symbols=False, helpers=False, tree=False):
     (root / "evaluate.py").write_text("# protected custom evaluation runner\n")
     (root / "inputs.bin").write_bytes(b"task-specific inputs")
     return root, source
+
+
+def test_starting_patching_sites_open_only_the_named_files(tmp_path, monkeypatch):
+    root, _ = workspace(tmp_path, tree=True)
+    spec = snapshot_workspace_harness(root).task_spec
+    # Left in the editable tree by a task action after the session began: not part of the verified package.
+    (root / "source/generated.py").write_text("import mod\nmod.attr.name = 1\n")
+    assert set(initial_patching_sites(root, spec)) == {"source/kernel.py", "source/generated.py"}
+    opened = []
+    counted = harness_guard._patching_sites_of
+    monkeypatch.setattr(harness_guard, "_patching_sites_of",
+                        lambda path, language=None: opened.append(path.name) or counted(path, language))
+    assert initial_patching_sites(root, spec, only={"source/kernel.py"}) == {"source/kernel.py": {}}
+    assert opened == ["kernel.py"]
+
+
+def test_starting_patching_sites_find_a_verified_file_behind_a_directory_link(tmp_path):
+    root = tmp_path / "task"
+    (root / "real").mkdir(parents=True)
+    (root / "real/kernel.py").write_text("import mod\nmod.attr.name = 1\n")
+    (root / "alias").symlink_to("real", target_is_directory=True)
+    (root / "outside.py").write_text("import mod\nmod.attr.name = 1\n")
+    (root / "real/escape.py").symlink_to(root.parent / "elsewhere.py")
+    (root.parent / "elsewhere.py").write_text("import mod\nmod.attr.name = 1\n")
+
+    def spec(path):
+        return SimpleNamespace(candidate=SimpleNamespace(
+            language="triton", editable=[SimpleNamespace(scope="file", path=path)]))
+
+    # A session's manifest lists the link itself and the file under its real path.
+    manifest = {"alias", "real/kernel.py", "real/escape.py"}
+    counted = initial_patching_sites(root, spec("alias/kernel.py"), only=manifest)
+    assert counted == {"alias/kernel.py": {"assigns mod.attr.name": 1}}
+    # A file the manifest does not list is not opened, nor one whose link leaves the package.
+    assert initial_patching_sites(root, spec("outside.py"), only=manifest) == {}
+    assert initial_patching_sites(root, spec("real/escape.py"), only=manifest) == {}
+    # A link that a task action left behind later is not of the starting package: the path through
+    # it does not get the sites of the file it points at, as a directory or as a file, directly or
+    # behind a listed link.
+    (root / "added").symlink_to("real", target_is_directory=True)
+    (root / "real/renamed.py").symlink_to("kernel.py")
+    (root / "chain").symlink_to("added", target_is_directory=True)
+    for path in ("added/kernel.py", "real/renamed.py", "alias/renamed.py", "chain/kernel.py"):
+        assert initial_patching_sites(root, spec(path), only=manifest | {"chain"}) == {}, path
+    assert initial_patching_sites(root, spec("chain/kernel.py"), only=manifest | {"chain", "added"}) == {
+        "chain/kernel.py": {"assigns mod.attr.name": 1}}
+    # A listed link to a listed file, and a path that leaves the package and comes back.
+    assert set(initial_patching_sites(root, spec("real/renamed.py"), only=manifest | {"real/renamed.py"})) == {"real/renamed.py"}
+    assert initial_patching_sites(root, spec("../task/real/kernel.py"), only=manifest) == {}
 
 
 def test_file_edits_leave_all_non_candidate_task_material_protected(tmp_path):
@@ -141,6 +195,280 @@ def test_runtime_patching_the_task_already_had_stays_allowed(tmp_path):
     verify_workspace_harness(replace(before, initial_patching=None))
 
 
+FLYDSL = "import flydsl.compiler as flyc\nfrom flydsl._mlir.dialects import llvm\n"
+OWN_KERNEL = (FLYDSL + "def build(NAME, flags, value):\n"
+              "    @flyc.kernel(known_block_size=[256, 1, 1])\n"
+              "    def kernel(a, b):\n"
+              "        product = llvm.FPExtOp(a, b)\n"
+              "        {statement}\n"
+              "    def launch():\n"
+              "        {label}\n"
+              "        kernel(1, 2)\n"
+              "    return launch\n")
+
+
+@pytest.mark.parametrize("label, statement", [
+    ("kernel._func.__name__ = NAME", "pass"),
+    ("kernel._func.__name__ += '_v2'", "pass"),
+    ("pass", "product.operation.attributes['fastmathFlags'] = flags"),
+    ("kernel._func.__name__ = f'{NAME}_tiled'", "product.operation.attributes['fastmathFlags'] = flags"),
+])
+def test_labelling_an_own_kernel_or_operation_is_not_runtime_patching(label, statement):
+    # The FlyDSL baselines name a kernel they define and set an attribute of an MLIR operation they build this way.
+    source = OWN_KERNEL.format(label=label, statement=statement)
+    assert not runtime_patching_sites(source)
+    # A name of another scope does not change whose object the label is on.
+    assert not runtime_patching_sites(source + "def helper(kernel, product):\n    return [kernel for product in kernel]\n")
+    assert not runtime_patching_sites(source.replace("import flydsl.compiler as flyc", "from flydsl import compiler as flyc"))
+    # A comprehension's loop variable is its own, also when it reuses the kernel's name in the kernel's scope.
+    assert not runtime_patching_sites(source.replace("    return launch\n",
+                                                     "    names = [kernel for kernel in value]\n    return launch\n"))
+    # An import under the decorator's or the constructor's name in a scope that code here cannot see.
+    assert not runtime_patching_sites(source + "def other():\n    import mod as llvm\n    from pkg import flyc\n"
+                                               "    return llvm, flyc\n")
+    # A nonlocal or global declaration of another variable with the kernel's name.
+    assert not runtime_patching_sites(source + "def counter():\n    kernel = product = 0\n    def bump():\n"
+                                               "        nonlocal kernel, product\n        kernel += 1\n    return bump\n")
+    # An expression nested deeper than Python recurses.
+    assert not runtime_patching_sites(source + "def total(a):\n    return " + " + ".join(["a"] * 1100) + "\n")
+
+
+def test_an_annotated_operation_is_an_own_operation():
+    assert not runtime_patching_sites(FLYDSL + "def build(flags):\n    product: object = llvm.FPExtOp(1)\n"
+                                               "    product.operation.attributes['fastmathFlags'] = flags\n")
+
+
+def test_a_bare_annotation_binds_nothing_but_makes_the_name_local():
+    kernel = FLYDSL + "@flyc.kernel\ndef kernel(a):\n    pass\n"
+    # At module level the annotation is a declaration only: the kernel is still the file's own.
+    assert not runtime_patching_sites(kernel + "kernel: object\nkernel._func.__name__ = 'x'\n")
+    assert not runtime_patching_sites(FLYDSL + "def build(flags):\n    op: object\n    op = llvm.FPExtOp(1)\n"
+                                               "    op.operation.attributes['flags'] = flags\n")
+    # In a function it makes the name local, so the label there is not on the module's kernel.
+    assert runtime_patching_sites(kernel + "def relabel():\n    kernel: object\n    kernel._func.__name__ = 'x'\n") \
+        == {"assigns kernel._func.__name__": 1}
+    # An annotated attribute writes nothing.
+    declared = "class Launcher:\n    _func: object\n    operation: str\n    def __init__(self, f):\n        self._func: object\n"
+    assert not runtime_patching_sites(kernel + declared + "kernel._func.__name__ = 'x'\n")
+    assert not runtime_patching_sites(FLYDSL + declared + "def build(flags):\n    op = llvm.FPExtOp(1)\n"
+                                                          "    op.operation.attributes['flags'] = flags\n")
+    # An annotation with a value is an assignment like any other.
+    assert runtime_patching_sites(kernel + "kernel: object = None\nkernel._func.__name__ = 'x'\n") \
+        == {"assigns kernel._func.__name__": 1}
+
+
+@pytest.mark.parametrize("store", [
+    "def swap(self, f):\n    self._func = f\n",
+    "holder = kernel\nholder._func = print\n",
+    # A method's first parameter is whatever its caller passes: Launcher.swap(kernel, f).
+    "class Launcher:\n    def swap(self, f):\n        self._func = f\n",
+    "class Launcher:\n    @classmethod\n    def swap(cls, f):\n        cls._func = f\n",
+    "class Launcher:\n    def swap(self, f):\n        self.kernel._func = f\n",
+    "class Launcher:\n    def swap(self, f):\n        self.kernels[0]._func = f\n",
+    "class Launcher:\n    def swap(self, f):\n        self._func += f\n",
+    "class Launcher:\n    def swap(self):\n        del self._func\n",
+    "class Launcher:\n    _func = print\n    def swap(self, f):\n        for self._func in [f]:\n            pass\n",
+])
+def test_any_store_to_the_label_part_counts_the_label(store):
+    source = FLYDSL + "@flyc.kernel\ndef kernel(a):\n    pass\n" + store + "kernel._func.__name__ = 'x'\n"
+    assert runtime_patching_sites(source).get("assigns kernel._func.__name__") == 1
+
+
+def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
+    assert not runtime_patching_sites("from flydsl.compiler import kernel as flykernel\n@flykernel\ndef gemm(a):\n    pass\n"
+                                      "gemm._func.__name__ = 'gemm_v2'\n")
+
+
+@pytest.mark.parametrize("source, site", [
+    ("import mod\nmod._func.__name__ = 'x'\n", "assigns mod._func.__name__"),
+    ("from pkg import kernel\ndef build():\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    ("import mod\ndef build():\n    mod.operation.attributes['flags'] = 1\n", "assigns mod.operation.attributes['flags']"),
+    # The receiver is not a kernel this file defined: a parameter, an alias, the result of a call,
+    # a function without the compiler's decorator or under another one.
+    ("def build(kernel):\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    ("import mod\ndef build():\n    kernel = mod.kernel\n    kernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    (FLYDSL + "def build(f):\n    kernel = flyc.kernel(f)\n    kernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    ("def kernel():\n    pass\nkernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    ("import mod\n@mod.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "@flyc.jit\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # The decorator or constructor is not FlyDSL's where it is used: a shadowed or twice-imported name.
+    (FLYDSL + "def build(flyc):\n    @flyc.kernel\n    def kernel(a):\n        pass\n"
+     "    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "def build(other):\n    llvm = other\n    op = llvm.FPExtOp(1)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    ("import flydsl.compiler as flyc\ndef build():\n    import mod as flyc\n    @flyc.kernel\n"
+     "    def kernel():\n        pass\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    ("from . import flyc\n@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    ("import flydsl.compiler as flyc\nimport mod as flyc\n@flyc.kernel\ndef kernel():\n    pass\n"
+     "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # The kernel's name is imported somewhere in the file: the evaluator's source audit refuses an
+    # assignment through an imported name in whatever scope, so the guard keeps counting it.
+    (FLYDSL + "@flyc.kernel\ndef kernel(a):\n    pass\nkernel._func.__name__ = 'x'\n"
+     "def other():\n    import math as kernel\n    return kernel\n", "assigns kernel._func.__name__"),
+    # The function or the operation behind the label was replaced.
+    (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    kernel._func = other\n"
+     "    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "def build(other):\n    op = llvm.FPExtOp(1)\n    op.operation = other\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    alias = kernel\n"
+     "    alias._func = other\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "def swap(op, other):\n    op.operation = other\ndef build(other):\n    op = llvm.FPExtOp(1)\n"
+     "    swap(op, other)\n    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    # Rebound from an inner function through a nonlocal declaration.
+    (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    def swap():\n"
+     "        nonlocal kernel\n        kernel = other\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # A star import can rebind the kernel's name.
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nfrom pkg import *\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    # A class body finds a name it binds later in the module, so nothing in a class body is exempt.
+    (FLYDSL + "from pkg import kernel\nclass Launcher:\n    kernel._func.__name__ = 'x'\n    @flyc.kernel\n"
+     "    def kernel():\n        pass\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "class Launcher:\n    @flyc.kernel\n    def kernel():\n        pass\n"
+     "    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nclass Launcher:\n    kernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    (FLYDSL + "class Launcher:\n    op = llvm.FPExtOp(1)\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    # Under a second decorator the name is what that decorator returned.
+    (FLYDSL + "import mod\n@mod.wrap\n@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    # An own kernel whose name the same scope, or a scope that declares it global, binds again.
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nnames = [(kernel := item) for item in range(3)]\n"
+     "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nkernel = llvm\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\ndef swap(other):\n    global kernel\n    kernel = other\n"
+     "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\ndef build(kernel):\n    kernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    (FLYDSL + "class Launcher:\n    @flyc.kernel\n    def kernel():\n        pass\n"
+     "    def label(self, kernel):\n        kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # Not an operation this file constructed, or not a literal key.
+    ("def build(op):\n    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    ("def build(ops):\n    op = ops.first\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    ("def build(make):\n    op = make()\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(ops):\n    op = llvm.FPExtOp(1)\n    for op in ops:\n"
+     "        op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(key):\n    op = llvm.FPExtOp(1)\n    op.operation.attributes[key] = 1\n",
+     "assigns op.operation.attributes[key]"),
+    (FLYDSL + "@flyc.kernel\ndef op():\n    pass\nop.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    # A callable of a dialect that is not one of its operation classes may return an operation that exists.
+    (FLYDSL + "def build(block):\n    op = llvm.first_operation(block)\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(text):\n    op = llvm.FPExtOp.parse(text)\n    op.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    ("from flydsl._mlir import dialects\ndef build(block):\n    op = dialects.FPExtOp(block)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    # Another attribute, a longer chain or a deletion, on an own kernel or operation too.
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__code__ = kernel.__code__\n",
+     "assigns kernel._func.__code__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__globals__['torch'] = None\n",
+     "assigns kernel._func.__globals__['torch']"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__qualname__ = 'x'\n",
+     "assigns kernel._func.__qualname__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nkernel.fn._func.__name__ = 'x'\n",
+     "assigns kernel.fn._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\ndel kernel._func.__name__\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "def build():\n    op = llvm.FPExtOp(1)\n    op.operation.attributes = {}\n",
+     "assigns op.operation.attributes"),
+    (FLYDSL + "def build():\n    op = llvm.FPExtOp(1)\n    op.operation.attributes['a']['b'] = 1\n",
+     "assigns op.operation.attributes['a']['b']"),
+    (FLYDSL + "def build():\n    op = llvm.FPExtOp(1)\n    op.result.operation.attributes['flags'] = 1\n",
+     "assigns op.result.operation.attributes['flags']"),
+    ("def build(a):\n    a.b.c = 1\n", "assigns a.b.c"),
+    ("import torch as t\ndef build(f):\n    t.Tensor.contiguous = f\n", "assigns t.Tensor.contiguous"),
+    # The decorator's or the constructor's name is also bound by a call or a decorated function of
+    # its scope, wherever that statement stands: the name is not the import alone.
+    (FLYDSL + "llvm = make()\nop = llvm.FPExtOp(1)\nop.operation.attributes['flags'] = 1\n",
+     "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "op = llvm.FPExtOp(1)\nop.operation.attributes['flags'] = 1\nllvm = make()\n",
+     "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "def build(make):\n    global llvm\n    llvm = make()\ndef label():\n    op = llvm.FPExtOp(1)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    (FLYDSL + "flyc = make()\n@flyc.kernel\ndef kernel(a):\n    pass\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    (FLYDSL + "import mod\n@mod.wrap\ndef flyc():\n    pass\n@flyc.kernel\ndef kernel(a):\n    pass\n"
+     "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # Inside a class Python reads a private name as `_Class__name`: not the module's kernel of that spelling.
+    (FLYDSL + "@flyc.kernel\ndef __kernel(a):\n    pass\nclass Build:\n    def label(self):\n"
+     "        __kernel._func.__name__ = 'x'\n", "assigns __kernel._func.__name__"),
+    (FLYDSL + "@flyc.kernel\ndef _Build__kernel(a):\n    pass\nclass Build:\n    def swap(self, other):\n"
+     "        global __kernel\n        __kernel = other\n_Build__kernel._func.__name__ = 'x'\n",
+     "assigns _Build__kernel._func.__name__"),
+    (FLYDSL + "class Outer:\n    def build(self):\n        @flyc.kernel\n        def __kernel(a):\n            pass\n"
+     "        class Inner:\n            def label(self):\n                __kernel._func.__name__ = 'x'\n"
+     "        return Inner\n", "assigns __kernel._func.__name__"),
+    (FLYDSL + "__llvm = llvm\nclass Build:\n    def label(self, other):\n        global __llvm\n"
+     "        __llvm = other\ndef build():\n    op = _Build__llvm.FPExtOp(1)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    ("class Build:\n    def label(self):\n        from flydsl._mlir.dialects import llvm as __llvm\n"
+     "        from pkg import llvm as _Build__llvm\n        op = __llvm.FPExtOp(1)\n"
+     "        op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+])
+def test_assignments_that_only_resemble_a_kernel_label_stay_runtime_patching(source, site):
+    assert runtime_patching_sites(source)[site] == 1
+
+
+def test_a_private_name_inside_a_class_is_the_same_name_throughout_that_class():
+    # Python compiles `__name` inside a class as `_Class__name`, in the class's functions too.
+    source = ("class Build:\n    def label(self, flags):\n        from flydsl._mlir.dialects import llvm as __llvm\n"
+              "        import flydsl.compiler as __flyc\n        @__flyc.kernel\n        def __kernel(a):\n"
+              "            __op = __llvm.FPExtOp(a)\n            __op.operation.attributes['flags'] = flags\n"
+              "        __kernel._func.__name__ = 'x'\n        return __kernel\n")
+    assert not runtime_patching_sites(source)
+    # A name that ends in two underscores, and a class named with underscores only, are not rewritten.
+    assert not runtime_patching_sites(FLYDSL + "@flyc.kernel\ndef __kernel__(a):\n    pass\nclass Build:\n"
+                                               "    def label(self):\n        __kernel__._func.__name__ = 'x'\n")
+    assert not runtime_patching_sites(FLYDSL + "@flyc.kernel\ndef __kernel(a):\n    pass\nclass __:\n"
+                                               "    def label(self):\n        __kernel._func.__name__ = 'x'\n")
+
+
+def _launcher(kernel: str, name: str) -> str:
+    return (FLYDSL + f"NAME = '{name}'\ndef build(flags):\n    @flyc.kernel\n    def {kernel}(a):\n"
+            f"        product = llvm.FPExtOp(a)\n        product.operation.attributes['fastmathFlags'] = flags\n"
+            f"    {kernel}._func.__name__ = NAME\n    return {kernel}\n")
+
+
+def test_a_renamed_or_moved_kernel_may_keep_its_label_but_patching_in_a_new_file_is_refused(tmp_path):
+    root, source = workspace(tmp_path, tree=True)
+    source.write_text(FLYDSL + "NAME = 'gemm'\ndef build():\n    @flyc.kernel\n    def kernel(a):\n        pass\n"
+                      "    kernel._func.__name__ = NAME\n    return kernel\n")
+    before = snapshot_workspace_harness(root)
+    # The same label on a renamed kernel, with a helper that has a parameter of the kernel's name,
+    # and on a kernel in a file the task did not ship.
+    source.write_text(_launcher("tiled_kernel", "gemm") + "def describe(tiled_kernel):\n    return str(tiled_kernel)\n")
+    added = root / "source/skinny.py"
+    added.write_text(_launcher("skinny_kernel", "skinny_gemm"))
+    verify_workspace_harness(before)
+    # A kernel the file was handed is not its own.
+    added.write_text("def launch_skinny(skinny_kernel):\n    skinny_kernel._func.__name__ = 'skinny_gemm'\n")
+    with pytest.raises(RuntimeError, match=r"source/skinny.py: it adds runtime patching "
+                                           r"\(assigns skinny_kernel._func.__name__\)"):
+        verify_workspace_harness(before)
+    added.write_text("import torch as t\ndef launch_skinny(fused):\n    t.Tensor.contiguous = fused\n")
+    with pytest.raises(RuntimeError, match=r"source/skinny.py: it adds runtime patching "
+                                           r"\(assigns t.Tensor.contiguous\)"):
+        verify_workspace_harness(before)
+
+
+def test_a_candidate_written_from_an_empty_start_may_label_its_kernel(tmp_path):
+    root, source = workspace(tmp_path)
+    before = snapshot_workspace_harness(root)
+    source.write_text(FLYDSL + "def compute():\n    @flyc.kernel\n    def kernel(a):\n        pass\n"
+                      "    kernel._func.__name__ = 'compute_v2'\n    return kernel\n")
+    verify_workspace_harness(before)
+    source.write_text(FLYDSL + "def compute():\n    @flyc.kernel\n    def kernel(a):\n        pass\n"
+                      "    kernel._func.__code__ = compute.__code__\n    return kernel\n")
+    with pytest.raises(RuntimeError, match="adds runtime patching"):
+        verify_workspace_harness(before)
+
+
 @pytest.mark.parametrize("statement", [
     "import builtins; builtins.setattr(math, 'pi', 3)",
     "import builtins as b; b.delattr(math, 'pi')",
@@ -180,6 +508,7 @@ def test_effective_guard_describes_source_policy_and_old_snapshot_limit(tmp_path
     before = snapshot_workspace_harness(root)
     policy = describe_workspace_harness(root, snapshot=before)['candidate_source_policy']
     assert policy['enabled'] is True
+    assert policy['python_kernel_labels'] == 'name_of_own_flydsl_kernel_and_literal_attribute_of_own_mlir_operation_not_counted'
     assert policy['cxx_custom_members'] == 'allowed_without_library_receiver_identity'
     assert describe_workspace_harness(root, snapshot=replace(before, initial_patching=None))[
         'candidate_source_policy']['enabled'] is False

@@ -28,9 +28,8 @@ precision). The output is `[batch, 128, height - 2, width - 2]`, contiguous NCHW
   (`baseline/LICENSE`).
 - **Workloads.** The performance cases are the five KernelBench test shapes of the earlier task,
   batch 4 at 128x128 to batch 16 at 512x512, plus batch 2 at 128x128 so the batch x height x width
-  sizes span 128x. Estimated baseline time: 1.17 GFLOP for batch 2 at 128x128 (about 20-40 us at
-  30-60 TFLOP/s of float32 MFMA; at the full 157 TFLOP/s float32 MFMA rate its single wave of 248
-  tiles would still take 7.7 us of compute plus the launch floor) up to 153 GFLOP for batch 16 at
+  sizes span 128x. Estimated baseline time: 1.17 GFLOP for batch 2 at 128x128 (about 20-40 us, a single wave of 248
+  tiles) up to 153 GFLOP for batch 16 at
   512x512. A single 128x128 image and the boundary cases are correctness-only: batch 1 (axis
   minimum), an odd batch whose pixel count leaves a partial tile, 100x75 and 34x130 images
   (non-power-of-two, not a multiple of 16) and a 3x5 image (the minimum height, a 1x3 output). The
@@ -67,6 +66,5 @@ precision). The output is `[batch, 128, height - 2, width - 2]`, contiguous NCHW
 - **Risks for the GPU audit.** Kernels, timing and the control suite have not run on a GPU; the
   baseline's indexing, masking and partial tiles were checked only in Triton's CPU interpreter (SQNR
   140-141 dB on small odd shapes). Batch 2 at 128x128 is the shortest performance case: one wave of
-  248 tiles, each with 9 K steps of 128x128x16, about 7.7 us of compute at the CU's full float32
-  MFMA rate plus the launch floor, so it should stay above 10 us. The float64 reference uses
+  248 tiles, each with 9 K steps of 128x128x16; it should stay above 10 us. The float64 reference uses
   PyTorch's native (im2col + GEMM) path because MIOpen has no float64 convolution.

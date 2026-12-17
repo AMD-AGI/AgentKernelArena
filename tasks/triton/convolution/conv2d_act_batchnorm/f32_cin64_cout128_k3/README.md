@@ -41,8 +41,7 @@ accumulation (no TF32/XF32 or other reduced precision). The output is
   elements (the declared domain stays below it). License: BSD-3-Clause (`baseline/LICENSE`).
 - **Workloads.** The performance cases are the five KernelBench test shapes of the earlier task,
   batch 16 at 64x64 to batch 64 at 128x128, plus batches 2 and 4 at 64x64 so the batch x height x
-  width sizes span 128x. Estimated baseline time: 1.13 GFLOP for batch 2 at 64x64 (about 20-40 us at
-  30-60 TFLOP/s of float32 MFMA) up to 150 GFLOP for batch 64 at 128x128. A single 64x64 image and
+  width sizes span 128x. Estimated baseline time: 1.13 GFLOP for batch 2 at 64x64 (about 20-40 us) up to 150 GFLOP for batch 64 at 128x128. A single 64x64 image and
   the boundary cases are correctness-only: batch 1 (axis minimum), an odd batch whose pixel count
   leaves a partial tile, 100x75 and 34x130 images (non-power-of-two, not a multiple of 16) and a 3x5
   image (the minimum height, a 1x3 output). The largest case holds a 268 MB input, a 520 MB output
@@ -82,6 +81,6 @@ accumulation (no TF32/XF32 or other reduced precision). The output is
   baseline's indexing, masking, partial tiles and epilogue were checked only in Triton's CPU
   interpreter (SQNR 137-138 dB on small odd shapes, with `libdevice` stood in by core ops there).
   Batch 2 at 64x64 runs only 61 tiles (fewer than the 256 CUs), each with 18 K steps of 128x128x32,
-  so even at its CU's full float32 MFMA rate (157 TFLOP/s per GPU) it takes about 30 us; the
+  so it should stay above the 10 us floor; the
   epilogue uses `triton.language.extra.libdevice` (`log1p`, `tanh`, `rsqrt`). The float64 reference
   uses PyTorch's native (im2col + GEMM) convolution because MIOpen has no float64 convolution.

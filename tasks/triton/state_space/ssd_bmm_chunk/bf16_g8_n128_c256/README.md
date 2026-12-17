@@ -18,8 +18,8 @@ chunk's length are zero.
 - **Inputs.** `C`, `B ~ N(0, 1)` in bfloat16; `inputs.py` builds the chunk boundaries of a single
   sequence (`0, 256, 512, ..., n_tokens`). Production batches also split chunks at sequence
   boundaries; that raggedness is limited here to the tail chunk.
-- **Workloads.** 4096 to 409600 tokens (100x span). Each 256-token chunk writes 2 MB (256 x 256 x 4 B x 8 groups) and reads 0.5 MB, so the smallest case (16 chunks, 40 MB) is about 13 us at
-  the bandwidth roofline. Token counts 1, 257 and 1000 (partial chunks) are correctness-only. The
+- **Workloads.** 4096 to 409600 tokens (100x span). Each 256-token chunk writes 2 MB (256 x 256 x 4 B x 8 groups) and reads 0.5 MB, so the smallest case (16 chunks) moves 40 MB.
+  Token counts 1, 257 and 1000 (partial chunks) are correctness-only. The
   largest case writes 3.3 GB and its float64 reference is 6.7 GB; the CPU pre-check skips it.
 - **Comparison.** The reference is float64 per-chunk matrix products. `out` uses `sqnr` with
   `min_db: 127`, an override of the default `baseline_relative` bound (justified below).

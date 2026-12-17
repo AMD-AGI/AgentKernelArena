@@ -31,8 +31,8 @@ same rule; `k_pe` is standard normal bfloat16.
 **Workloads.** M is the number of tokens whose compressed KV is up-projected. SGLang bounds a one-shot or chunked prefix KV by
 `SGLANG_MAX_KV_CHUNK_CAPACITY` (default 128 K tokens); the largest case here is 32768 because the float64 `k` of one case is
 `m x 24576` doubles (6.4 GB at 32768) and the comparison makes several copies. Counts from 1 to 1000 are correctness-only; performance cases run from
-128 to 32768 tokens (256x). The kernel reads a 16.8 MB weight and writes 82 KB per token. Estimated baseline time (bytes / 4.5 TB/s + fp8
-flops at 2 PFLOP/s + 4 us): M = 128 about 12 us (27 MB), M = 32768 about 0.7 ms (2.7 GB).
+128 to 32768 tokens (256x). The kernel reads a 16.8 MB weight and writes 82 KB per token. M = 128 moves 27 MB
+and M = 32768 2.7 GB.
 
 **Baseline.** AITER's Triton `_fused_gemm_a8w8_blockscale_split_cat` kernel with its reduce kernel, the launcher logic and the N = 32768,
 K = 512 gfx950 table inlined (see `provenance` in `task.yaml`; `baseline/LICENSE` is the AITER MIT license). The kernels are unchanged. Every table

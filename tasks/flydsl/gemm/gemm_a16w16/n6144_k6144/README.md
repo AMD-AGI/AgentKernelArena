@@ -25,7 +25,7 @@
   on the CPU against the kernel's static assertions (warp/tile divisibility, vector-load register counts, pipeline
   depth against k-steps, LDS size, split-K counter capacity for every `m` a row serves); hand-derived rows have
   not been compiled or timed.
-- **Workloads:** m = 1 to 131072. Timed cases are m = 1, 8, 64, 256, 1024, 2048, 4096, 16384, 65536 and 131072. AITER measures 14.6 us at m = 1 (the 75 MB weight at about 5 TB/s) and 22.9 us at m = 64, so every timed case should exceed the 10 us floor; the problem is compute-bound above m of about 1000 (2 x 6144 x 6144 FLOP per row). The largest case keeps `a` and `out` at 1.6 GB each, below the 2^31 bytes that the kernel's 32-bit buffer offsets need. Remaining sizes are correctness-only (tuned sizes, odd batches and a non-power-of-two prefill).
+- **Workloads:** m = 1 to 131072. Timed cases are m = 1, 8, 64, 256, 1024, 2048, 4096, 16384, 65536 and 131072. AITER measures 14.6 us at m = 1 (it reads the 75 MB weight) and 22.9 us at m = 64, so every timed case should exceed the 10 us floor; the problem is compute-bound above m of about 1000 (2 x 6144 x 6144 FLOP per row). The largest case keeps `a` and `out` at 1.6 GB each, below the 2^31 bytes that the kernel's 32-bit buffer offsets need. Remaining sizes are correctness-only (tuned sizes, odd batches and a non-power-of-two prefill).
 
 ## FlyDSL 0.3.2 adaptation
 
