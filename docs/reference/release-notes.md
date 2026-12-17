@@ -174,7 +174,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
   session record names one: a candidate that the earlier rules refused, such
   as the FlyDSL candidates above, is accepted by the later ones with nothing
   else changed. Post-processing an earlier run again reads that run's own
-  records, so its results never count as checked by the current policy.
+  records, so its results never count as checked by the current policy. The
+  record is the policy in force when a session began: a session resumed under
+  a later framework is checked by that one's rules and still lists the
+  earlier policy.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

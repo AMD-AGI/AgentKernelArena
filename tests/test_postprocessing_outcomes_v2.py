@@ -486,6 +486,12 @@ def test_results_checked_by_another_harness_policy_get_no_verdict(tmp_path):
     before = {key: value for key, value in one.items() if key != "harness_policies"}
     assert "harness policies not recorded in the report of run 2" in note(one, before)
     assert not [line for line in lines(one, before) if any(mark in line for mark in verdicts)]
+    # A report that lists a result's package and leaves its policy out names no policy for it.
+    for partial in ({**one, "harness_policies": {}}, {**one, "harness_policies": {"gemm/x": {}}}):
+        for run1, run2 in ((one, partial), (partial, one), (partial, partial)):
+            assert "harness policy of 1 result(s) both runs have differs or is not recorded, for example gemm/x" \
+                in note(run1, run2)
+            assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)]
 
 
 def test_a_run_without_the_task_the_other_failed_is_not_marked_as_better(tmp_path):

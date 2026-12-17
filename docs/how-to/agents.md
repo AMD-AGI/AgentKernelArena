@@ -890,7 +890,9 @@ report names no package for it), it marks no line, the speedups, pass rates
 and per-type breakdown included: every line is a sum or a rate over all
 results of a run. The same holds where a result of both runs was checked by
 another harness policy (the candidate source rules in force when its session
-began, read from the session record), or no record names it. The numbers of
+began, read from the session record; a session resumed under a later framework
+is checked by that one's rules and still lists the earlier policy), or no
+record names it. The numbers of
 both runs are still printed. A report from before the versions, packages and
 policies were recorded lists none of them; post-process that run again to
 record them. That reads the run's own records: it never makes an earlier

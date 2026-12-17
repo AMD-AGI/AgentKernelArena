@@ -245,16 +245,27 @@ def _policy_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) ->
     lists, per result, the digest of the policy its session began under. A candidate that one
     policy refuses another accepts, so the same candidate's result can change from rejected to
     accepted between two runs with nothing else changed. Results that only one run has do not
-    count here (the task packages name them). A report from before runs recorded the policies,
-    or of a run that kept no session records, cannot show which policy its results were checked
-    by.
+    count here (the task packages name them); a result that the packages list and the policies
+    leave out has no known policy. A report from before runs recorded the policies, or of a run
+    that kept no session records, cannot show which policy its results were checked by. The
+    policy is the one in force when a result's session began: a session resumed under a later
+    framework is checked by that one's rules and still lists the earlier policy.
     """
     policies1, policies2 = _recorded(run1_data, 'harness_policies'), _recorded(run2_data, 'harness_policies')
     unrecorded = [f"run {number}" for number, policies in ((1, policies1), (2, policies2)) if policies is None]
     if unrecorded:
         return [f"harness policies not recorded in the report of {' and '.join(unrecorded)}"]
-    differing = [task for task, language in _shared_results(policies1, policies2)
-                 if policies1[task][language] != policies2[task][language] or not policies1[task][language]]
+    compared = set(_shared_results(policies1, policies2))
+    packages1, packages2 = _recorded(run1_data, 'task_packages'), _recorded(run2_data, 'task_packages')
+    if packages1 is not None and packages2 is not None:
+        compared.update(_shared_results(packages1, packages2))
+
+    def policy(policies: Dict[str, Dict[str, Any]], task: str, language: str) -> Any:
+        return policies.get(task, {}).get(language)
+
+    differing = sorted(task for task, language in compared
+                       if not policy(policies1, task, language)
+                       or policy(policies1, task, language) != policy(policies2, task, language))
     if not differing:
         return []
     return [f"harness policy of {len(differing)} result(s) both runs have differs or is not recorded, "
