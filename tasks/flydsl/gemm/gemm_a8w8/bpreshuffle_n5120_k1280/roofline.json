@@ -1,10 +1,10 @@
 {
  "schema": "roofline/1",
- "version": "2026-12-10.2",
+ "version": "2026-12-17.1",
  "arch": "gfx950",
  "method": "analytical_model",
  "cases": {
-  "m512": {"estimate_us": 4.2257, "bound_us": 1.777},
+  "m512": {"estimate_us": 4.2257, "bound_us": 1.6},
   "m1024": {"estimate_us": 6.4414, "bound_us": 2.6666},
   "m2048": {"estimate_us": 10.8728, "bound_us": 5.3333},
   "m4096": {"estimate_us": 19.7355, "bound_us": 10.6666},

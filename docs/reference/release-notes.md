@@ -82,6 +82,41 @@ This topic summarizes the features available in each AgentKernelArena release. F
   with the same rule; workspaces of earlier runs do not resume. An agent that
   runs outside the [agent sandbox](../how-to/agents.md#agent-sandbox) can still
   read the task package in the checkout.
+- The hard lower bounds of 380 tasks are rebuilt; their `roofline.json` has
+  version `2026-12-17.1`. The earlier bounds charged the bytes an operator
+  must move at a measured 7.02 TB/s, and correct candidates that do the full
+  work ran below the bounds of five tasks (up to 7.55 TB/s), each raising a
+  `candidate_below_bound` alert. `bound_us` is now the largest of the launch
+  overhead, the bytes at the datasheet's 8.192 TB/s and the useful arithmetic
+  at the datasheet's peak rates. No bound rose and no `estimate_us` changed. A
+  bound enters a score only as the limit on a case that has passed its
+  estimate, so the scores of such candidates rise a little and every other
+  score is unchanged; compare scores only between results of one roofline
+  version. The package digests of these tasks change, so their earlier QA
+  reports are stale.
+- Task READMEs no longer state a roofline time or a figure it follows from.
+  The READMEs of 118 tasks gave the time of a case at the device's peak
+  bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
+  time, or said how far the baseline is from it; an agent reads the README, so
+  each of these gave away what hiding the roofline withholds. The work of a
+  case, measured baseline times and which cases are timed are kept, and a
+  test now refuses such figures. The prompt of these tasks changes: compare
+  their scores only between runs with the same text.
+- The harness guard no longer refuses a FlyDSL candidate for naming its own
+  kernel. `kernel._func.__name__ = NAME`, the line the FlyDSL GEMM and GDN
+  baselines use, was counted as added runtime patching whenever the candidate
+  renamed the kernel, moved it to another file or started from an empty
+  template, and the evaluation an agent runs in its workspace does not apply
+  the rule, so the agent could not see the refusal coming. Naming a kernel and
+  setting an attribute of an MLIR operation the candidate is building
+  (`op.operation.attributes[key] = value`) are not counted when the chain
+  starts at a local name; chains that start at an imported name, deletions and
+  every other assignment through an attribute chain still are.
+- `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`: the smallest
+  case's `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction
+  admits whole elements, and 0.0001 of the case's 4096 elements admitted
+  none, so one element outside the bound failed a correct kernel, the
+  baseline's own copy included, in about a quarter of the runs.
 - On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
   multi-GPU rank launcher applies the same default to its ranks. With the
   default socket IPC path of the MI355X image, two TP4 groups on one node could

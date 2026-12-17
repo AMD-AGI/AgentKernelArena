@@ -584,7 +584,8 @@ little room and a task with much room are scored on one scale.
   - `bound_us`: a hard lower bound, `0 < bound_us <= estimate_us`. No correct
     kernel is faster: it is the largest of the launch overhead, the bytes the
     operator must move at the memory bandwidth, and its useful arithmetic at
-    the best rate.
+    the best rate. Both rates are the datasheet's peaks, not measured ones: a
+    kernel can pass a rate that another kernel was measured at.
   - `data_dependent: true` marks a case whose work depends on the generated
     input values (routing, lengths, sparsity). Its times describe typical
     inputs and the evaluation draws its own, so a time under the bound is not

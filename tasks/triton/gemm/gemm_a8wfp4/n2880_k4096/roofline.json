@@ -1,16 +1,16 @@
 {
  "schema": "roofline/1",
- "version": "2026-12-10.2",
+ "version": "2026-12-17.1",
  "arch": "gfx950",
  "method": "analytical_model",
  "cases": {
-  "m1024": {"estimate_us": 11.18, "bound_us": 2.611},
-  "m2048": {"estimate_us": 20.3501, "bound_us": 5.222},
-  "m4096": {"estimate_us": 35.2771, "bound_us": 10.4441},
-  "m8192": {"estimate_us": 65.1312, "bound_us": 20.8881},
-  "m16384": {"estimate_us": 96.9051, "bound_us": 41.7763},
-  "m32768": {"estimate_us": 191.8002, "bound_us": 83.5525},
-  "m65536": {"estimate_us": 381.5905, "bound_us": 167.105},
-  "m131072": {"estimate_us": 761.171, "bound_us": 334.2101}
+  "m1024": {"estimate_us": 11.18, "bound_us": 2.4},
+  "m2048": {"estimate_us": 20.3501, "bound_us": 4.8},
+  "m4096": {"estimate_us": 35.2771, "bound_us": 9.6},
+  "m8192": {"estimate_us": 65.1312, "bound_us": 19.2001},
+  "m16384": {"estimate_us": 96.9051, "bound_us": 38.4001},
+  "m32768": {"estimate_us": 191.8002, "bound_us": 76.8002},
+  "m65536": {"estimate_us": 381.5905, "bound_us": 153.6005},
+  "m131072": {"estimate_us": 761.171, "bound_us": 307.2009}
  }
 }

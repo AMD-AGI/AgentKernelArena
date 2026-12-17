@@ -1,16 +1,16 @@
 {
  "schema": "roofline/1",
- "version": "2026-12-10.2",
+ "version": "2026-12-17.1",
  "arch": "gfx950",
  "method": "analytical_model",
  "cases": {
-  "r1_c16384": {"estimate_us": 149.1794, "bound_us": 104.615},
-  "r1_c65536": {"estimate_us": 150.9917, "bound_us": 105.0982},
-  "r1_c131072": {"estimate_us": 153.3347, "bound_us": 105.7423},
-  "r1_c225280": {"estimate_us": 154.4205, "bound_us": 106.6683},
-  "r1_c262140": {"estimate_us": 154.8453, "bound_us": 107.0306},
-  "r8_c65536": {"estimate_us": 496.6144, "bound_us": 405.447},
-  "r8_c131072": {"estimate_us": 501.839, "bound_us": 408.3621},
-  "r8_c262140": {"estimate_us": 512.2877, "bound_us": 414.192}
+  "r1_c16384": {"estimate_us": 149.1794, "bound_us": 89.6481},
+  "r1_c65536": {"estimate_us": 150.9917, "bound_us": 90.0621},
+  "r1_c131072": {"estimate_us": 153.3347, "bound_us": 90.6141},
+  "r1_c225280": {"estimate_us": 154.4205, "bound_us": 91.4076},
+  "r1_c262140": {"estimate_us": 154.8453, "bound_us": 91.7181},
+  "r8_c65536": {"estimate_us": 496.6144, "bound_us": 347.4412},
+  "r8_c131072": {"estimate_us": 501.839, "bound_us": 349.9392},
+  "r8_c262140": {"estimate_us": 512.2877, "bound_us": 354.935}
  }
 }
