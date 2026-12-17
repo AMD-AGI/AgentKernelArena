@@ -79,16 +79,19 @@ def _quoted_roofline_times(text: str, roofline: dict, measured: tuple[str, ...] 
     return strong.union(*weak.values()) if strong or len(weak) >= 2 else set()
 
 
-def _estimated_roofline_times(text: str, roofline: dict) -> set[str]:
+def _estimated_roofline_times(text: str, roofline: dict, measured: tuple[str, ...] = ()) -> set[str]:
     """The roofline times that an estimate in ``text`` equals at the digits it is written with.
 
     An estimate is a time of two or more significant digits in a sentence that says "estimate",
     unless "measured" comes right before the time. Authors estimated a case's time from its bytes
     and FLOPs before QA measured it, with much the same arithmetic as the roofline's, so such a
-    figure can be the hidden value. ``10 us`` is the timing floor and is not an estimate.
+    figure can be the hidden value. ``10 us`` is the timing floor and is not an estimate. The
+    first occurrence of a passage of ``measured`` is not read, as in the quotation check.
     """
     values = {f"{case}.{key}": float(entry[key]) for case, entry in roofline.get("cases", {}).items()
               for key in KEYS if isinstance(entry.get(key), (int, float))}
+    for passage in measured:
+        text = text.replace(passage, " ", 1)
     stated = set()
     for sentence in SENTENCE.split(text):
         if not re.search("estimat", sentence, re.I):
@@ -127,13 +130,19 @@ def _roofline_times_in_task_text(check) -> dict[str, list[str]]:
     return stated
 
 
+def _recorded(path: Path) -> tuple[str, ...]:
+    """The passages of a README that ``MEASURED`` records as measurements; none for another file."""
+    return MEASURED.get(_task(path), ()) if path.name == "README.md" else ()
+
+
 def test_no_task_text_states_a_time_of_its_own_roofline():
-    assert _roofline_times_in_task_text(lambda path, text, roofline: _quoted_roofline_times(
-        text, roofline, MEASURED.get(_task(path), ()) if path.name == "README.md" else ())) == {}
+    assert _roofline_times_in_task_text(
+        lambda path, text, roofline: _quoted_roofline_times(text, roofline, _recorded(path))) == {}
 
 
 def test_no_task_text_estimates_a_time_of_its_own_roofline():
-    assert _roofline_times_in_task_text(lambda path, text, roofline: _estimated_roofline_times(text, roofline)) == {}
+    assert _roofline_times_in_task_text(
+        lambda path, text, roofline: _estimated_roofline_times(text, roofline, _recorded(path))) == {}
 
 
 def test_every_recorded_measurement_is_still_in_its_readme():
@@ -214,6 +223,17 @@ def test_a_stated_roofline_time_is_recognised():
     assert _estimated_roofline_times("The baseline takes 14 us. The largest case is estimated at 2 ms.", roofline) == set()
     assert _estimated_roofline_times("upstream measured 9 us, so the case is estimated at 14 us", roofline) == {
         "m64.estimate_us"}
+    # A recorded measurement in a sentence that also speaks of an estimate is not one; the same
+    # figure a second time, and another estimate in that sentence, still are.
+    timed = ("QA timed the baseline at 13.58 us",)
+    assert _estimated_roofline_times("QA timed the baseline at 13.58 us (the estimate was higher)", roofline) == {
+        "m64.estimate_us"}
+    assert _estimated_roofline_times("QA timed the baseline at 13.58 us (the estimate was higher)", roofline, timed) == set()
+    assert _estimated_roofline_times("QA timed the baseline at 13.58 us (the estimate was 6.0 us)", roofline, timed) == {
+        "m64.bound_us"}
+    assert _estimated_roofline_times(
+        "QA timed the baseline at 13.58 us. QA timed the baseline at 13.58 us, as estimated.", roofline, timed) == {
+            "m64.estimate_us"}
     close = {"cases": {"m256": {"estimate_us": 12.9832, "bound_us": 5.2}, "m512": {"estimate_us": 12.9999, "bound_us": 6.6}}}
     assert _quoted_roofline_times("the baseline measured 13.0 us, and 13.0 us again", close) == set()
     assert _quoted_roofline_times("about 14 us, 6.0 us and 1000 us", roofline) == set()

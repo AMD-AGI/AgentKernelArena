@@ -621,7 +621,8 @@ measured time happens to agree with a time of the roofline to four digits, or
 two measured times each to three (both ends of a range such as `13.6 to 15.4
 us` count), record the passage of the README that reports it, with its source,
 in `MEASURED` of `tests/test_task_readmes_hide_roofline.py` instead of
-rounding it; the same figure anywhere else in the README is still refused.
+rounding it. Neither check reads that passage; the same figure anywhere else
+in the README is still refused.
 
 How far this holds depends on the [agent sandbox](agents.md#agent-sandbox). A
 confined agent cannot open the repository checkout, so it reads neither the
