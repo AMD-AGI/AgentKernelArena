@@ -28,8 +28,7 @@ precision). The output is `[batch, 128, height - 2, width - 2]`, contiguous NCHW
   (`baseline/LICENSE`).
 - **Workloads.** The performance cases are the five KernelBench test shapes of the earlier task,
   batch 4 at 128x128 to batch 16 at 512x512, plus batch 2 at 128x128 so the batch x height x width
-  sizes span 128x. Estimated baseline time: 1.17 GFLOP for batch 2 at 128x128 (about 20-40 us at
-  30-60 TFLOP/s of float32 MFMA, a single wave of 248
+  sizes span 128x. Estimated baseline time: 1.17 GFLOP for batch 2 at 128x128 (about 20-40 us, a single wave of 248
   tiles) up to 153 GFLOP for batch 16 at
   512x512. A single 128x128 image and the boundary cases are correctness-only: batch 1 (axis
   minimum), an odd batch whose pixel count leaves a partial tile, 100x75 and 34x130 images

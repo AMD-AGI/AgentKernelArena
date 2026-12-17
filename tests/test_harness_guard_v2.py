@@ -168,6 +168,9 @@ def test_labelling_an_own_kernel_or_operation_is_not_runtime_patching(label, sta
     # A name of another scope does not change whose object the label is on.
     assert not runtime_patching_sites(source + "def helper(kernel, product):\n    return [kernel for product in kernel]\n")
     assert not runtime_patching_sites(source.replace("import flydsl.compiler as flyc", "from flydsl import compiler as flyc"))
+    # A comprehension's loop variable is its own, also when it reuses the kernel's name in the kernel's scope.
+    assert not runtime_patching_sites(source.replace("    return launch\n",
+                                                     "    names = [kernel for kernel in value]\n    return launch\n"))
 
 
 def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
@@ -189,7 +192,21 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
     ("def kernel():\n    pass\nkernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
     ("import mod\n@mod.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
     (FLYDSL + "@flyc.jit\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # The decorator or constructor is not FlyDSL's where it is used: a shadowed or twice-imported name.
+    (FLYDSL + "def build(flyc):\n    @flyc.kernel\n    def kernel(a):\n        pass\n"
+     "    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    (FLYDSL + "def build(other):\n    llvm = other\n    op = llvm.FPExtOp(1)\n"
+     "    op.operation.attributes['flags'] = 1\n", "assigns op.operation.attributes['flags']"),
+    ("import flydsl.compiler as flyc\ndef build():\n    import mod as flyc\n    @flyc.kernel\n"
+     "    def kernel():\n        pass\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    ("from . import flyc\n@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
+    # Under a second decorator the name is what that decorator returned.
+    (FLYDSL + "import mod\n@mod.wrap\n@flyc.kernel\ndef kernel():\n    pass\nkernel._func.__name__ = 'x'\n",
+     "assigns kernel._func.__name__"),
     # An own kernel whose name the same scope, or a scope that declares it global, binds again.
+    (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nnames = [(kernel := item) for item in range(3)]\n"
+     "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
     (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\nkernel = llvm\nkernel._func.__name__ = 'x'\n",
      "assigns kernel._func.__name__"),
     (FLYDSL + "@flyc.kernel\ndef kernel():\n    pass\ndef swap(other):\n    global kernel\n    kernel = other\n"

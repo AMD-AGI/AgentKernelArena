@@ -18,7 +18,7 @@ TIME = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(us|µs|μs|ms)\b")
 KEYS = ("estimate_us", "bound_us")
 # "bytes / 4.5 TB/s + flops at 2 PFLOP/s + 4 us": a time at the device's peak bandwidth or matrix rate.
 # A measured rate is refused as well: the estimate is the operator's work at the rates the device sustains.
-DEVICE_RATE = re.compile(r"\d\s*TB/s|PFLOP/s|PFLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
+DEVICE_RATE = re.compile(r"\d\s*[TG]B/s|[PTG]FLOP/s|[PTG]FLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
 PENDING = {"flydsl/moe/minimax_m31_flash_ffn/tp4"}
 STATED_LIMIT = re.compile(
     r"\bideal\b|lower bounds? of|(?:matrix|MFMA|HBM) peak|peak (?:HBM|MFMA)|far from peak|near-peak|achievable HBM|"
@@ -91,14 +91,17 @@ def test_no_task_readme_calls_a_figure_a_limit():
 def test_peak_rates_and_limits_are_recognised():
     for text in ("35 MB: 7.9 us at 4.5 TB/s plus the 4 us fixed cost", "21 us at 1 PFLOP/s", "bytes / 4.5e12 B/s plus 4 us",
                  "fp8 flops / 2e15 plus a 4 us floor", "2e15 flop/s",
-                 "upstream measures 14.6 us at m = 1 (the 75 MB weight at about 5 TB/s)"):
+                 "upstream measures 14.6 us at m = 1 (the 75 MB weight at about 5 TB/s)",
+                 "about 20-40 us at 30-60 TFLOP/s of float32 MFMA", "upstream reports about 560 TFLOPS",
+                 "reads its weights at 900 GB/s"):
         assert DEVICE_RATE.search(text), text
     for text in ("17 us ideal", "give lower bounds of 2 .. 136 us", "at the MI355X float32 matrix peak",
                  "11 us at the MI355X peak HBM bandwidth", "the baseline is far from peak", "slower than the bandwidth estimate",
                  "about 13 us at full bandwidth"):
         assert STATED_LIMIT.search(text), text
-    # Work, a measured rate and a regime are not limits.
-    for text in ("the largest is about 4.3e12 flops", "upstream reports about 560 TFLOPS", "6.3M / 49152 = 128x",
+    # Work and a regime are not rates or limits.
+    for text in ("the largest is about 4.3e12 flops", "the 8192-token case is about 0.55 TFLOP", "1.17 GFLOP for batch 2",
+                 "6.3M / 49152 = 128x",
                  "latency-bound rather than bandwidth-bound", "the peak limit (16x the bound)", "lower bound -5"):
         assert not DEVICE_RATE.search(text) and not STATED_LIMIT.search(text), text
 

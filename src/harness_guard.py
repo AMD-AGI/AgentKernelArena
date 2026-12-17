@@ -572,13 +572,14 @@ def _store_targets(node: ast.AST):
 # decorator, an MLIR operation the result of a dialect's constructor.
 _FLYDSL_KERNEL_DECORATORS = frozenset({"flydsl.compiler.kernel"})
 _FLYDSL_OPERATION_MODULES = ("flydsl._mlir.dialects.",)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
 class _Scope:
-    """One lexical scope and how it binds each of its names: "kernel", "operation" or "other"."""
+    """One lexical scope and how it binds each of its names: "import", "kernel", "operation" or "other"."""
 
-    def __init__(self, parent: "_Scope | None", is_class: bool = False):
-        self.parent, self.is_class, self.kinds = parent, is_class, {}
+    def __init__(self, parent: "_Scope | None" = None, kind: str = "function"):
+        self.parent, self.kind, self.kinds, self.made = parent, kind, {}, []
 
     def bind(self, name: str | None, kind: str = "other") -> None:
         if name:
@@ -588,8 +589,8 @@ class _Scope:
         """The bindings of ``name`` in the scope where code of this scope finds it."""
         scope, first = self, True
         while scope is not None:
-            # A class body's names are not visible from the functions inside it.
-            if name in scope.kinds and (first or not scope.is_class):
+            # A class body's names are not visible from the scopes inside it.
+            if name in scope.kinds and (first or scope.kind != "class"):
                 return scope.kinds[name]
             scope, first = scope.parent, False
         return set()
@@ -598,16 +599,39 @@ class _Scope:
 def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Scope]:
     """The scope of every assignment and deletion in ``tree``, keyed by ``id`` of the statement."""
     scopes: dict[int, _Scope] = {}
+    every: list[_Scope] = []
+    imported: dict[str, set[str]] = {}
 
-    def recognised(call: ast.AST, names) -> bool:
-        qualified = _qualified_import(call.func if isinstance(call, ast.Call) else call, bindings) or ""
-        return qualified in names if isinstance(names, frozenset) else qualified.startswith(names)
+    def enter(parent: _Scope | None, kind: str = "function") -> _Scope:
+        every.append(_Scope(parent, kind))
+        return every[-1]
+
+    def flydsl_root(expression: ast.AST, names) -> str | None:
+        """The name ``expression`` starts at when the file's imports spell it as one of ``names``."""
+        if isinstance(expression, ast.Call):
+            expression = expression.func
+        qualified = _qualified_import(expression, bindings) or ""
+        if not (qualified in names if isinstance(names, frozenset) else qualified.startswith(names)):
+            return None
+        while isinstance(expression, ast.Attribute):
+            expression = expression.value
+        return expression.id
+
+    def make(scope: _Scope, name: str, kind: str, root: str) -> None:
+        # Decided after the walk, when every binding of ``root`` is known.
+        scope.kinds.setdefault(name, set())
+        scope.made.append((name, kind, root))
 
     def visit(node: ast.AST, scope: _Scope) -> None:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             if not isinstance(node, ast.Lambda):
-                kernel = any(recognised(item, _FLYDSL_KERNEL_DECORATORS) for item in node.decorator_list)
-                scope.bind(node.name, "kernel" if kernel else "other")
+                # Under a second decorator the name is whatever that one returned.
+                root = (flydsl_root(node.decorator_list[0], _FLYDSL_KERNEL_DECORATORS)
+                        if len(node.decorator_list) == 1 else None)
+                if root:
+                    make(scope, node.name, "kernel", root)
+                else:
+                    scope.bind(node.name)
                 for item in [*node.decorator_list, node.returns]:
                     if item is not None:
                         visit(item, scope)
@@ -615,7 +639,7 @@ def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Sco
             for item in [*arguments.defaults, *arguments.kw_defaults]:
                 if item is not None:
                     visit(item, scope)
-            inner = _Scope(scope)
+            inner = enter(scope)
             for item in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                          arguments.vararg, arguments.kwarg]:
                 if item is not None:
@@ -629,21 +653,51 @@ def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Sco
             scope.bind(node.name)
             for item in [*node.decorator_list, *node.bases, *node.keywords]:
                 visit(item, scope)
-            inner = _Scope(scope, is_class=True)
+            inner = enter(scope, "class")
             for item in node.body:
                 visit(item, inner)
+            return
+        if isinstance(node, _COMPREHENSIONS):
+            # Its loop variables are its own; only the first iterable belongs to the enclosing scope.
+            inner = enter(scope, "comprehension")
+            visit(node.generators[0].iter, scope)
+            for index, generator in enumerate(node.generators):
+                visit(generator.target, inner)
+                if index:
+                    visit(generator.iter, inner)
+                for condition in generator.ifs:
+                    visit(condition, inner)
+            for item in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]):
+                visit(item, inner)
+            return
+        if isinstance(node, ast.NamedExpr):
+            outer = scope
+            while outer.kind == "comprehension":
+                outer = outer.parent
+            outer.bind(node.target.id)
+            visit(node.value, scope)
+            return
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            resolved = _import_bindings(ast.Module(body=[node], type_ignores=[]))
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                if name in resolved:
+                    scope.bind(name, "import")
+                    imported.setdefault(name, set()).add(resolved[name])
+                else:
+                    scope.bind(name)
             return
         if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
             scopes[id(node)] = scope
         if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
-                and isinstance(node.value, ast.Call) and recognised(node.value, _FLYDSL_OPERATION_MODULES)):
-            scope.bind(node.targets[0].id, "operation")
-            visit(node.value, scope)
-            return
+                and isinstance(node.value, ast.Call)):
+            root = flydsl_root(node.value, _FLYDSL_OPERATION_MODULES)
+            if root:
+                make(scope, node.targets[0].id, "operation", root)
+                visit(node.value, scope)
+                return
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             scope.bind(node.id)
-        elif isinstance(node, ast.alias):
-            scope.bind((node.asname or node.name).split(".")[0])
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
             scope.bind(node.name)
         elif isinstance(node, ast.MatchMapping):
@@ -658,7 +712,13 @@ def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Sco
         for child in ast.iter_child_nodes(node):
             visit(child, scope)
 
-    visit(tree, _Scope(None))
+    visit(tree, enter(None))
+    for scope in every:
+        for name, kind, root in scope.made:
+            # The decorator or constructor is FlyDSL's only when the name it starts at is, where it is
+            # used, an import and nothing else, and the file imports one thing under that name.
+            known = scope.kinds_of(root) == {"import"} and len(imported.get(root, ())) == 1
+            scope.bind(name, kind if known else "other")
     return scopes
 
 
