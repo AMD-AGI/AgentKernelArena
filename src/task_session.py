@@ -24,7 +24,7 @@ from .task_protocol import (
 from .task_execution import CommandEvidence
 from .task_spec import TaskConfigError, TaskSpec, resolve_task_path
 from .harness_guard import (
-    WorkspaceSnapshot, describe_workspace_harness, snapshot_workspace_harness,
+    WorkspaceSnapshot, describe_workspace_harness, initial_patching_sites, snapshot_workspace_harness,
     verify_workspace_harness,
 )
 
@@ -141,12 +141,15 @@ class TaskSession:
             raise TaskExecutionError("Original baseline source evidence is missing")
         session = cls(spec, workspace, state_directory, sources, logger)
         saved_harness = json.loads((state_directory / "harness.json").read_text())
+        session.verify_baseline_sources()
+        # Counted again from the frozen starting package: the saved counts are those of the rule
+        # that was current when the session began, and the candidate is scanned with today's.
         session.harness = WorkspaceSnapshot(
             workspace, saved_harness["digests"], spec,
             {key: frozenset(names) for key, names in saved_harness["initial_symbols"].items()},
-            saved_harness.get("initial_patching"),
+            (initial_patching_sites(session.baseline_workspace, spec)
+             if saved_harness.get("initial_patching") is not None else None),
         )
-        session.verify_baseline_sources()
         session.verify_candidate_harness(discard_added=not read_only)
         records = sorted(state_directory.glob("action-*.json"))
         for path in records:

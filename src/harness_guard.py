@@ -803,12 +803,12 @@ def runtime_patching_sites(source: str) -> Counter:
             if target is root:
                 if node in tree.body and root.id in bindings:
                     sites[f"rebinds module {root.id}"] += 1
-            elif not isinstance(node, ast.Delete) and _labels_own_kernel(target, scopes.get(id(node))):
-                # Looked up in the statement's own scope: an import under the receiver's name
-                # somewhere else in the file is another object.
-                continue
-            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}):
-                # A chain like `t.Tensor.contiguous` reaches a module through an alias.
+            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}
+                                         and (isinstance(node, ast.Delete)
+                                              or not _labels_own_kernel(target, scopes.get(id(node))))):
+                # A chain like `t.Tensor.contiguous` reaches a module through an alias. A name the
+                # file imports anywhere stays counted, a kernel's too: the evaluator's source audit
+                # refuses an assignment through such a name whatever scope the import is in.
                 sites[f"assigns {ast.unparse(target)}"] += 1
     return sites
 
@@ -1199,6 +1199,12 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
     }
 
 
+def initial_patching_sites(root: Path, spec: TaskSpec) -> dict[str, dict[str, int]]:
+    """The patching sites of the editable files of the starting package at ``root``."""
+    return {relative: dict(sites) for relative in _editable_checked_files(root, spec)
+            if (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
+
+
 def snapshot_workspace_harness(
     root: Path, *, task_root: Path | None = None, task_spec: TaskSpec | None = None
 ) -> WorkspaceSnapshot:
@@ -1230,9 +1236,7 @@ def snapshot_workspace_harness(
     if missing:
         raise RuntimeError(f"Task inputs missing before agent execution: {missing}")
     digests = _v2_digests(root, spec, protected, initial_symbols)
-    patching = {relative: dict(sites) for relative in _editable_checked_files(root, spec)
-                if (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
-    return WorkspaceSnapshot(root, digests, spec, initial_symbols, patching)
+    return WorkspaceSnapshot(root, digests, spec, initial_symbols, initial_patching_sites(root, spec))
 
 
 def _verify_protected_module_resolution(snapshot: WorkspaceSnapshot) -> None:

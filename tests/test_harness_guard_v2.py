@@ -171,10 +171,9 @@ def test_labelling_an_own_kernel_or_operation_is_not_runtime_patching(label, sta
     # A comprehension's loop variable is its own, also when it reuses the kernel's name in the kernel's scope.
     assert not runtime_patching_sites(source.replace("    return launch\n",
                                                      "    names = [kernel for kernel in value]\n    return launch\n"))
-    # An import under the decorator's, the constructor's or the receiver's name in a scope that code here cannot see.
+    # An import under the decorator's or the constructor's name in a scope that code here cannot see.
     assert not runtime_patching_sites(source + "def other():\n    import mod as llvm\n    from pkg import flyc\n"
-                                               "    import math as kernel\n    import math as product\n"
-                                               "    return llvm, flyc, kernel, product\n")
+                                               "    return llvm, flyc\n")
     # A nonlocal or global declaration of another variable with the kernel's name.
     assert not runtime_patching_sites(source + "def counter():\n    kernel = product = 0\n    def bump():\n"
                                                "        nonlocal kernel, product\n        kernel += 1\n    return bump\n")
@@ -217,6 +216,10 @@ def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
      "assigns kernel._func.__name__"),
     ("import flydsl.compiler as flyc\nimport mod as flyc\n@flyc.kernel\ndef kernel():\n    pass\n"
      "kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    # The kernel's name is imported somewhere in the file: the evaluator's source audit refuses an
+    # assignment through an imported name in whatever scope, so the guard keeps counting it.
+    (FLYDSL + "@flyc.kernel\ndef kernel(a):\n    pass\nkernel._func.__name__ = 'x'\n"
+     "def other():\n    import math as kernel\n    return kernel\n", "assigns kernel._func.__name__"),
     # Rebound from an inner function through a nonlocal declaration.
     (FLYDSL + "def build(other):\n    @flyc.kernel\n    def kernel(a):\n        pass\n    def swap():\n"
      "        nonlocal kernel\n        kernel = other\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),

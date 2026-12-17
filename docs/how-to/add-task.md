@@ -611,10 +611,10 @@ roofline record it scores 0 with a `framework_error`.
 
 Every other file of the package is copied into the workspace. Do not state the
 roofline's times, or figures they follow from, in `README.md`, `task.yaml`,
-`workloads.json` or the sources. A rate of the device is such a figure (a
-bandwidth in TB/s, an arithmetic rate in TFLOP/s), a measured one included:
-the estimate is the operator's work at the rates the device sustains. Give the
-work of a case and measured times instead.
+`workloads.json`, `workload_evidence.json` or the sources. A rate of the
+device is such a figure (a bandwidth in TB/s, an arithmetic rate in TFLOP/s),
+a measured one included: the estimate is the operator's work at the rates the
+device sustains. Give the work of a case and measured times instead.
 
 How far this holds depends on the [agent sandbox](agents.md#agent-sandbox). A
 confined agent cannot open the repository checkout, so it reads neither the

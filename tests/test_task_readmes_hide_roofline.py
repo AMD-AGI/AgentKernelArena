@@ -84,6 +84,13 @@ def test_no_task_readme_computes_a_time_from_the_device_s_peak_rates():
     assert {line.rsplit(":", 1)[0] for line in _lines(DEVICE_RATE)} == PENDING
 
 
+def test_no_workload_evidence_states_a_device_rate():
+    # The agent's workspace gets this file with the README.
+    stated = [path.parent.relative_to(TASKS).as_posix() for path in sorted(TASKS.glob("**/workload_evidence.json"))
+              if DEVICE_RATE.search(path.read_text(encoding="utf-8"))]
+    assert stated == []
+
+
 def test_no_task_readme_calls_a_figure_a_limit():
     assert _lines(STATED_LIMIT) == []
 

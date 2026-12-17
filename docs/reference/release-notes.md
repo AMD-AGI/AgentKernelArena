@@ -100,8 +100,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
   time, or said how far the baseline is from it; an agent reads the README, so
   each of these gave away what hiding the roofline withholds. The work of a
   case, measured baseline times and which cases are timed are kept, and a
-  test now refuses such figures. The prompt of these tasks changes: compare
-  their scores only between runs with the same text.
+  test now refuses such figures. The workload evidence of three multi-GPU
+  tasks, which the workspace also receives, no longer names a read rate. The
+  prompt of these tasks changes: compare their scores only between runs with
+  the same text.
 - The harness guard no longer refuses a FlyDSL candidate for naming its own
   kernel. `kernel._func.__name__ = NAME`, the line the FlyDSL GEMM and GDN
   baselines use, was counted as added runtime patching whenever the candidate
@@ -117,8 +119,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
   are looked up in the scope where they are used and must have no other
   binding there. The same lines on a parameter, an imported name, an alias or
   the result of any other call, in a class body or in a file with a star
-  import, deletions and every other assignment through an attribute chain are
-  still counted.
+  import, through a name the file imports anywhere, deletions and every other
+  assignment through an attribute chain are still counted. A resumed session
+  counts the starting file's sites again with the current rule instead of
+  using the counts it saved.
 - `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`: the smallest
   case's `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction
   admits whole elements, and 0.0001 of the case's 4096 elements admitted
