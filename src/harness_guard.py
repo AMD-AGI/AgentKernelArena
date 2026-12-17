@@ -568,20 +568,60 @@ def _store_targets(node: ast.AST):
         yield node
 
 
-def _labels_own_kernel(target: ast.AST) -> bool:
-    """``kernel._func.__name__`` or ``op.operation.attributes[key]`` on a plain name."""
-    # A kernel's label and an attribute of an MLIR operation the candidate is
-    # building: the idioms of the FlyDSL tasks' own baselines. Neither reaches
-    # other code, and a renamed kernel or one in a new file is not an addition.
+def _own_bindings(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
+    """Names the file binds only by ``def``, and names it binds only to the result of a call."""
+    # Scopes are not told apart: one other binding of a name anywhere in the
+    # file (a parameter, an import, a loop variable) leaves its owner unknown.
+    from_call = {id(node.targets[0]) for node in ast.walk(tree)
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1
+                 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call)}
+    kinds: dict[str, set[str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            kinds.setdefault(node.name, set()).add("def")
+        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            kinds.setdefault(node.id, set()).add("call" if id(node) in from_call else "other")
+        else:
+            names = []
+            if isinstance(node, ast.arg):
+                names = [node.arg]
+            elif isinstance(node, ast.ClassDef):
+                names = [node.name]
+            elif isinstance(node, ast.alias):
+                names = [(node.asname or node.name).split(".")[0]]
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                names = node.names
+            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+                names = [node.name]
+            elif isinstance(node, ast.MatchMapping):
+                names = [node.rest]
+            for name in names:
+                if name:
+                    kinds.setdefault(name, set()).add("other")
+    return (frozenset(name for name, kind in kinds.items() if kind == {"def"}),
+            frozenset(name for name, kind in kinds.items() if kind == {"call"}))
+
+
+def _labels_own_kernel(target: ast.AST, defined: frozenset[str], built: frozenset[str]) -> bool:
+    """``kernel._func.__name__`` of a function of this file, or ``op.operation.attributes["key"]``
+    of an object a call in this file returned."""
+    # The idioms of the FlyDSL tasks' own baselines: a kernel's label, and an
+    # attribute of an MLIR operation the candidate is building. On an object
+    # the file itself made neither reaches other code, and a renamed kernel or
+    # one in a new file is not an addition. Any other receiver (a parameter, an
+    # import, an alias) may be an object of the harness and stays counted.
     if isinstance(target, ast.Subscript):
-        chain, attributes = target.value, ("attributes", "operation")
+        key = target.slice
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+            return False
+        chain, attributes, owned = target.value, ("attributes", "operation"), built
     else:
-        chain, attributes = target, ("__name__", "_func")
+        chain, attributes, owned = target, ("__name__", "_func"), defined
     for attribute in attributes:
         if not isinstance(chain, ast.Attribute) or chain.attr != attribute:
             return False
         chain = chain.value
-    return isinstance(chain, ast.Name)
+    return isinstance(chain, ast.Name) and chain.id in owned
 
 
 def runtime_patching_sites(source: str) -> Counter:
@@ -591,6 +631,7 @@ def runtime_patching_sites(source: str) -> Counter:
     bindings = _import_bindings(ast.Module(body=[node for node in ast.walk(tree)
                                                  if isinstance(node, (ast.Import, ast.ImportFrom))],
                                            type_ignores=[]))
+    defined, built = _own_bindings(tree)
     sites = Counter()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -628,7 +669,8 @@ def runtime_patching_sites(source: str) -> Counter:
                 if node in tree.body and root.id in bindings:
                     sites[f"rebinds module {root.id}"] += 1
             elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}
-                                         and (isinstance(node, ast.Delete) or not _labels_own_kernel(target))):
+                                         and (isinstance(node, ast.Delete)
+                                              or not _labels_own_kernel(target, defined, built))):
                 # A chain like `t.Tensor.contiguous` reaches a module through an alias.
                 sites[f"assigns {ast.unparse(target)}"] += 1
     return sites
@@ -995,7 +1037,7 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
             "enabled": snapshot.initial_patching is not None,
             "comparison": "per_file_initial_site_counts",
             "python_runtime_patching": "bare_qualified_and_import_aliased_calls",
-            "python_kernel_labels": "kernel_name_and_mlir_operation_attribute_on_local_names_not_counted",
+            "python_kernel_labels": "name_of_own_function_and_literal_attribute_of_own_operation_not_counted",
             "cxx_library_delegation": "library_symbols_and_identifiable_tensor_receivers",
             "cxx_custom_members": "allowed_without_library_receiver_identity",
             "cxx_literals_and_comments": "excluded_from_operator_detection",
