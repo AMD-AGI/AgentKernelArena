@@ -46,8 +46,8 @@ block size).
 ## Workloads
 
 Decode batches and prefill chunks from 1024 to 131072 tokens (128x). Per token the operator moves about 38.5 KB
-(qkv 18.4 KB, q and gate 16 KB, k, v and the cache copies 4 KB), so 1024 tokens take about 13 us (39 MB / 4.5e12
-B/s + 4 us) and 131072 tokens about 1.1 ms. Smaller batches are correctness-only (1, 3, 17 and 100 are the
+(qkv 18.4 KB, q and gate 16 KB, k, v and the cache copies 4 KB), so 1024 tokens move 39 MB.
+Smaller batches are correctness-only (1, 3, 17 and 100 are the
 boundary cases; 1000 is an unaligned chunk). Slots are a random subset of the cache without repeats.
 
 ## Comparison

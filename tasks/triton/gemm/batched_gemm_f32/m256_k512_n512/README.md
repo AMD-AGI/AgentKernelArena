@@ -11,8 +11,8 @@ scenario fixes the inner sizes, so this task takes the (m, k, n) = (256, 512, 51
 batch 64) and varies only the batch.
 
 **Workloads.** Eight performance batches from 16 to 2048 (128x span; 2.1 to 275 GFLOP). The smallest
-launches 128 tiles of 128 x 128, each a 512-deep float32 dot, so it stays well above the 10 us floor even at
-the float32 matrix peak. Batches 1, 3 and 100 are correctness-only boundary shapes. Inputs keep KernelBench's
+launches 128 tiles of 128 x 128, each a 512-deep float32 dot, so it stays well above the 10 us floor.
+Batches 1, 3 and 100 are correctness-only boundary shapes. Inputs keep KernelBench's
 `torch.rand` distribution, uniform on [0, 1).
 
 **Reference.** `torch.bmm` in float64.
@@ -48,7 +48,7 @@ list; without a GPU to autotune on, the baseline fixes one entry of that list (1
 has fewer than 2^31 elements (always true up to the declared batch maximum of 4096). `baseline/LICENSE` is the
 PyTorch BSD-3-Clause license.
 
-**GPU risks (not yet run).** The fixed config was not autotuned on MI355X, so the baseline may be well below
-the float32 matrix peak. The 2048-batch case moves 4 GB of operands and its float64 reference and comparison
+**GPU risks (not yet run).** The fixed config was not autotuned on MI355X.
+The 2048-batch case moves 4 GB of operands and its float64 reference and comparison
 need several GB of device temporaries. The 16-ulp output-shift control is rejected by the bias test, not
 elementwise; that relies on the MI355X float32 accumulation rounding to nearest (unbiased), as modelled.

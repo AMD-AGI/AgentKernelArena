@@ -107,7 +107,7 @@ non-power-of-two boundary; rows 8 is the minimum). Five compiled widths (8, 16, 
 cases on the one var axis need four distinct widths, and the non-power-of-two boundary a fifth, more than the
 two to three the 10-minute budget guidance asks for.
 
-Estimated baseline time per rank (bytes at ~5 TB/s plus ~15 us of in-kernel hand-offs; 3.34 MB of TP-expert
+Estimated baseline time per rank (bytes read from HBM plus ~15 us of in-kernel hand-offs; 3.34 MB of TP-expert
 slices a distinct expert, ~57 / 102 / 163 / 222 distinct experts at 8 / 16 / 32 / 64 rows, the unpooler's
 8.4 MB of rank rows): r8 ~55 us, r16 ~85 us, r32 ~125 us, r64 ~165 us.
 

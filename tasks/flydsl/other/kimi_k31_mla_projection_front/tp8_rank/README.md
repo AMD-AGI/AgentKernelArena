@@ -87,7 +87,7 @@ derivation). The run time is nearly the same at every point: the bank adds at mo
 launch moves.
 
 Estimated baseline time (not measured): about 77 MB moved (fused_qkv_a 30 MB, g_proj 22 MB, wq_b 13
-MB, q_b 7 MB, wk / weights_proj 2 MB, w_kc 1.6 MB, bank and prefix), 15 us at 5 TB/s, plus the seam ->
+MB, q_b 7 MB, wk / weights_proj 2 MB, w_kc 1.6 MB, bank and prefix), plus the seam ->
 stage 1 -> norm -> stage 2 -> absorb hand-off chain: 22-32 us per performance case. An evaluation
 builds six kernels per implementation (rows 1, 3, 6, 8 x the cases' bank depths); expected wall time
 4-8 min, dominated by FlyDSL compiles (not measured). Dropping the two correctness-only cases saves two

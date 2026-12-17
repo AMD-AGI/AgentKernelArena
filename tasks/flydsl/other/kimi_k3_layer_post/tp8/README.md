@@ -137,7 +137,7 @@ more than the two-to-three builds the 10-minute budget guidance asks for. No una
 (the axis domain is 8 units).
 
 Estimated baseline time per rank (not measured; ~69 MB of dense weights a rank plus 2.2 MB a distinct picked
-expert at ~5 TB/s after the cold-cache flush, plus ~15-25 us of hand-offs over about ten in-kernel
+expert after the cold-cache flush, plus ~15-25 us of hand-offs over about ten in-kernel
 exchanges): r1 ~35-45 us (16 experts), r2 ~45-55 us (32), r6 ~70-80 us (~87), r8 ~85-95 us (~120). All are
 above the 10 us floor.
 

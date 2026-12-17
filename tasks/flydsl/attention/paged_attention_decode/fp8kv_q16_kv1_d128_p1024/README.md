@@ -85,9 +85,9 @@ another granularity has errors of the baseline's size at different elements and 
 ## Workloads
 
 The case list of the 8-head sibling: batch sizes 1-512 and contexts up to 128k. The 16-head kernel reads the same bytes per
-token (one KV head), so the estimated times follow the cache traffic of 264 bytes per token (256 FP8 bytes plus two
-float32 scales), 4.5 TB/s and 4 us: the smallest timed case, one 128k request, moves 35 MB (about 12 us by that rule); the largest, 256
-sequences of up to 64k tokens (about 12.6M cached tokens, 3.3 GB), about 0.74 ms. The single 128k request splits across
+token (one KV head): the cache traffic is 264 bytes per token (256 FP8 bytes plus two
+float32 scales). The smallest timed case, one 128k request, moves 35 MB; the largest is 256
+sequences of up to 64k tokens (about 12.6M cached tokens, 3.3 GB). The single 128k request splits across
 256 compute units, so its 256 partials make the serial reduce a large part of its real time. Correctness-only cases: the
 minimum `(1, 1)`, `(3, 1027)` (the upstream test's batch and context), contexts one token past a page, one page per
 sequence, more sequences than compute units and batches whose cache is a few hundred pages.

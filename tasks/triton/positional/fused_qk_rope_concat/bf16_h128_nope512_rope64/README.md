@@ -33,7 +33,7 @@ positions in bfloat16 (no YaRN scaling of the full model); `positions` are drawn
 
 Decode batches (128 to 2048 requests with speculative tokens) and prefill chunks up to 16384 tokens, a 128x span.
 Per token the operator moves about 296 KB (q_nope 131 KB and q_pe 16 KB read; q_out 147 KB written; the key
-side adds about 2.5 KB), so 128 tokens take about 12 us (38 MB / 4.5e12 B/s + 4 us) and 16384 tokens about 1.1 ms.
+side adds about 2.5 KB), so 128 tokens move 38 MB.
 Smaller batches are correctness-only (1, 3, 17 and 100 are the boundary cases; 1000 is an unaligned chunk).
 
 ## Comparison

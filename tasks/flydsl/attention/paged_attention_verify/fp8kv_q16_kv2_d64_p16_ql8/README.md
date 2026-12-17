@@ -107,9 +107,8 @@ exemption is not used: the context axis gives the 100x span.
 Estimated baseline time (sgl-amd-mono's own figures for this kernel: ~12 us a task beside its chunks of
 ~1.8 us; plus ~3 us of merges; the partition is sized so a step has about one task a CTA): 1 chunk a CTA
 at 16K (~17 us, kept correctness-only), 2 at 32K (~19 us), then ~28, 40, 64, 85 and 114 us for R = 1 at
-108K .. 890K, ~58 us for R = 2 at 220K, ~91 and ~310 us for R = 8 at 108K and 426K. The KV bytes alone at
-5 TB/s give lower bounds of 2 .. 136 us. The smallest performance case is the one closest to the 10 us
-floor.
+108K .. 890K, ~58 us for R = 2 at 220K, ~91 and ~310 us for R = 8 at 108K and 426K.
+The smallest performance case is the one closest to the 10 us floor.
 
 ## Comparison
 

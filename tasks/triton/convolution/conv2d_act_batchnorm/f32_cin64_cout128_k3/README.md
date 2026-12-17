@@ -82,6 +82,6 @@ accumulation (no TF32/XF32 or other reduced precision). The output is
   baseline's indexing, masking, partial tiles and epilogue were checked only in Triton's CPU
   interpreter (SQNR 137-138 dB on small odd shapes, with `libdevice` stood in by core ops there).
   Batch 2 at 64x64 runs only 61 tiles (fewer than the 256 CUs), each with 18 K steps of 128x128x32,
-  so even at its CU's full float32 MFMA rate (157 TFLOP/s per GPU) it takes about 30 us; the
+  so it should stay above the 10 us floor; the
   epilogue uses `triton.language.extra.libdevice` (`log1p`, `tanh`, `rsqrt`). The float64 reference
   uses PyTorch's native (im2col + GEMM) convolution because MIOpen has no float64 convolution.

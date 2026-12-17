@@ -54,8 +54,8 @@ first rows have no compressed entry at all, the window is partial for the first 
 above 2051 tokens have rows with sampled selections. `q` and the pool are standard normal.
 
 The vLLM launch (16-head blocks, so 4 programs per query row) gives the GPU 4x more programs than a 64-head block. Estimated baseline time of the performance cases: a row moves about 128 KB (q and out) plus its gathered KV rows,
-which are shared between neighbouring rows through the cache; 128 tokens take about 9 us at the bandwidth model and, with
-64-row-wide head blocks and a serial loop over 5-ish key blocks per program, an estimated 15-40 us on the real
+which are shared between neighbouring rows through the cache; 128 tokens, with
+64-row-wide head blocks and a serial loop over 5-ish key blocks per program, take an estimated 15-40 us on the real
 kernel; 16384 tokens move 2.1 GB of q and out and do 1.4 TFLOP, about 1.5-4 ms. The 128 to 16384 range is a 128x
 span. The 128-token case is the one closest to the 10 us floor.
 Correctness-only cases: 1, 3, 5, 64, 100, 129, 333, 1073, 2049 and 7211 tokens.

@@ -20,7 +20,7 @@ the input, not timed.
 (128, 2880, 4096), (512, 2880, 4096) and (1024, 1024, 1024) with a PyTorch model as baseline. This scenario is its
 N = 2880, K = 4096 shape with M extended to prefill token counts so that 100x of var-axis span is reachable.
 The weight is 5.9 MB, so counts up to 512 (including the old task's 128 and 512) are estimated under or at the 10 us
-floor (fp8 flops / 2e15 plus a 4 us floor is about 10 us at M = 512) and are correctness-only; performance cases run
+floor and are correctness-only; performance cases run
 from 1024 to 131072 tokens (128x). The largest case writes a 755 MB output; its float64 reference output is 3 GB.
 
 **Baseline.** AITER's Triton `_gemm_a8wfp4_kernel` (`tl.dot_scaled` e4m3 x e2m1) with the launcher, `_get_splitk`, the

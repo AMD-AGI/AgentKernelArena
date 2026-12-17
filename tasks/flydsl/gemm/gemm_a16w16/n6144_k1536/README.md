@@ -47,7 +47,7 @@ atomic adds, so the baseline carries more rounding error than a single-pass kern
 
 ## Risks for the GPU audit
 
-- The table is borrowed, not tuned, and `m = 512` (about 10 us of ideal compute time) may fall under the 10 us
+- The table is borrowed, not tuned, and `m = 512` may fall under the 10 us
   floor or stay slow; if the audit shows under 10 us, move the smallest cases to correctness-only and extend the
   span with `m = 131072`.
 - No FlyDSL toolchain or GPU was available when this package was written: only the CPU checks ran. Every

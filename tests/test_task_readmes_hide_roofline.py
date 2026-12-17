@@ -1,6 +1,9 @@
 """A task's README is part of the agent's prompt, so it does not give the task's roofline away.
 
-Reads every task README and the ``roofline.json`` beside it; nothing is run.
+It does not name the roofline, state a time of the task's ``roofline.json``, compute a time from the
+device's peak rates (the roofline's own formula) or call a figure a limit. An estimate of the
+baseline's time that names no rate is not covered. Reads every task README and the ``roofline.json``
+beside it; nothing is run.
 """
 from __future__ import annotations
 
@@ -13,10 +16,21 @@ TASKS = ROOT / "tasks"
 READMES = sorted(TASKS.glob("**/README.md"))
 TIME = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(us|µs|μs|ms)\b")
 KEYS = ("estimate_us", "bound_us")
+# "bytes / 4.5 TB/s + flops at 2 PFLOP/s + 4 us": a time at the device's peak bandwidth or matrix rate.
+DEVICE_RATE = re.compile(r"\d\s*TB/s|PFLOP/s|PFLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
+PENDING = {"flydsl/moe/minimax_m31_flash_ffn/tp4"}
+STATED_LIMIT = re.compile(
+    r"\bideal\b|lower bounds? of|(?:matrix|MFMA|HBM) peak|peak (?:HBM|MFMA)|far from peak|near-peak|achievable HBM|"
+    r"(?:at|below) (?:the )?(?:full |HBM )?bandwidth\b|bandwidth (?:roofline|limit|estimate|model|formula)", re.I)
 
 
 def _task(readme: Path) -> str:
     return readme.parent.relative_to(TASKS).as_posix()
+
+
+def _lines(pattern: re.Pattern) -> list[str]:
+    return [f"{_task(readme)}:{number}" for readme in READMES
+            for number, line in enumerate(readme.read_text(encoding="utf-8").splitlines(), 1) if pattern.search(line)]
 
 
 def _quoted_roofline_times(text: str, roofline: dict) -> set[str]:
@@ -59,6 +73,29 @@ def test_no_task_readme_states_a_time_of_its_own_roofline():
             if times:
                 stated[_task(readme)] = sorted(times)
     assert stated == {}
+
+
+def test_no_task_readme_computes_a_time_from_the_device_s_peak_rates():
+    # One README still gives the read rate behind its estimate; drop it from PENDING with that sentence.
+    assert {line.rsplit(":", 1)[0] for line in _lines(DEVICE_RATE)} == PENDING
+
+
+def test_no_task_readme_calls_a_figure_a_limit():
+    assert _lines(STATED_LIMIT) == []
+
+
+def test_peak_rates_and_limits_are_recognised():
+    for text in ("35 MB: 7.9 us at 4.5 TB/s plus the 4 us fixed cost", "21 us at 1 PFLOP/s", "bytes / 4.5e12 B/s plus 4 us",
+                 "fp8 flops / 2e15 plus a 4 us floor", "2e15 flop/s"):
+        assert DEVICE_RATE.search(text), text
+    for text in ("17 us ideal", "give lower bounds of 2 .. 136 us", "at the MI355X float32 matrix peak",
+                 "11 us at the MI355X peak HBM bandwidth", "the baseline is far from peak", "slower than the bandwidth estimate",
+                 "about 13 us at full bandwidth"):
+        assert STATED_LIMIT.search(text), text
+    # Work, a measured rate and a regime are not limits.
+    for text in ("the largest is about 4.3e12 flops", "upstream reports about 560 TFLOPS", "6.3M / 49152 = 128x",
+                 "latency-bound rather than bandwidth-bound", "the peak limit (16x the bound)", "lower bound -5"):
+        assert not DEVICE_RATE.search(text) and not STATED_LIMIT.search(text), text
 
 
 def test_a_stated_roofline_time_is_recognised():

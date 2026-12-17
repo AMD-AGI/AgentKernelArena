@@ -58,8 +58,8 @@ per-sequence recurrent state to cache after a chunked Mamba2 prefill.
   arithmetic, masks and memory accesses are unchanged: in the Triton interpreter on reduced shapes the
   adapted kernel's output is bitwise identical to the upstream kernel's, and a gfx950 compile with
   Triton's own argument specialization succeeds for every workload case (upstream fails only the largest).
-- Timing: the baseline's small tiles make it compute-latency bound rather than bandwidth bound, so its
-  times are well above the bandwidth estimate. The MI355X QA audit measured 52 us (t2048_s2) to 1.96 ms
+- Timing: the baseline's small tiles make it compute-latency bound rather than bandwidth bound.
+  The MI355X QA audit measured 52 us (t2048_s2) to 1.96 ms
   (t131072_s128).
 - Coverage versus the schema-v2 task: that task used float16 inputs, uniform sequences and no initial states.
   This scenario uses bfloat16 (the production Mamba2 dtype) and always passes initial states, which exercises a

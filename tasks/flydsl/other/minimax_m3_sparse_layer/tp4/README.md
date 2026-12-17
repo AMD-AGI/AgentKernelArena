@@ -98,7 +98,7 @@ the production widths 1 (decode), 4 (EAGLE3 verify of one request, 3 draft token
 ragged contexts in [ctx / 2, ctx]): three compiled row counts. Monokernels serve decode / verify only; prefill does
 not apply.
 
-Estimated baseline time (bytes a rank reads at ~5 TB/s cold: 30 MB of attention weights, 7.5 MB an expert slice,
+Estimated baseline time (bytes a rank reads cold: 30 MB of attention weights, 7.5 MB an expert slice,
 128 B of index K a context token; the in-kernel synchronization adds more): rows 1, 16K / 64K / 128K: 14 / 15 /
 17 us; rows 4 (17 experts), 52K / 108K / 128K: 33 / 34 / 35 us; rows 16 (~51 experts), 64K / 128K: 88 / 93 us.
 

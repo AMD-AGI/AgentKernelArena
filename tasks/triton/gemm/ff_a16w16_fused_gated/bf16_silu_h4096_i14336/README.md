@@ -60,9 +60,9 @@ stacked gate+up weight has 2 x 14336 = 28672 rows.
 
 `n_tokens` is the number of tokens of a decode step: 1 to 256 concurrent sequences. AITER documents this kernel as
 meant for small batches (the wrapper warns above 64 rows because the unfused pair of GEMMs is faster there), so the
-axis stops at 256; the cases above 64 exercise the default configuration. The three matrices (352 MB) take about 78 us
-to stream at 4.5 TB/s, so even `n_tokens = 1` is above the 10 us floor (estimated about 82 us); `n_tokens = 256` is
-90 GFLOP, about 90 us of compute and about the same of streaming (estimated 100 us). Seven performance cases (1, 4, 8, 32, 64,
+axis stops at 256; the cases above 64 exercise the default configuration. The three matrices are 352 MB,
+so even `n_tokens = 1` is above the 10 us floor; `n_tokens = 256` is
+90 GFLOP. Seven performance cases (1, 4, 8, 32, 64,
 128 and 256 tokens) span 256x. Correctness-only cases: `n_tokens` = 3, 17, 65 and 100, covering the minimum, a non-power-of-two size, sizes that are not multiples of 16, and the
 first size of the default configuration.
 

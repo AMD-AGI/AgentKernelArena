@@ -19,7 +19,7 @@ program, a boundary check on the row axis and a masked store, wrapped in `run()`
 source is AMD-authored and carries no upstream license, so provenance is the task itself
 (`task-original`).
 
-Risk: the smallest timed case (131072 rows, 34 MB) is estimated at 11-12 us on the bandwidth model;
+Risk: the smallest timed case (131072 rows, 34 MB) is close to the floor;
 check on hardware that the baseline takes at least 10 us there.
 
 Sibling scenario of `fp16_n128`: the original task benchmarked this kernel in float16, float32 and

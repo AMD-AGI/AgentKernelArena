@@ -67,13 +67,13 @@ tokens over the other sequences at random, so lengths, offsets and the longest s
 sequences by decreasing length. `q`, `k`, `v` are standard normal.
 
 Performance cases: 1 to 256 sequences, 4k to 262k packed tokens, `max_seq_len` 1536 (most cases), 4096 and 16384.
-Estimated baseline time, from `2 x H x D x sum(L^2)` FLOP for the two causal products (qk and pv, with
-the L^2/2 causal pairs counted at 2 FLOP each) at 1 PFLOP/s plus about 4 us (the SiLU needs one exponential per
-score, small against that): one 4096-token sequence is 1.7e10 FLOP, 17 us ideal, about 21 us with the fixed cost
-(the smallest performance case); eight sequences of at most 1536 tokens (about 1e7 for sum(L^2)) are 1e10 FLOP,
-10 us ideal, about 14 us, and the real kernel (64-row query tiles, 4 x 24 programs) is expected to run
-well above that; one 16384-token sequence is 2.7e11 FLOP, 0.27 ms ideal; 256 sequences in 262144 tokens are
-about 3.7e11 FLOP, 0.37 ms ideal (the largest case). Batches of tens of tokens (one token, 23, 40, 129, 333,
+Work per case, from `2 x H x D x sum(L^2)` FLOP for the two causal products (qk and pv, with
+the L^2/2 causal pairs counted at 2 FLOP each; the SiLU needs one exponential per
+score, small against that): one 4096-token sequence is 1.7e10 FLOP
+(the smallest performance case); eight sequences of at most 1536 tokens (about 1e7 for sum(L^2)) are 1e10 FLOP
+(the real kernel uses 64-row query tiles, 4 x 24 programs);
+one 16384-token sequence is 2.7e11 FLOP; 256 sequences in 262144 tokens are
+about 3.7e11 FLOP (the largest case). Batches of tens of tokens (one token, 23, 40, 129, 333,
 513, 1000, 1537, 2000) and the variants with 1 and 5 context tokens are correctness-only.
 
 ## Error bound

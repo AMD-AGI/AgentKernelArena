@@ -99,7 +99,7 @@ var-axis size (`workload_evidence.json` holds the source, frequencies and deriva
 is nearly the same at every point: the bank adds at most 1 MB to the 98 MB a launch moves.
 
 Estimated baseline time (not measured): about 98 MB moved (90 MB weight, the 6.3 MB of per-token
-states, the committed state, bank and prefix), 20 us at 5 TB/s, plus the seam -> GEMV -> recurrence
+states, the committed state, bank and prefix), plus the seam -> GEMV -> recurrence
 hand-off chain: 25-35 us per performance case. An evaluation builds six kernels per implementation
 (rows 1, 3, 8 x the cases' bank depths); expected wall time 4-8 min, dominated by FlyDSL compiles
 (not measured). Dropping the two correctness-only cases saves two builds per implementation.

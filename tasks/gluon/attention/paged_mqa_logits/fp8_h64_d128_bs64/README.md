@@ -53,10 +53,9 @@ average), so lengths are ragged and not multiples of a block or a 256-key chunk.
 kernel addresses the cache with 32-bit element offsets (`block * 8448` must stay below 2^31, 254 k blocks) and the
 largest case holds 229 k blocks (1.94 GB).
 
-Performance cases (9) span 229376 to 29360128 in `batch_size * next_n * ctx` (128x). Estimated baseline time per
-case, from the bytes streamed (every `next_n` row reads the keys again) plus the logits prefill, at 4.5 TB/s plus
-4 us: about 10 us for the smallest (two 112k-token sequences) and 0.73 ms for the largest (128 sequences at 112k
-with a draft token). The smallest case is close to the 10 us floor. Tiny and
+Performance cases (9) span 229376 to 29360128 in `batch_size * next_n * ctx` (128x). Every `next_n` row reads the keys
+again, and the kernel prefills the logits. The smallest case is two 112k-token sequences and the largest 128 sequences at 112k
+with a draft token. The smallest case is close to the 10 us floor. Tiny and
 single-sequence shapes are correctness-only. Boundary correctness cases: the axis minimum (`b1_n1_c128`), a
 non-power-of-two batch (`b3_n2_c1000`) and contexts that are not multiples of 16 (777, 1000, 4097).
 

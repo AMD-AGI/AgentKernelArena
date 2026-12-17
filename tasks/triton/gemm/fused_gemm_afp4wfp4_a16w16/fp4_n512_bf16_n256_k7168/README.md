@@ -34,8 +34,8 @@ a separate upstream kernel in production, so it is input here, not timed.
 
 **Workloads.** M is the token count of the layer input. Decode batches 1 to 512 and unaligned counts (3, 17, 100, 1000) are
 correctness-only (M = 512 moves about 16 MB and estimates to about 10 us, at the floor, so it is not scored); performance cases are prefill token counts from 1024 to
-131072 (128x). Estimated baseline time (bytes / 4.5 TB/s + flops at 4 PFLOP/s fp4 and 1 PFLOP/s bf16 + 4 us): M = 1024 about
-15 us, about 1.5x above the 10 us floor (26 MB, 3.8 GFLOP fp4 and 3.8 GFLOP bf16 at 1 PFLOP/s), M = 131072 about 1.7 ms.
+131072 (128x). M = 1024 moves 26 MB and does
+3.8 GFLOP of fp4 and 3.8 GFLOP of bf16.
 
 **Baseline.** AITER's Triton `_fused_gemm_afp4wfp4_a16w16_kernel` (`tl.dot_scaled` e2m1 x e2m1 for the first N programs, a
 bf16 `tl.dot` for the rest) with its reduce kernel, the launcher logic and the shape-specialized gfx950 table

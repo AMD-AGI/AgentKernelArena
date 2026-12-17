@@ -16,8 +16,8 @@ the old 17 x 19 x 35 control cannot occur with N = K = 128 fixed; partial m tile
 100 and 1000 cases.
 
 **Workloads.** The original N = K = 128 shape (M = 128) moves 4 MB and runs below the 10 us timing floor,
-so the performance cases scale the batch of products: M = 1280 to 131072 (42 MB to 4.3 GB of `b`, 102x span;
-an estimated 13 us to 1 ms at the HBM bandwidth). M = 1, 3, 100, 128 (the original test shape) and 1000 are
+so the performance cases scale the batch of products: M = 1280 to 131072 (42 MB to 4.3 GB of `b`, 102x span).
+M = 1, 3, 100, 128 (the original test shape) and 1000 are
 correctness-only. The declared maximum M = 131072 is where the baseline's int32 offsets reach 2^31 - 1.
 Inputs are normal(0, 1), as in the original benchmark.
 
@@ -37,7 +37,6 @@ preallocated output instead of a zero-filled one. `baseline/LICENSE` is the MIT 
 project and the rocmbench suite.
 
 **GPU risks (not yet run).** The [32, 16, 64] three-dimensional tile is register-heavy (128 float16 values
-per thread before the float32 reduction) and the grid has one program per 16 rows, so the baseline may stay
-well below the HBM bandwidth; the smallest performance case (M = 1280, about 13 us at full bandwidth) is
-then safely above the floor, but if the kernel turns out near the bandwidth limit it is the case closest to
+per thread before the float32 reduction) and the grid has one program per 16 rows. The smallest performance case (M = 1280) is
+expected to be safely above the floor, and it is the case closest to
 10 us.

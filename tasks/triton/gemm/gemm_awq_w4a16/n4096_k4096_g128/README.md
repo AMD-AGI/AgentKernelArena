@@ -16,8 +16,8 @@ toy shapes (K <= 256); both are replaced.
 It replaces the old per-element Python loop reference with a vectorized form of the same math (checked against the loop
 form on a small shape).
 
-**Workloads.** Token counts for the layer. Weights are 8 MB packed, so the estimated baseline time (fp16 flops / 1e15 plus a
-4 us floor) is below 10 us under about M = 192; decode-sized M <= 128 and the unaligned cases are correctness-only.
+**Workloads.** Token counts for the layer. Weights are 8 MB packed, so the estimated baseline time
+is below 10 us under about M = 192; decode-sized M <= 128 and the unaligned cases are correctness-only.
 Performance cases run from 256 to 32768 tokens (128x). The old tasks' toy shapes (M 32 to 128, K <= 256) are far below the
 timing floor and are dropped.
 

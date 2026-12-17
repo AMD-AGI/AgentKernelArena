@@ -36,8 +36,7 @@ realistic magnitudes.
 
 `m` is the number of tokens of a step: decode batches of a few hundred tokens up to batched prefill chunks.
 The performance cases are memory-bound (about 68 KB moved per token across the 128 heads: 272 B of fp4 activations
-and scales plus 256 B of bfloat16 output per head) and start at 384 tokens, estimated at 10.8 us (bytes / 4.5e12 B/s
-plus 4 us; 256 tokens would be about 8.8 us and is correctness-only). 38400 tokens (estimated about 580 us) give the
+and scales plus 256 B of bfloat16 output per head) and start at 384 tokens (256 tokens is correctness-only). 38400 tokens give the
 required 100x span. The largest case holds 1.3 GB of inputs and a 5.0 GB float64 reference output. Boundary
 cases: 1 token (axis minimum), 3 (non power of two), 17, 100, 1000 and 3000 (not multiples of 16, above 16).
 
@@ -55,7 +54,7 @@ recorded in any of the vendored files or their upstream directories.
 
 ## Comparison and memory
 
-`tl.dot_scaled` needs gfx950. M = 384 is the floor of the performance cases (10.8 us by the bandwidth
-estimate, which is optimistic for this tile shape). Output comparison keeps several float64 temporaries of the whole
+`tl.dot_scaled` needs gfx950. M = 384 is the floor of the performance cases.
+Output comparison keeps several float64 temporaries of the whole
 output (5 GB each at 38400 tokens). The default `baseline_relative` bound is used; accumulation order inside a tile
 differs between implementations only by float32 rounding, far below the bfloat16 output rounding.

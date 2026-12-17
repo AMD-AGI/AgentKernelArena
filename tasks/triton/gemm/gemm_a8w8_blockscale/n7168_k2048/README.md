@@ -19,7 +19,7 @@ multiplies in float64, chunked over rows.
 PyTorch-oracle FlyDSL task and a reference-kernel competition task (both with M = 16 to 128 at N = 7168, K = 2048),
 and a vLLM Triton `w8a8_block_fp8_matmul` task (toy shapes). N = 7168, K = 2048 is the real shape they share; M of
 16, 64, 96 and 128 come from the competition and tuned-GEMM-table shapes. These decode-sized batches run below
-the 10 us floor (the 15 MB weight read is about 3.3 us) and are correctness-only; performance cases run from 512
+the 10 us floor and are correctness-only; performance cases run from 512
 to 65536 tokens (128x), which are prefill chunks and long prefills.
 
 **Baseline.** AITER's Triton `gemm_a8w8_blockscale_preshuffle` (`_gemm_a8w8_blockscale_preshuffle_kernel`, see

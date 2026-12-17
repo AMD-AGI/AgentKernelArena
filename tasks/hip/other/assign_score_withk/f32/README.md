@@ -34,6 +34,6 @@ its kernel and its backward pass is a different operator.
 - **Workloads.** The old task used tiny shapes (up to 4x256x128 centers, O up to 32); these are replaced by
   PAConv-scale shapes (1024 to 4096 centers per cloud, batches of 1 to 64). Timed cases span 2 x 1024 to
   64 x 4096 centers (128x); smaller ones, including the single 1024-center cloud (estimated 10 to 20 us, too close to the floor), are correctness-only. Memory: the largest case holds about 4.3 GB of
-  features. Timing risk: the baseline gathers features with a stride of K between consecutive threads, so it
-  is slower than the bandwidth bound; the smallest timed case (2 x 1024 centers, 2 Mi threads) is estimated
+  features. Timing risk: the baseline gathers features with a stride of K between consecutive threads;
+  the smallest timed case (2 x 1024 centers, 2 Mi threads) is estimated
   at 20 to 40 us.

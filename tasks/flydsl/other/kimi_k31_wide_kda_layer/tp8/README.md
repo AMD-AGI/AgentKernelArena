@@ -142,7 +142,7 @@ Three compiled widths for the 10-minute budget: 16 rows (R = 2), 128 rows (R = 9
 declares the production-range exemption (`performance_span`, policy `production_range`) with observed range and
 perf range both 2 .. 48.
 
-Estimated baseline time per rank (not measured; ~160 MB of weights a rank at ~5 TB/s, the KDA state, about a
+Estimated baseline time per rank (not measured; ~160 MB of weights a rank, the KDA state, about a
 dozen dependent cross-rank hand-offs, and the 384-row bucket's ~60 GFLOP a rank): R = 2 ~70-90 us, R = 9 / 16
 ~90-110 us, R = 36 / 48 ~130-180 us; all well above the 10 us floor.
 

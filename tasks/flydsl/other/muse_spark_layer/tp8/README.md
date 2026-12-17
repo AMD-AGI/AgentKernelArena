@@ -114,7 +114,7 @@ r1 at 16K / 128K / 256K / 512K, r2 at 256K, r8 at 64K / 256K. Correctness-only: 
 (non-power-of-two), r8_c4099 (not a multiple of 16), r1_c25859 (the step's rows straddle a chunk boundary
 inside a two-chunk partition: the mask fix's regression case), r1_c1048576 (cap).
 
-Estimated baseline time per rank (bytes at ~5 TB/s plus ~40 us of hand-offs; TP-expert slices of ~57 / 101 /
+Estimated baseline time per rank (bytes read from HBM plus ~40 us of hand-offs; TP-expert slices of ~57 / 101 /
 221 distinct experts at 3.2 MB each, KV 256 B a key a rank): r1_c16k ~90 us, r1_c128k ~100 us, r1_c256k
 ~105 us, r1_c512k ~120 us, r2_c256k ~145 us, r8_c64k ~230 us, r8_c256k ~290 us. All are above the 10 us
 floor. The repository's own measurement (16 rows, ~95K context: 11.88 ms for a 62-layer step) is consistent.

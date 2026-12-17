@@ -81,8 +81,8 @@ not a relaxation. No bound is overridden.
 
 Total tokens of chunked-prefill batches from 1280 to 131072 (102x span; the upper end is bounded
 by the memory of the float64 reference and its compare temporaries at 8192 channels). Per token the
-kernel reads 16 KB (`x`) and writes 16 KB (`q`, `k`, `v`), so the perf cases move 42 MB to 4.3 GB and
-the smallest is estimated at about 13 us on MI355X (42 MB / 4.5e12 B/s + 4 us). Production prefill
+kernel reads 16 KB (`x`) and writes 16 KB (`q`, `k`, `v`), so the perf cases move 42 MB to 4.3 GB.
+Production prefill
 steps are typically 2048 to 16384 tokens, and long-context prefill chunks reach tens of thousands.
 Batches below 1280 tokens run under 10 us and are correctness-only, together with the boundary cases 1
 (minimum), 3 (the state length), 48 (not a multiple of 64, multiple of 16), 300 (two short sequences) and

@@ -67,7 +67,7 @@ lives in a buffer allocated on each call, as Inductor's generated wrapper does. 
 max-autotune would also benchmark are not part of a vendorable baseline. `baseline/LICENSE` is the PyTorch
 BSD-3-Clause license.
 
-**GPU risks (not yet run).** The block configs were not autotuned on MI355X, so the baseline may be well below
-the float32 matrix peak. The simulated MFMA rounding (each 4-term step added with one rounding) is a model;
+**GPU risks (not yet run).** The block configs were not autotuned on MI355X.
+The simulated MFMA rounding (each 4-term step added with one rounding) is a model;
 if the hardware rounds differently, the baseline's SQNR (132.6 dB simulated) moves, with 10 dB of margin to the
 threshold. The largest case's float64 reference needs about 1.6 GB of device temporaries.

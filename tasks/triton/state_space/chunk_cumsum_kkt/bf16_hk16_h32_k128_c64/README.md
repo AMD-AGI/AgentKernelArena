@@ -96,8 +96,8 @@ the kernel's `exp2`/log2-space formulation.
 ## Workloads
 
 Token counts from 4096 to 409600 (100x span). Traffic is about 12.7 KB per token (4 KB of keys, 0.25 KB of
-`beta` and `g`, 8 KB of `A`, 0.13 KB of `g_cumsum`), so the smallest performance case moves about 52 MB and
-is estimated at 15.6 us on MI355X (52 MB / 4.5e12 B/s + 4 us); the largest moves 5.2 GB (about 1.2 ms).
+`beta` and `g`, 8 KB of `A`, 0.13 KB of `g_cumsum`), so the smallest performance case moves about 52 MB;
+the largest moves 5.2 GB.
 Production prefill chunks are typically 2048 to 16384 tokens per step; larger counts stand for batched or
 long-context prefill and are needed for the 100x span. Axis minimum 1, a partial chunk (65), 100
 (non-power-of-two, not a multiple of 16) and 1000 are correctness-only. The largest

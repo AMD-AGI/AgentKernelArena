@@ -18,9 +18,9 @@ uniform on [-1/128, 1/128], the range of PyTorch's default `nn.Linear` initializ
 logits then have a standard deviation of about 1/3, so each softmax row is fairly flat.
 
 **Workloads.** Eight performance batches from 8 to 1024 (128x span): the five KernelBench batches plus 8, 16
-and 32, which the original 16x span lacked. Every call streams the 1 GiB weight, at least about 240 us at
-the MI355X's achievable HBM bandwidth even for batch 8; batch 1024 is 0.55 TFLOP of float32 matrix work,
-about 3.5 ms at the float32 matrix peak. Batches 1 (the axis minimum), 3, 100 and 1000 are correctness-only
+and 32, which the original 16x span lacked. Every call streams the 1 GiB weight, even for batch 8;
+batch 1024 is 0.55 TFLOP of float32 matrix work.
+Batches 1 (the axis minimum), 3, 100 and 1000 are correctness-only
 boundary shapes (100 and 1000 are not multiples of 16 or of the baseline's row tiles). The float64 reference
 needs a 2 GiB float64 copy of the weight.
 
@@ -88,8 +88,8 @@ commit `d0f2af8b`), since no GPU was available to run Inductor:
 
 `baseline/LICENSE` is the PyTorch BSD-3-Clause license.
 
-**GPU risks (not yet run).** The block configs were not autotuned on MI355X, so the baseline may be well
-below the float32 matrix peak, and small batches launch only 256 GEMM tiles over the 1 GiB weight. The
+**GPU risks (not yet run).** The block configs were not autotuned on MI355X,
+and small batches launch only 256 GEMM tiles over the 1 GiB weight. The
 threshold leaves 0.3 to 1.0 dB to scalar-FMA-loop candidates and is calibrated on emulated rounding: if the
 hardware's float32 MFMA rounds after every product rather than once per 4-product step, the baseline itself
 scores about 121 dB, still above the threshold; a baseline below 120.5 dB on MI355X would fail its own

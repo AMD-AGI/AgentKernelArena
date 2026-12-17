@@ -35,9 +35,9 @@ call, not values folded into the weights ahead of time.
     `matrix_instr_nonkdim=16` that Inductor's ROCm config finalization adds (its `kpack=2`, which Triton
     resets to 1 on gfx950, is omitted). No autotuning runs.
 - **Workloads.** KernelBench's `get_inputs` shapes (batch 32 to 128 at 64x64 and 128x128), plus batch 32 and
-  64 at 224x224 and batch 16 and 64 at 512x512. Performance cases run from 32x64x64 (36 MB and 1.1 GFLOP,
-  at least 12 us by bandwidth alone; the baseline's K padding to 16 makes it 2.3 GFLOP of float32 MFMA
-  work, at least 14 us at the MI355X float32 matrix peak) to 64x512x512 (4.8 GB, 153 GFLOP), a 128x span. Single images,
+  64 at 224x224 and batch 16 and 64 at 512x512. Performance cases run from 32x64x64 (36 MB and 1.1 GFLOP;
+  the baseline's K padding to 16 makes it 2.3 GFLOP of float32 MFMA
+  work) to 64x512x512 (4.8 GB, 153 GFLOP), a 128x span. Single images,
   including one 224x224 inference image below the timing floor, odd non-square batches, the height
   minimum (one output row) and the width minimum (one output column) are correctness-only boundary
   cases. The largest case holds 0.5 GB of input, 4.3 GB of output and an 8.5 GB float64 reference per

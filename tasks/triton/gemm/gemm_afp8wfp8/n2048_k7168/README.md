@@ -15,8 +15,8 @@ quantization is part of the operator.
 chunks of 8192 to bound memory (the largest case needs about 4 GB per chunk intermediate).
 
 **Workloads.** From the old tasks (same operator in two of them; shared shape M=128, N=2048, K=7168), with M widened to
-prefill token counts. The weight is 14.7 MB, so the estimated baseline time stays under 10 us (fp8 flops / 2e15 plus a
-4 us floor) up to M of about 256; M <= 256 (including the decode-sized 128) are correctness-only. Performance cases run
+prefill token counts. The weight is 14.7 MB, so the estimated baseline time stays under 10 us
+up to M of about 256; M <= 256 (including the decode-sized 128) are correctness-only. Performance cases run
 from 512 to 65536 tokens (128x).
 
 **Baseline.** AITER's Triton `_gemm_afp8wfp8_kernel` (non-split-K, one static 128x128x128 tile config, group size 8,

@@ -16,7 +16,7 @@ keys are the blocks the head's table assigns to it. The reference gathers them e
 **Workloads.** Performance cases are the decode steps whose K/V traffic (16 KiB per token) takes the
 baseline longer than 10 us: 4096 to 524288 packed tokens (128x). Shorter contexts are correctness-only.
 The largest case holds an 8.6 GB KV cache. Risk: the 4096-token single request moves about 67 MB of
-K/V traffic (roughly 15 us at HBM bandwidth), the closest case to the 10 us floor.
+K/V traffic, the closest case to the 10 us floor.
 
 **Baseline.** AITER's persistent stream-K Triton kernel, vendored. Changes: the partial-result scratch
 (`Mp`, `Lp`, `Op`) and the lock array, which the old harness pre-allocated, are allocated and zeroed inside

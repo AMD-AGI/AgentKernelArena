@@ -37,7 +37,7 @@ is always allowed in addition to twice the baseline's own error. The `k_pe` colu
 **Workloads.** M is the number of tokens whose compressed KV is up-projected. SGLang bounds a one-shot or chunked prefix KV by `SGLANG_MAX_KV_CHUNK_CAPACITY`
 (default 128 K tokens); the largest case here is 32768 because the float64 `k` of one case is `m x 24576` doubles (6.4 GB at 32768) and the comparison makes
 several copies. Counts from 1 to 1000 are correctness-only; performance cases run from 256 to 32768 tokens (128x). The kernel reads an 8.4 MB weight and writes
-41 KB per token. Estimated baseline time (bytes / 4.5 TB/s + fp4 flops at 4 PFLOP/s + 4 us): M = 256 about 10.4 us (20 MB, 8.6 GFLOP), M = 32768 about 0.37 ms (1.4 GB).
+41 KB per token. M = 256 moves 20 MB and does 8.6 GFLOP; M = 32768 moves 1.4 GB.
 
 **Baseline.** AITER's Triton `_fused_gemm_afp4wfp4_split_cat` kernel (`tl.dot_scaled` e2m1 x e2m1) with its reduce kernel, the launcher logic, `get_splitk` and the
 N = 32768, K = 512 gfx950 table (the basic afp4wfp4 family, which the wrapper's `_get_config` imports) inlined (see `provenance` in `task.yaml`; `baseline/LICENSE` is
@@ -46,5 +46,5 @@ partition, so no case splits K and the reduce kernel is never launched here; the
 The upstream files carry the SPDX header `MIT` and `Copyright (C) 2024-2026, Advanced Micro Devices, Inc.`, kept verbatim; no third-party origin is noted in any
 vendored file or in its history.
 
-**Kernel notes.** `tl.dot_scaled` needs gfx950. M = 256 is estimated at 10.4 us by the bandwidth formula, only barely above the 10 us floor;
-the real kernel at that M uses a 256x128 tile and is slower than that estimate. fp8 rounding of the outputs happens in the kernel (`.to(float8_e4m3fn)`).
+**Kernel notes.** `tl.dot_scaled` needs gfx950. M = 256 is estimated only barely above the 10 us floor;
+the real kernel at that M uses a 256x128 tile. fp8 rounding of the outputs happens in the kernel (`.to(float8_e4m3fn)`).

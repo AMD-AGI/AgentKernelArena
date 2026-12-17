@@ -16,8 +16,8 @@ GEMM slot (cast fused into the load path, no separate conversion kernel).
 **Inputs.** `a` standard normal, `b` normal with std 0.05 (so |out| stays around 3, well inside float16).
 
 **Workloads.** The old shapes were far too small to time. Row counts here run from 256 to 32768 (128x) at the fixed
-4096x4096 weight (32 MB). The estimated baseline time at M = 256 is about 12 us (8.6 GFLOP / 1e15 plus the 4 us
-floor); smaller batches are correctness-only. The largest case reads 512 MB of float32 activations.
+4096x4096 weight (32 MB). M = 256 is 8.6 GFLOP and is the smallest performance case;
+smaller batches are correctness-only. The largest case reads 512 MB of float32 activations.
 
 **Baseline.** The rocmbench `matmul_kernel` unchanged (grouped program ids, masked K tail, per-tile `.to` casts of
 both operands, `tl.dot` with a float32 accumulator), wrapped in `run()` with a fixed 128x128x64 tile and GROUP_M 8

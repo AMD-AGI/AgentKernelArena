@@ -87,10 +87,10 @@ kernel family are `293b3b2b` ("Add optimized FMHA kernel on MI355X (#629)", 2026
 ## Workloads
 
 Prompt lengths of 1k-16k tokens at batch 1, and batches of 4-16 prompts of 2k-16k tokens
-(`batch * seq_len` from 1024 to 131072, 128x). `(16, 8192)` is the GQA shape of FlyDSL's FP8 benchmark. Estimated
-baseline time from the causal flops (`4 * 64 * 128` per query-key pair, `seq_len^2 / 2` pairs per sequence) at
-2.0 PFLOP/s plus 4 us: the smallest performance case (1, 1024) is 17 GFLOP, about 13 us (the 256 workgroups are a
-single wave on the GPU, so the real time is likely higher); the largest, (16, 8192), is 17.6 TFLOP, about 8.8 ms. Correctness-only cases: the minimum `(1, 1)`, `(1, 128)`, odd batch and lengths `(3, 384)`,
+(`batch * seq_len` from 1024 to 131072, 128x). `(16, 8192)` is the GQA shape of FlyDSL's FP8 benchmark. By
+the causal flops (`4 * 64 * 128` per query-key pair, `seq_len^2 / 2` pairs per sequence),
+the smallest performance case (1, 1024) is 17 GFLOP (its 256 workgroups are a
+single wave on the GPU) and the largest, (16, 8192), is 17.6 TFLOP. Correctness-only cases: the minimum `(1, 1)`, `(1, 128)`, odd batch and lengths `(3, 384)`,
 `(11, 384)`, batch 17 `(17, 256)`, `(2, 640)` and the unaligned `(1, 2176)` (17 x 128). Ragged lengths are
 supported by the kernel and are correctness cases here: `(1, 1)`, `(2, 100)`, `(2, 1000)` and `(1, 3001)`. The evidence at v0.3.2:
 `init_tile_bounds` in `flash_attn_utils.py` pads the KV tile count to an even number of at least 4 and says the extra tiles

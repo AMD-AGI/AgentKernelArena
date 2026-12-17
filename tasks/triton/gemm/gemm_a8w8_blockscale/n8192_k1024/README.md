@@ -20,8 +20,8 @@ The reference receives the logical operands (unshuffled `b`, plain `a_scale`) an
 `amax / 448` per 1x128 group and per 128x128 block, so codes and scales are consistent and the output is meaningful.
 
 **Workloads.** The old task (a FlyDSL port of the AITER op) swept M from 1 to a few thousand tokens. Here M runs
-to prefill chunk sizes so that 100x of span is reachable: counts up to 1000 are correctness-only (the weight is 8 MB;
-fp8 flops / 2e15 plus a 4 us floor is about 12.6 us at M = 1024), performance cases run from 1024 to 131072 tokens
+to prefill chunk sizes so that 100x of span is reachable: counts up to 1000 are correctness-only (the weight is 8 MB),
+performance cases run from 1024 to 131072 tokens
 (128x). The largest case writes a 2 GB output and its float64 reference output is about 8.6 GB.
 
 **Baseline.** AITER's Triton preshuffle kernel `_gemm_a8w8_blockscale_preshuffle_kernel` with its launcher and the
