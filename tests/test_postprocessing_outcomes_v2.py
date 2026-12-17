@@ -380,6 +380,7 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     assert two["task_packages"] == {"gemm/x": {"triton": "a" * 64, "gluon": "a" * 64}}
     assert not note(triton, two) and [line for line in lines(triton, two) if any(mark in line for mark in verdicts)]
     assert "for example gemm/x" in note(two, report("moved", {"gemm/x@triton": "a", "gemm/x@gluon": "e"}))
+    assert "for example gemm/x" in note(two, report("partly", {"gemm/x@triton": "a", "gemm/x@gluon": None}))
     # The same task in another target language only: the candidate starts from another state, and
     # the progress score from another base. No verdict on the score; the other lines keep theirs.
     gluon = report("gluon", {"gemm/x@gluon": "a"})
@@ -387,6 +388,11 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     assert "Compare the speedups." in note(triton, gluon)
     marked = [line for line in lines(triton, gluon) if any(mark in line for mark in verdicts)]
     assert marked and not [line for line in marked if "Average Score" in line]
+    # A task has one package whatever the target language: another package in the other language
+    # is another task, and no line gets a verdict.
+    revised = report("revised", {"gemm/x@gluon": "e"})
+    assert "task package of 1 task(s) both runs have differs or is not recorded, for example gemm/x" in note(triton, revised)
+    assert not [line for line in lines(triton, revised) if any(mark in line for mark in verdicts)]
 
 
 def test_reports_say_why_each_search_ended_and_what_it_used(tmp_path):

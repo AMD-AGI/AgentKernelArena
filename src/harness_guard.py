@@ -18,6 +18,7 @@ import ast
 from collections import Counter
 import hashlib
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 from typing import Collection, Iterable
@@ -1244,24 +1245,37 @@ def initial_patching_sites(
 ) -> dict[str, dict[str, int]]:
     """The patching sites of the editable files of the starting package at ``root``.
 
-    With ``only``, no other file is opened: a resumed session passes the files of its verified
-    baseline manifest, so that nothing a task action left in the tree is read or parsed. The
-    manifest lists a file under its real path, so an editable file that the task declares through
-    a directory link of the package is looked up there and counted under the declared path.
+    With ``only``, no other file is opened: a resumed session passes the files and links of its
+    verified baseline manifest, so that nothing a task action left in the tree is read or parsed.
+    The manifest lists a file under its real path, so an editable file that the task declares
+    through a directory link of the package is looked up there and counted under the declared path.
     """
     base = Path(root).resolve()
-
-    def verified(relative: str) -> bool:
-        if only is None:
-            return True
-        try:
-            return (base / relative).resolve().relative_to(base).as_posix() in only
-        except ValueError:
-            return False
-
     return {relative: dict(sites) for relative in _editable_checked_files(root, spec)
-            if verified(relative)
+            if (only is None or _reaches_listed_file(base, relative, only))
             and (sites := _patching_sites_of(root / relative, spec.candidate.language)) is not None}
+
+
+def _reaches_listed_file(base: Path, relative: str, listed: Collection[str]) -> bool:
+    """Whether ``relative`` leads to a file of ``listed`` under ``base`` through links of ``listed`` only.
+
+    Every link on the way has to be listed itself: a link that a task action added later would
+    otherwise give a new path the starting sites of the file it points at.
+    """
+    pending, current, hops = list(Path(relative).parts), base, 0
+    while pending:
+        part = pending.pop(0)
+        current = current.parent if part == ".." else current / part
+        if not current.is_relative_to(base):
+            return False
+        if current.is_symlink():
+            target = Path(os.readlink(current))
+            hops += 1
+            # The links of a frozen starting package are relative (the session rewrites them).
+            if current.relative_to(base).as_posix() not in listed or target.is_absolute() or hops > 40:
+                return False
+            pending, current = [*target.parts, *pending], current.parent
+    return current.is_file() and current.relative_to(base).as_posix() in listed
 
 
 def snapshot_workspace_harness(

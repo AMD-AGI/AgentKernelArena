@@ -3,7 +3,9 @@
 It does not name the roofline, state a time of the task's ``roofline.json``, compute a time from the
 device's peak rates (the roofline's own formula) or call a figure a limit. An estimate of the
 baseline's time that names no rate is refused only where it equals a time of the roofline at the
-digits it is written with. Reads every task README and the ``roofline.json`` beside it; nothing is run.
+digits it is written with. The workspace also gets ``workload_evidence.json``, which is held to the
+same rules. Reads every task README and evidence file and the ``roofline.json`` beside it; nothing
+is run.
 """
 from __future__ import annotations
 
@@ -14,6 +16,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = ROOT / "tasks"
 READMES = sorted(TASKS.glob("**/README.md"))
+EVIDENCE = sorted(TASKS.glob("**/workload_evidence.json"))
 TIME = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(us|µs|μs|ms)\b")
 KEYS = ("estimate_us", "bound_us")
 SENTENCE = re.compile(r"(?<=[.;])\s+|\n\s*\n")
@@ -23,9 +26,11 @@ RANGE_START = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:-|to|/|\.\.)\s*(?=\d+(
 # A measured rate is refused as well: the estimate is the operator's work at the rates the device sustains.
 DEVICE_RATE = re.compile(r"\d\s*[TG]B/s|[PTG]FLOP/s|[PTG]FLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
 # Measured times that happen to agree with a value of the task's roofline to the digits they are
-# written with: task -> the times as its README writes them ("13.58 us"). Name the measurement
-# (the QA report, the source repository's benchmark) in a comment beside each entry.
-MEASURED: dict[str, frozenset[str]] = {}
+# written with: task -> the passages of its README that report them, as written ("the QA audit
+# measured 13.58 us"). Only that passage is exempt: the same figure elsewhere in the README is
+# checked like any other. Name the measurement (the QA report, the source repository's benchmark)
+# in a comment beside each entry.
+MEASURED: dict[str, tuple[str, ...]] = {}
 STATED_LIMIT = re.compile(
     r"\bideal\b|lower bounds? of|(?:matrix|MFMA|HBM) peak|peak (?:HBM|MFMA)|far from peak|near-peak|achievable HBM|"
     r"(?:at|below) (?:the )?(?:full |HBM )?bandwidth\b|bandwidth (?:roofline|limit|estimate|model|formula)", re.I)
@@ -40,21 +45,22 @@ def _lines(pattern: re.Pattern) -> list[str]:
             for number, line in enumerate(readme.read_text(encoding="utf-8").splitlines(), 1) if pattern.search(line)]
 
 
-def _quoted_roofline_times(text: str, roofline: dict, measured: frozenset[str] = frozenset()) -> set[str]:
+def _quoted_roofline_times(text: str, roofline: dict, measured: tuple[str, ...] = ()) -> set[str]:
     """The roofline times that ``text`` states.
 
     A time counts when it equals a roofline value rounded to the digits it is written with. One
     such time of four or more significant digits is a quotation; a time of three may also be a
     measurement that happens to agree, so three digits count only when two different written
-    times each agree with a roofline value. A time listed in ``measured`` ("13.58 us") is a
-    recorded measurement and does not count.
+    times each agree with a roofline value. A passage of ``measured`` ("the QA audit measured
+    13.58 us") reports a recorded measurement: its first occurrence is not read, and the same
+    time anywhere else in the text counts.
     """
     values = {f"{case}.{key}": float(entry[key]) for case, entry in roofline.get("cases", {}).items()
               for key in KEYS if isinstance(entry.get(key), (int, float))}
+    for passage in measured:
+        text = text.replace(passage, " ", 1)
     strong, weak = set(), {}
     for number, unit in TIME.findall(text):
-        if f"{number} {unit}" in measured:
-            continue
         whole, _, fraction = number.partition(".")
         digits = (whole + fraction).lstrip("0") if fraction else whole.strip("0")
         if len(digits) < 3:
@@ -104,45 +110,43 @@ def test_no_task_readme_names_the_roofline():
     assert named == []
 
 
-def test_no_task_readme_states_a_time_of_its_own_roofline():
+def _roofline_times_in_task_text(check) -> dict[str, list[str]]:
+    """Per README and workload-evidence file beside a roofline, the roofline times ``check`` finds in it."""
     stated = {}
-    for readme in READMES:
-        roofline = readme.parent / "roofline.json"
+    for path in [*READMES, *EVIDENCE]:
+        roofline = path.parent / "roofline.json"
         if roofline.is_file():
-            times = _quoted_roofline_times(readme.read_text(encoding="utf-8"), json.loads(roofline.read_text()),
-                                           MEASURED.get(_task(readme), frozenset()))
+            times = check(path, path.read_text(encoding="utf-8"), json.loads(roofline.read_text()))
             if times:
-                stated[_task(readme)] = sorted(times)
-    assert stated == {}
+                stated[path.relative_to(TASKS).as_posix()] = sorted(times)
+    return stated
 
 
-def test_no_task_readme_estimates_a_time_of_its_own_roofline():
-    stated = {}
-    for readme in READMES:
-        roofline = readme.parent / "roofline.json"
-        if roofline.is_file():
-            times = _estimated_roofline_times(readme.read_text(encoding="utf-8"), json.loads(roofline.read_text()))
-            if times:
-                stated[_task(readme)] = sorted(times)
-    assert stated == {}
+def test_no_task_text_states_a_time_of_its_own_roofline():
+    assert _roofline_times_in_task_text(lambda path, text, roofline: _quoted_roofline_times(
+        text, roofline, MEASURED.get(_task(path), ()) if path.name == "README.md" else ())) == {}
+
+
+def test_no_task_text_estimates_a_time_of_its_own_roofline():
+    assert _roofline_times_in_task_text(lambda path, text, roofline: _estimated_roofline_times(text, roofline)) == {}
 
 
 def test_every_recorded_measurement_is_still_in_its_readme():
-    stale = {task: sorted(time for time in times
-                          if time not in " ".join(f"{number} {unit}" for number, unit in TIME.findall(
-                              (TASKS / task / "README.md").read_text(encoding="utf-8"))))
-             for task, times in MEASURED.items()}
-    assert {task: times for task, times in stale.items() if times} == {}
+    stale = {task: [passage for passage in passages
+                    if passage not in (TASKS / task / "README.md").read_text(encoding="utf-8") or not TIME.search(passage)]
+             for task, passages in MEASURED.items()}
+    assert {task: passages for task, passages in stale.items() if passages} == {}
 
 
 def test_no_task_readme_computes_a_time_from_the_device_s_peak_rates():
     assert _lines(DEVICE_RATE) == []
 
 
-def test_no_workload_evidence_states_a_device_rate():
+def test_no_workload_evidence_names_the_roofline_or_states_a_device_rate_or_a_limit():
     # The agent's workspace gets this file with the README.
-    stated = [path.parent.relative_to(TASKS).as_posix() for path in sorted(TASKS.glob("**/workload_evidence.json"))
-              if DEVICE_RATE.search(path.read_text(encoding="utf-8"))]
+    stated = [path.parent.relative_to(TASKS).as_posix() for path in EVIDENCE
+              if any(pattern.search(path.read_text(encoding="utf-8"))
+                     for pattern in (DEVICE_RATE, STATED_LIMIT, re.compile("roofline", re.I)))]
     assert stated == []
 
 
@@ -174,10 +178,16 @@ def test_a_stated_roofline_time_is_recognised():
     assert _quoted_roofline_times("the smallest case could reach 13.58 us", roofline) == {"m64.estimate_us"}
     assert _quoted_roofline_times("about 1.017 ms at best", roofline) == {"m4096.estimate_us"}
     assert _quoted_roofline_times("from 6.05 us to 983 us", roofline) == {"m64.bound_us", "m4096.bound_us"}
-    # A measurement recorded as one is not a quotation; the same figure elsewhere still is.
-    assert _quoted_roofline_times("the QA audit measured 13.58 us", roofline, frozenset({"13.58 us"})) == set()
-    assert _quoted_roofline_times("measured 13.58 us; at best 1.017 ms", roofline, frozenset({"13.58 us"})) == {
+    # A passage recorded as a measurement is not a quotation. Another figure still is, and so is
+    # the same figure anywhere else, in other words or in the same ones a second time.
+    recorded = ("the QA audit measured 13.58 us",)
+    assert _quoted_roofline_times("the QA audit measured 13.58 us", roofline, recorded) == set()
+    assert _quoted_roofline_times("the QA audit measured 13.58 us; at best 1.017 ms", roofline, recorded) == {
         "m4096.estimate_us"}
+    assert _quoted_roofline_times("the QA audit measured 13.58 us. A kernel could reach 13.58 us.", roofline,
+                                  recorded) == {"m64.estimate_us"}
+    assert _quoted_roofline_times("the QA audit measured 13.58 us, and the QA audit measured 13.58 us", roofline,
+                                  recorded) == {"m64.estimate_us"}
     # One three-digit agreement, a coarser figure and a round number are not quotations.
     assert _quoted_roofline_times("the baseline measured 6.05 us", roofline) == set()
     shared = {"cases": {"l1024": {"estimate_us": 4.7053, "bound_us": 2.1}, "l16384": {"estimate_us": 4.7053, "bound_us": 2.3}}}

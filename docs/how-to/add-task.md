@@ -618,8 +618,9 @@ device sustains. Give the work of a case and measured times instead; an
 estimate of a case's time that equals a time of the roofline at the digits it
 is written with is refused as well. Where a
 measured time happens to agree with a time of the roofline to four digits,
-record it with its source in `MEASURED` of
-`tests/test_task_readmes_hide_roofline.py` instead of rounding it.
+record the passage of the README that reports it, with its source, in
+`MEASURED` of `tests/test_task_readmes_hide_roofline.py` instead of rounding
+it; the same figure anywhere else in the README is still refused.
 
 How far this holds depends on the [agent sandbox](agents.md#agent-sandbox). A
 confined agent cannot open the repository checkout, so it reads neither the

@@ -230,17 +230,20 @@ def _package_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -
 
     A task package is the task as the agent and the evaluator had it: instructions, inputs,
     checks and tolerances. A candidate that fails the checks of one package can pass those of
-    another, so where a result of both runs came from two packages, neither the pass rates nor the
-    speedups are like for like. Results that only one run has do not count. A report from before
-    runs recorded the packages cannot show which ones its tasks ran from; post-processing the run
-    again writes a report that lists them.
+    another, so where a task of both runs came from two packages, neither the pass rates nor the
+    speedups are like for like. A task has one package whatever language its candidate is written
+    in, so the packages of a task are compared across the target languages the runs ran it in.
+    Tasks that only one run has do not count. A report from before runs recorded the packages
+    cannot show which ones its tasks ran from; post-processing the run again writes a report that
+    lists them.
     """
     packages1, packages2 = _recorded(run1_data, 'task_packages'), _recorded(run2_data, 'task_packages')
     unrecorded = [f"run {number}" for number, packages in ((1, packages1), (2, packages2)) if packages is None]
     if unrecorded:
         return [f"task packages not recorded in the report of {' and '.join(unrecorded)}"]
-    tasks = sorted({task for task, language in _shared_results(packages1, packages2)
-                    if not packages1[task][language] or packages1[task][language] != packages2[task][language]})
+    tasks = sorted(task for task in packages1.keys() & packages2.keys()
+                   if not all(packages1[task].values()) or not all(packages2[task].values())
+                   or set(packages1[task].values()) != set(packages2[task].values()))
     if not tasks:
         return []
     return [f"task package of {len(tasks)} task(s) both runs have differs or is not recorded, "

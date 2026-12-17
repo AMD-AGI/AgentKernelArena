@@ -66,6 +66,19 @@ def test_starting_patching_sites_find_a_verified_file_behind_a_directory_link(tm
     # A file the manifest does not list is not opened, nor one whose link leaves the package.
     assert initial_patching_sites(root, spec("outside.py"), only=manifest) == {}
     assert initial_patching_sites(root, spec("real/escape.py"), only=manifest) == {}
+    # A link that a task action left behind later is not of the starting package: the path through
+    # it does not get the sites of the file it points at, as a directory or as a file, directly or
+    # behind a listed link.
+    (root / "added").symlink_to("real", target_is_directory=True)
+    (root / "real/renamed.py").symlink_to("kernel.py")
+    (root / "chain").symlink_to("added", target_is_directory=True)
+    for path in ("added/kernel.py", "real/renamed.py", "alias/renamed.py", "chain/kernel.py"):
+        assert initial_patching_sites(root, spec(path), only=manifest | {"chain"}) == {}, path
+    assert initial_patching_sites(root, spec("chain/kernel.py"), only=manifest | {"chain", "added"}) == {
+        "chain/kernel.py": {"assigns mod.attr.name": 1}}
+    # A listed link to a listed file, and a path that leaves the package and comes back.
+    assert set(initial_patching_sites(root, spec("real/renamed.py"), only=manifest | {"real/renamed.py"})) == {"real/renamed.py"}
+    assert initial_patching_sites(root, spec("../task/real/kernel.py"), only=manifest) == {}
 
 
 def test_file_edits_leave_all_non_candidate_task_material_protected(tmp_path):

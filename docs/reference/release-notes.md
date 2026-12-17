@@ -105,15 +105,15 @@ This topic summarizes the features available in each AgentKernelArena release. F
   bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal
   time, said how far the baseline is from it, estimated the baseline's time
   from its bytes at an assumed read rate, or gave an estimate that equals a
-  time of the task's roofline; an agent reads the README, so
-  each of these gave away what hiding the roofline withholds. The work of a
-  case, measured baseline times and which cases are timed are kept, and a
-  test now refuses a stated limit, a device rate and an estimated time that
-  equals a roofline time at the digits it is written with. The workload evidence of
-  three multi-GPU tasks, which the workspace also receives, no longer names a
-  read rate or a time estimated from one. The
-  prompt of these tasks changes: compare their scores only between runs with
-  the same text.
+  time of the task's roofline; an agent reads the README, so each of these
+  gave away what hiding the roofline withholds. The work of a case, measured
+  baseline times and which cases are timed are kept, and a test now refuses a
+  stated limit, a device rate and an estimated time that equals a roofline
+  time at the digits it is written with, in the README and in
+  `workload_evidence.json`. The workload evidence of three multi-GPU tasks,
+  which the workspace also receives, no longer names a read rate or a time
+  estimated from one. The prompt of these tasks changes: compare their scores
+  only between runs with the same text.
 - The harness guard no longer refuses a FlyDSL candidate for naming its own
   kernel. `kernel._func.__name__ = NAME`, the line the FlyDSL GEMM and GDN
   baselines use, was counted as added runtime patching whenever the candidate
