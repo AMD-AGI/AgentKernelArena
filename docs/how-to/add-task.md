@@ -614,7 +614,10 @@ roofline's times, or figures they follow from, in `README.md`, `task.yaml`,
 `workloads.json`, `workload_evidence.json` or the sources. A rate of the
 device is such a figure (a bandwidth in TB/s, an arithmetic rate in TFLOP/s),
 a measured one included: the estimate is the operator's work at the rates the
-device sustains. Give the work of a case and measured times instead.
+device sustains. Give the work of a case and measured times instead. Where a
+measured time happens to agree with a time of the roofline to four digits,
+record it with its source in `MEASURED` of
+`tests/test_task_readmes_hide_roofline.py` instead of rounding it.
 
 How far this holds depends on the [agent sandbox](agents.md#agent-sandbox). A
 confined agent cannot open the repository checkout, so it reads neither the

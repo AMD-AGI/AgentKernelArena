@@ -151,14 +151,34 @@ def _budget_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) ->
     return differences
 
 
+def _roofline_differences(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> list:
+    """The tasks both runs scored against a roofline, but against different versions of it.
+
+    A version names one build of a roofline's numbers, so the same timings score differently under
+    another. Tasks that only one run has do not count, and a report from before runs recorded the
+    versions names none, so nothing is known about it.
+    """
+    versions1, versions2 = run1_data.get('roofline_versions'), run2_data.get('roofline_versions')
+    if not isinstance(versions1, dict) or not isinstance(versions2, dict):
+        return []
+    tasks = sorted(task for task in versions1.keys() & versions2.keys() if versions1[task] != versions2[task])
+    if not tasks:
+        return []
+    first = tasks[0]
+    return [f"roofline version of {len(tasks)} task(s) both runs have, "
+            f"for example {first}: run 1: {versions1[first]}; run 2: {versions2[first]}"]
+
+
 def _scores_comparable(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> bool:
     """Whether the two runs' scores compare: one scale and one search budget.
 
-    One scale is the same single scoring method in every measurement group; one budget is the same
-    budget mode, agent time limit and output-token limit.
+    One scale is the same single scoring method in every measurement group and the same roofline
+    version for every task both runs scored against one; one budget is the same budget mode, agent
+    time limit and output-token limit.
     """
     (methods1, mixed1), (methods2, mixed2) = _score_methods(run1_data), _score_methods(run2_data)
     return (methods1 == methods2 and not mixed1 and not mixed2
+            and not _roofline_differences(run1_data, run2_data)
             and not _budget_differences(run1_data, run2_data))
 
 
@@ -258,6 +278,7 @@ def compare_overall(run1_data: Dict[str, Any], run2_data: Dict[str, Any]) -> lis
         if methods1 != methods2 or mixed1 or mixed2:
             reasons.append(f"scoring methods, run 1: {', '.join(methods1)}; run 2: {', '.join(methods2)}"
                            + ("; a run mixes methods within a measurement group" if mixed1 or mixed2 else ""))
+        reasons.extend(_roofline_differences(run1_data, run2_data))
         budget_differences = _budget_differences(run1_data, run2_data)
         reasons.extend(budget_differences)
         lines.append("")

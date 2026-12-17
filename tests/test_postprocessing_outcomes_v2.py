@@ -235,6 +235,55 @@ def _budget_workspace(run, name, *, stop_reason, category=None, used_s=3600.0, o
     return str(workspace)
 
 
+def test_reports_name_each_roofline_version_and_comparisons_say_when_it_differs(tmp_path):
+    run = tmp_path / "workspace_MI355X_codex" / "run_20261217_120000"
+    rounds = {role: [[{"id": "c0", "ms": ms}]] for role, ms in (("baseline", 1.0), ("candidate", 0.5))}
+    workspaces = []
+    for name, extra in {"unpriced": {}, "priced": dict(
+            interleaved_rounds=rounds, candidate_initial_state="implemented", roofline={
+                "schema": "roofline/1", "version": "fixture.1", "arch": "gfx950", "method": "fixture",
+                "cases": {"c0": {"estimate_us": 250.0, "bound_us": 100.0}}})}.items():
+        workspace = run / name
+        workspace.mkdir(parents=True)
+        (workspace / "task_result.yaml").write_text(yaml.safe_dump(dict(
+            task_name=f"{name}/sample", measurement_kind="kernel", pass_compilation=True,
+            pass_correctness=True, base_execution_time=100, best_optimized_execution_time=50,
+            benchmark_method_consistent=True, speedup_ratio=2.0, **extra)))
+        workspaces.append(str(workspace))
+    general_post_processing(workspaces, logger=None)
+    data = json.loads((run / "reports/task_type_breakdown.json").read_text())
+    # Only a task scored against a roofline has a version.
+    assert data["roofline_versions"] == {"priced/sample": "fixture.1"}
+
+    group = {"kernel": {"score_methods": {"roofline_progress": 2}}}
+
+    def report(score, versions=None):
+        named = {} if versions is None else {"roofline_versions": versions}
+        return {"overall": {"average_score": score}, "measurement_groups": group, **named}
+
+    def notes(run1, run2):
+        return [line for line in compare_overall(run1, run2) if line.startswith("Note:")]
+
+    def marks(run1, run2):
+        return next(line for line in compare_overall(run1, run2) if line.startswith("Average Score")).split()[-1]
+
+    older = report(0.4, {"gemm/x": "build.1", "gemm/y": "build.1"})
+    # The same timings score higher against a rebuilt roofline: no verdict on the score.
+    rebuilt = report(0.6, {"gemm/x": "build.2", "gemm/y": "build.1", "gemm/z": "build.2"})
+    note, = notes(older, rebuilt)
+    assert "roofline version of 1 task(s)" in note and "gemm/x: run 1: build.1; run 2: build.2" in note
+    assert "Compare the speedups." in note and marks(older, rebuilt) != "↑"
+    rows = {"gemm": {"count": 2, "average_score": 0.4, "average_speedup": 2.0}}
+    later = {"gemm": {"count": 2, "average_score": 0.6, "average_speedup": 2.0}}
+    by_type = compare_task_types({**older, "task_types": rows}, {**rebuilt, "task_types": later})
+    assert "improved" not in next(line for line in by_type if line.strip().startswith("Average Score"))
+    # Tasks that only one run has say nothing about the tasks both have.
+    other_tasks = report(0.6, {"gemm/x": "build.1", "moe/w": "build.9"})
+    assert not notes(older, other_tasks) and marks(older, other_tasks) == "↑"
+    # A report from before runs recorded the versions: nothing is known, nothing is flagged.
+    assert not notes(older, report(0.6)) and not notes(report(0.4), rebuilt)
+
+
 def test_reports_say_why_each_search_ended_and_what_it_used(tmp_path):
     run = tmp_path / "workspace_MI355X_codex" / "run_20261214_120000"
     measured = {"role": "candidate", "action": "performance", "status": "PASS", "context_tokens": 100}

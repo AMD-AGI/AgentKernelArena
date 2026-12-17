@@ -202,6 +202,20 @@ def test_an_annotated_operation_is_an_own_operation():
                                                "    product.operation.attributes['fastmathFlags'] = flags\n")
 
 
+def test_a_bare_annotation_binds_nothing_but_makes_the_name_local():
+    kernel = FLYDSL + "@flyc.kernel\ndef kernel(a):\n    pass\n"
+    # At module level the annotation is a declaration only: the kernel is still the file's own.
+    assert not runtime_patching_sites(kernel + "kernel: object\nkernel._func.__name__ = 'x'\n")
+    assert not runtime_patching_sites(FLYDSL + "def build(flags):\n    op: object\n    op = llvm.FPExtOp(1)\n"
+                                               "    op.operation.attributes['flags'] = flags\n")
+    # In a function it makes the name local, so the label there is not on the module's kernel.
+    assert runtime_patching_sites(kernel + "def relabel():\n    kernel: object\n    kernel._func.__name__ = 'x'\n") \
+        == {"assigns kernel._func.__name__": 1}
+    # An annotation with a value is an assignment like any other.
+    assert runtime_patching_sites(kernel + "kernel: object = None\nkernel._func.__name__ = 'x'\n") \
+        == {"assigns kernel._func.__name__": 1}
+
+
 def test_a_kernel_under_the_imported_decorator_is_an_own_kernel():
     assert not runtime_patching_sites("from flydsl.compiler import kernel as flykernel\n@flykernel\ndef gemm(a):\n    pass\n"
                                       "gemm._func.__name__ = 'gemm_v2'\n")

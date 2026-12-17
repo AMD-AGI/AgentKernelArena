@@ -708,6 +708,12 @@ def _statement_scopes(tree: ast.AST) -> dict[int, _Scope]:
                 make(scope, target.id, "operation", node.value)
                 later(scope, node.annotation if isinstance(node, ast.AnnAssign) else None, node.value)
                 continue
+            if isinstance(node, ast.AnnAssign) and node.value is None and isinstance(target, ast.Name):
+                # `name: T` binds nothing. It still makes the name this scope's own, which in a
+                # function hides the kernel of an enclosing scope.
+                scope.kinds.setdefault(target.id, set())
+                later(scope, node.annotation)
+                continue
             if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
                 scope.bind(node.id)
             elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load) and node.attr in _LABEL_PARTS:

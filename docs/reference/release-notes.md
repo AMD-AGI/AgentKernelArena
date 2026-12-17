@@ -92,8 +92,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   bound enters a score only as the limit on a case that has passed its
   estimate, so the scores of such candidates rise a little and every other
   score is unchanged; compare scores only between results of one roofline
-  version. The package digests of these tasks change, so their earlier QA
-  reports are stale.
+  version. A run report now lists the roofline version of each task
+  (`roofline_versions` in `task_type_breakdown.json`), and `compare_runs.py`
+  marks no score difference as better or worse when a task of both runs was
+  scored against different versions. The package digests of these tasks
+  change, so their earlier QA reports are stale.
 - Task READMEs no longer state a roofline time or a figure it follows from.
   The READMEs of 120 tasks gave the time of a case at the device's peak
   bandwidth or peak arithmetic rate, called a figure a lower bound or an ideal

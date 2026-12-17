@@ -800,6 +800,9 @@ def general_post_processing(
             task_info['measurement_kind'] = result_data.get('measurement_kind', 'kernel')
             # A report from before score_method existed was scored by speedup.
             task_info['score_method'] = result_data.get('score_method', 'speedup')
+            roofline = result_data.get('roofline')
+            # The build of the roofline the score is progress toward; None for a speedup score.
+            task_info['roofline_version'] = roofline.get('version') if isinstance(roofline, dict) else None
             task_info['timing_spread'] = _timing_spread(result_data.get('interleaved_statistics'))
             task_info['pass_compilation'] = result_data.get('pass_compilation', False)
             task_info['pass_correctness'] = result_data.get('pass_correctness', False)
@@ -956,6 +959,9 @@ def general_post_processing(
             'target_languages': language_breakdown,
             'timing_spread': {task.get('task_name', ''): task['timing_spread'] for task in task_details
                               if task.get('timing_spread')},
+            # A roofline's numbers change with its version, and the score of one timing with them.
+            'roofline_versions': {task.get('task_name', ''): task['roofline_version'] for task in task_details
+                                  if task.get('roofline_version')},
         }
         if mixed_measurements:
             for key in list(json_data['overall']):

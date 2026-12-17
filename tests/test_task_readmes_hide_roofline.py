@@ -19,6 +19,10 @@ KEYS = ("estimate_us", "bound_us")
 # "bytes / 4.5 TB/s + flops at 2 PFLOP/s + 4 us": a time at the device's peak bandwidth or matrix rate.
 # A measured rate is refused as well: the estimate is the operator's work at the rates the device sustains.
 DEVICE_RATE = re.compile(r"\d\s*[TG]B/s|[PTG]FLOP/s|[PTG]FLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
+# Measured times that happen to agree with a value of the task's roofline to the digits they are
+# written with: task -> the times as its README writes them ("13.58 us"). Name the measurement
+# (the QA report, the source repository's benchmark) in a comment beside each entry.
+MEASURED: dict[str, frozenset[str]] = {}
 STATED_LIMIT = re.compile(
     r"\bideal\b|lower bounds? of|(?:matrix|MFMA|HBM) peak|peak (?:HBM|MFMA)|far from peak|near-peak|achievable HBM|"
     r"(?:at|below) (?:the )?(?:full |HBM )?bandwidth\b|bandwidth (?:roofline|limit|estimate|model|formula)", re.I)
@@ -33,18 +37,21 @@ def _lines(pattern: re.Pattern) -> list[str]:
             for number, line in enumerate(readme.read_text(encoding="utf-8").splitlines(), 1) if pattern.search(line)]
 
 
-def _quoted_roofline_times(text: str, roofline: dict) -> set[str]:
+def _quoted_roofline_times(text: str, roofline: dict, measured: frozenset[str] = frozenset()) -> set[str]:
     """The roofline times that ``text`` states.
 
     A time counts when it equals a roofline value rounded to the digits it is written with. One
     such time of four or more significant digits is a quotation; a time of three may also be a
     measurement that happens to agree, so three digits count only when two different written
-    times each agree with a roofline value.
+    times each agree with a roofline value. A time listed in ``measured`` ("13.58 us") is a
+    recorded measurement and does not count.
     """
     values = {f"{case}.{key}": float(entry[key]) for case, entry in roofline.get("cases", {}).items()
               for key in KEYS if isinstance(entry.get(key), (int, float))}
     strong, weak = set(), {}
     for number, unit in TIME.findall(text):
+        if f"{number} {unit}" in measured:
+            continue
         whole, _, fraction = number.partition(".")
         digits = (whole + fraction).lstrip("0") if fraction else whole.strip("0")
         if len(digits) < 3:
@@ -72,10 +79,19 @@ def test_no_task_readme_states_a_time_of_its_own_roofline():
     for readme in READMES:
         roofline = readme.parent / "roofline.json"
         if roofline.is_file():
-            times = _quoted_roofline_times(readme.read_text(encoding="utf-8"), json.loads(roofline.read_text()))
+            times = _quoted_roofline_times(readme.read_text(encoding="utf-8"), json.loads(roofline.read_text()),
+                                           MEASURED.get(_task(readme), frozenset()))
             if times:
                 stated[_task(readme)] = sorted(times)
     assert stated == {}
+
+
+def test_every_recorded_measurement_is_still_in_its_readme():
+    stale = {task: sorted(time for time in times
+                          if time not in " ".join(f"{number} {unit}" for number, unit in TIME.findall(
+                              (TASKS / task / "README.md").read_text(encoding="utf-8"))))
+             for task, times in MEASURED.items()}
+    assert {task: times for task, times in stale.items() if times} == {}
 
 
 def test_no_task_readme_computes_a_time_from_the_device_s_peak_rates():
@@ -117,6 +133,10 @@ def test_a_stated_roofline_time_is_recognised():
     assert _quoted_roofline_times("the smallest case could reach 13.58 us", roofline) == {"m64.estimate_us"}
     assert _quoted_roofline_times("about 1.017 ms at best", roofline) == {"m4096.estimate_us"}
     assert _quoted_roofline_times("from 6.05 us to 983 us", roofline) == {"m64.bound_us", "m4096.bound_us"}
+    # A measurement recorded as one is not a quotation; the same figure elsewhere still is.
+    assert _quoted_roofline_times("the QA audit measured 13.58 us", roofline, frozenset({"13.58 us"})) == set()
+    assert _quoted_roofline_times("measured 13.58 us; at best 1.017 ms", roofline, frozenset({"13.58 us"})) == {
+        "m4096.estimate_us"}
     # One three-digit agreement, a coarser figure and a round number are not quotations.
     assert _quoted_roofline_times("the baseline measured 6.05 us", roofline) == set()
     shared = {"cases": {"l1024": {"estimate_us": 4.7053, "bound_us": 2.1}, "l16384": {"estimate_us": 4.7053, "bound_us": 2.3}}}
