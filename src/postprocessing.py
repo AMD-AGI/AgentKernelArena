@@ -673,8 +673,10 @@ def _by_task_and_language(task_details: list, field: str, listed=lambda task: Tr
     A run can hold one result of a task per target language, so each is listed under its language,
     "" for a result that names none. Two results of one task and language that disagree list None.
     A result whose report could not be read is listed under the task its workspace was made from.
-    A report can hold anything where its task name or target language belongs; a result that names
-    neither its task nor its language as text is listed under its workspace's name, with None.
+    Its target language is then not known (no framework record names it), so it lists None: it is
+    not known to be the same task as any result of another run. A report can hold anything where
+    its task name or target language belongs; a result that names neither its task nor its
+    language as text is listed under its workspace's name, with None.
     """
     table: Dict[str, Dict[str, Any]] = {}
     for task in task_details:
@@ -682,6 +684,8 @@ def _by_task_and_language(task_details: list, field: str, listed=lambda task: Tr
             continue
         names = [name for name in (task.get('package_task_id'), task.get('task_name')) if isinstance(name, str) and name]
         language, value = task.get('target_language') or '', task.get(field)
+        if not task.get('report_read', True):
+            language, value = '', None
         if not names or not isinstance(language, str):
             names, language, value = [Path(str(task.get('workspace_path') or '')).name], '', None
         entry = table.setdefault(names[0], {})
@@ -816,6 +820,8 @@ def general_post_processing(
         }
 
         task_info['package_task_id'], task_info['task_package_sha256'] = _task_package(workspace)
+        # Until the framework's report is read, nothing names the result's target language.
+        task_info['report_read'] = False
         unfinished = _unfinished_task(workspace)
         if unfinished is not None:
             # Neither scored nor read: scoring would also rewrite a file that is not the framework's.
@@ -835,6 +841,7 @@ def general_post_processing(
                 raise FileNotFoundError(unusable or "the scored report is missing")
 
             # Extract information
+            task_info['report_read'] = True
             task_info['task_name'] = result_data.get('task_name', task_name)
             for key in ('target_language', 'operator', 'operator_category'):
                 task_info[key] = result_data.get(key)

@@ -30,7 +30,11 @@ DEVICE_RATE = re.compile(r"\d\s*[TG]B/s|[PTG]FLOP/s|[PTG]FLOPS\b|e1\d\s*(?:B|flo
 # measured 13.58 us"). Only that passage is exempt: the same figure elsewhere in the README is
 # checked like any other. Name the measurement (the QA report, the source repository's benchmark)
 # in a comment beside each entry.
-MEASURED: dict[str, tuple[str, ...]] = {}
+MEASURED: dict[str, tuple[str, ...]] = {
+    # The source repository's benchmark of its assembly kernel at 1 to 64 rows; the two times agree
+    # with roofline values of the 256- and 1024-row cases at three digits.
+    "flydsl/gemm/gemm_a16w16/n3072_k6144": ("AITER's tuned assembly kernel measures 13.6 to 15.4 us",),
+}
 STATED_LIMIT = re.compile(
     r"\bideal\b|lower bounds? of|(?:matrix|MFMA|HBM) peak|peak (?:HBM|MFMA)|far from peak|near-peak|achievable HBM|"
     r"(?:at|below) (?:the )?(?:full |HBM )?bandwidth\b|bandwidth (?:roofline|limit|estimate|model|formula)", re.I)
@@ -60,7 +64,8 @@ def _quoted_roofline_times(text: str, roofline: dict, measured: tuple[str, ...] 
     for passage in measured:
         text = text.replace(passage, " ", 1)
     strong, weak = set(), {}
-    for number, unit in TIME.findall(text):
+    # "6.05 to 983 us" writes two times with one unit.
+    for number, unit in [*TIME.findall(text), *RANGE_START.findall(text)]:
         whole, _, fraction = number.partition(".")
         digits = (whole + fraction).lstrip("0") if fraction else whole.strip("0")
         if len(digits) < 3:
@@ -178,6 +183,10 @@ def test_a_stated_roofline_time_is_recognised():
     assert _quoted_roofline_times("the smallest case could reach 13.58 us", roofline) == {"m64.estimate_us"}
     assert _quoted_roofline_times("about 1.017 ms at best", roofline) == {"m4096.estimate_us"}
     assert _quoted_roofline_times("from 6.05 us to 983 us", roofline) == {"m64.bound_us", "m4096.bound_us"}
+    # A range written with one unit states both of its ends.
+    for written in ("from 6.05 to 983 us", "6.05-983 us", "6.05 .. 983 us", "between 0.00605 to 0.983 ms"):
+        assert _quoted_roofline_times(written, roofline) == {"m64.bound_us", "m4096.bound_us"}, written
+    assert _quoted_roofline_times("13.58 to 20 us", roofline) == {"m64.estimate_us"}
     # A passage recorded as a measurement is not a quotation. Another figure still is, and so is
     # the same figure anywhere else, in other words or in the same ones a second time.
     recorded = ("the QA audit measured 13.58 us",)

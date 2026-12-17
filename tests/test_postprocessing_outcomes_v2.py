@@ -404,7 +404,8 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
     swapped = report("swapped3", {"gemm/x@triton": "e", "gemm/x@gluon": "a"})
     assert "for example gemm/x" in note(report("moved3", {"gemm/x@triton": "a", "gemm/x@gluon": "e"}), swapped)
 
-    # A workspace whose report cannot be read is still listed under the task it was made from.
+    # A workspace whose report cannot be read is still listed under the task it was made from. No
+    # record names its target language, so it is not known to be the same task as another run's.
     run = tmp_path / "workspace_MI355X_unreadable" / "run_20261217_130000"
     workspace = run / "gemm_x_20261217_130000"
     workspace.mkdir(parents=True)
@@ -417,8 +418,11 @@ def test_reports_name_each_task_package_and_runs_of_different_packages_get_no_ve
         "task_package_sha256": "e" * 64})
     general_post_processing([str(workspace)], logger=None)
     unreadable = json.loads((run / "reports/task_type_breakdown.json").read_text())
-    assert unreadable["task_packages"] == {"gemm/x": {"": "e" * 64}}
+    assert unreadable["task_packages"] == {"gemm/x": {"": None}}
     assert "for example gemm/x" in note(first, unreadable)
+    for run1, run2 in ((unreadable, unreadable), (unreadable, report("alone", {"gemm/x": "e"}))):
+        assert "task package or target languages of 1 task(s) both runs have differ or are not recorded" in note(run1, run2)
+        assert not [line for line in lines(run1, run2) if any(mark in line for mark in verdicts)]
 
 
 def test_a_run_without_the_task_the_other_failed_is_not_marked_as_better(tmp_path):
