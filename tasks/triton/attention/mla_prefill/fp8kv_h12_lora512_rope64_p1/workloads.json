@@ -1,0 +1,366 @@
+{
+ "description": "Kimi-K3 TP8 chunked-prefill MLA steps over a cached prefix, read from scattered rows of the 655360-token FP8 cache. The timed cases are the served prefix chunks that carried the most work: 8192 fresh tokens in one request over prefixes of 33000-94000 tokens and in two requests over 98000, 4096 tokens over 98000 and 2048 over 49000, plus one 1024-token chunk over an 8192-token prefix so the timed sizes span 100x. Small and odd shapes (1-8000 tokens in 1-7 requests over prefixes of 1-4097 tokens) are correctness-only, as are three that pair few fresh tokens or many requests with long prefixes (8 requests over 65536, 6 over 20000, and 2 tokens over 50000), as are one chunk at a YaRN-scaled softmax_scale (1/sqrt(192) * mscale(32, 1)^2) and two chunks of timed shapes at a softmax_scale below the default (1024 tokens over 8192 at 0.0625 and 8192 over 33000 at 0.05), so the scale is read rather than assumed on short and on long chunks.",
+ "cases": [
+  {
+   "id": "t1_r1_p1",
+   "axes": {
+    "tokens": 1,
+    "requests": 1,
+    "prefix": 1
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "minimum: one fresh token over one cached token"
+  },
+  {
+   "id": "t3_r3_p5",
+   "axes": {
+    "tokens": 3,
+    "requests": 3,
+    "prefix": 5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "one fresh token per request, short odd prefix"
+  },
+  {
+   "id": "t77_r3_p1000",
+   "axes": {
+    "tokens": 77,
+    "requests": 3,
+    "prefix": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "short odd chunk split unevenly"
+  },
+  {
+   "id": "t1000_r5_p2050",
+   "axes": {
+    "tokens": 1000,
+    "requests": 5,
+    "prefix": 2050
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned chunk and prefix"
+  },
+  {
+   "id": "t513_r2_p4097",
+   "axes": {
+    "tokens": 513,
+    "requests": 2,
+    "prefix": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "one row past a 512-token chunk, prefix one past a power of two"
+  },
+  {
+   "id": "t8000_r7_p300",
+   "axes": {
+    "tokens": 8000,
+    "requests": 7,
+    "prefix": 300
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "large chunk split unevenly over a short prefix"
+  },
+  {
+   "id": "t100_r3_p1500",
+   "axes": {
+    "tokens": 100,
+    "requests": 3,
+    "prefix": 1500
+   },
+   "scalars": {
+    "softmax_scale": 0.130861
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "YaRN-scaled softmax_scale (factor 32, mscale_all_dim 1)"
+  },
+  {
+   "id": "t8_r8_p65536",
+   "axes": {
+    "tokens": 8,
+    "requests": 8,
+    "prefix": 65536
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "eight one-token chunks over long prefixes: the most requests, over a long prefix"
+  },
+  {
+   "id": "t600_r6_p20000",
+   "axes": {
+    "tokens": 600,
+    "requests": 6,
+    "prefix": 20000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "six requests over prefixes above 16k tokens"
+  },
+  {
+   "id": "t2_r1_p50000",
+   "axes": {
+    "tokens": 2,
+    "requests": 1,
+    "prefix": 50000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a final two-token chunk over a long prefix"
+  },
+  {
+   "id": "t1024_r1_p8192_scale0p0625",
+   "axes": {
+    "tokens": 1024,
+    "requests": 1,
+    "prefix": 8192
+   },
+   "scalars": {
+    "softmax_scale": 0.0625
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "the smallest timed shape at a softmax_scale below the default, so the scale is read on the long-chunk path too"
+  },
+  {
+   "id": "t8192_r1_p33000_scale0p05",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 33000
+   },
+   "scalars": {
+    "softmax_scale": 0.05
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a full 8192-token chunk at a softmax_scale below the default, so the scale is read on the long-chunk path too"
+  },
+  {
+   "id": "t1024_r1_p8192",
+   "axes": {
+    "tokens": 1024,
+    "requests": 1,
+    "prefix": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "one 1024-token chunk over an 8192-token prefix, so the timed sizes span 100x (served chunks are 2048-8192 tokens over 33k-98k-token prefixes)"
+  },
+  {
+   "id": "t8192_r1_p90000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 90000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 90000 (5.3% of the served work)"
+  },
+  {
+   "id": "t4096_r1_p98000",
+   "axes": {
+    "tokens": 4096,
+    "requests": 1,
+    "prefix": 98000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 4096 tokens in 1 request(s), longest prefix 98000 (0.2% of the served work)"
+  },
+  {
+   "id": "t2048_r1_p49000",
+   "axes": {
+    "tokens": 2048,
+    "requests": 1,
+    "prefix": 49000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 2048 tokens in 1 request(s), longest prefix 49000 (0.1% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p94000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 94000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 94000 (5.2% of the served work)"
+  },
+  {
+   "id": "t8192_r2_p98000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 2,
+    "prefix": 98000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 2 request(s), longest prefix 98000 (5.2% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p82000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 82000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 82000 (4.9% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p86000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 86000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 86000 (4.8% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p74000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 74000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 74000 (4.5% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p78000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 78000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 78000 (4.4% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p41000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 41000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 41000 (4.1% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p66000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 66000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 66000 (4.0% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p70000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 70000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 70000 (4.0% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p57000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 57000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 57000 (3.5% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p61000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 61000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 61000 (3.5% of the served work)"
+  },
+  {
+   "id": "t8192_r1_p33000",
+   "axes": {
+    "tokens": 8192,
+    "requests": 1,
+    "prefix": 33000
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, prefill of 8192 tokens in 1 request(s), longest prefix 33000 (3.5% of the served work)"
+  }
+ ]
+}

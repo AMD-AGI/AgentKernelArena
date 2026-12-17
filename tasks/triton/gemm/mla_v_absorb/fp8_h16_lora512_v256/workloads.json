@@ -1,0 +1,281 @@
+{
+ "description": "GLM-5.2 at tensor parallel 4 (16 heads per GPU). The 16 forward sizes that carried the most of GLM-5.2's served work, 4-256 and 1024-16384 tokens, are all timed; 1, 3, 17, 77, 255, 1000, 5000, 16385, 32768 and 131072 tokens are correctness-only; the last three go past the largest served forward (16384) up to the interface maximum.",
+ "cases": [
+  {
+   "id": "t1",
+   "axes": {
+    "tokens": 1
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "single-token decode batch"
+  },
+  {
+   "id": "t3",
+   "axes": {
+    "tokens": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd decode batch"
+  },
+  {
+   "id": "t17",
+   "axes": {
+    "tokens": 17
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "decode batch just above a tile"
+  },
+  {
+   "id": "t77",
+   "axes": {
+    "tokens": 77
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch"
+  },
+  {
+   "id": "t255",
+   "axes": {
+    "tokens": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "one below the largest graph batch"
+  },
+  {
+   "id": "t1000",
+   "axes": {
+    "tokens": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned prefill chunk"
+  },
+  {
+   "id": "t5000",
+   "axes": {
+    "tokens": 5000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned prefill chunk"
+  },
+  {
+   "id": "t16385",
+   "axes": {
+    "tokens": 16385
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "one token past the largest served forward (16384); the interface allows up to 131072"
+  },
+  {
+   "id": "t32768",
+   "axes": {
+    "tokens": 32768
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "twice the largest served forward (16384); the interface allows up to 131072"
+  },
+  {
+   "id": "t131072",
+   "axes": {
+    "tokens": 131072
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "the interface maximum, 8x the largest served forward (16384)"
+  },
+  {
+   "id": "t16384",
+   "axes": {
+    "tokens": 16384
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 16384-token forward (60.2% of the served work)"
+  },
+  {
+   "id": "t2048",
+   "axes": {
+    "tokens": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 2048-token forward (26.5% of the served work)"
+  },
+  {
+   "id": "t256",
+   "axes": {
+    "tokens": 256
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 256-token forward (5.3% of the served work)"
+  },
+  {
+   "id": "t128",
+   "axes": {
+    "tokens": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 128-token forward (2.6% of the served work)"
+  },
+  {
+   "id": "t64",
+   "axes": {
+    "tokens": 64
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 64-token forward (1.4% of the served work)"
+  },
+  {
+   "id": "t32",
+   "axes": {
+    "tokens": 32
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 32-token forward (0.8% of the served work)"
+  },
+  {
+   "id": "t8192",
+   "axes": {
+    "tokens": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 8192-token forward (0.6% of the served work)"
+  },
+  {
+   "id": "t10240",
+   "axes": {
+    "tokens": 10240
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 10240-token forward (0.6% of the served work)"
+  },
+  {
+   "id": "t5120",
+   "axes": {
+    "tokens": 5120
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 5120-token forward (0.4% of the served work)"
+  },
+  {
+   "id": "t15360",
+   "axes": {
+    "tokens": 15360
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 15360-token forward (0.4% of the served work)"
+  },
+  {
+   "id": "t16",
+   "axes": {
+    "tokens": 16
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 16-token forward (0.4% of the served work)"
+  },
+  {
+   "id": "t11264",
+   "axes": {
+    "tokens": 11264
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 11264-token forward (0.2% of the served work)"
+  },
+  {
+   "id": "t8",
+   "axes": {
+    "tokens": 8
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 8-token forward (0.2% of the served work)"
+  },
+  {
+   "id": "t6144",
+   "axes": {
+    "tokens": 6144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 6144-token forward (0.1% of the served work)"
+  },
+  {
+   "id": "t4",
+   "axes": {
+    "tokens": 4
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 4-token forward (0.1% of the served work)"
+  },
+  {
+   "id": "t1024",
+   "axes": {
+    "tokens": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "GLM-5.2 serving, 1024-token forward (0.1% of the served work)"
+  }
+ ]
+}

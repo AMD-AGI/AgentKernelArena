@@ -1,0 +1,194 @@
+{
+ "description": "Decode batches of DeepSeek-R1 at tensor parallel 8 (16 query heads per GPU). The decode CUDA-graph batches DeepSeek-R1 serving ran, 1-256 tokens (the powers of two), are all timed. Batches of 3, 17, 77, 255, 1000 and 4099 tokens are correctness-only, as are 16385 and 32768 tokens and the declared maximum of 65536, which go past any served batch.",
+ "cases": [
+  {
+   "id": "t3",
+   "axes": {
+    "tokens": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd decode batch"
+  },
+  {
+   "id": "t17",
+   "axes": {
+    "tokens": 17
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "decode batch just above 16"
+  },
+  {
+   "id": "t77",
+   "axes": {
+    "tokens": 77
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch"
+  },
+  {
+   "id": "t255",
+   "axes": {
+    "tokens": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "one below the largest graph batch"
+  },
+  {
+   "id": "t1000",
+   "axes": {
+    "tokens": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned large batch"
+  },
+  {
+   "id": "t4099",
+   "axes": {
+    "tokens": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned large batch, past the GEMM's tuned range"
+  },
+  {
+   "id": "t16385",
+   "axes": {
+    "tokens": 16385
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned batch above 16384, past any served batch (at most 256); the interface allows up to 65536"
+  },
+  {
+   "id": "t32768",
+   "axes": {
+    "tokens": 32768
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "32768 tokens, past any served batch (at most 256); the interface allows up to 65536"
+  },
+  {
+   "id": "t65536",
+   "axes": {
+    "tokens": 65536
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "the interface maximum, past any served batch (at most 256)"
+  },
+  {
+   "id": "t256",
+   "axes": {
+    "tokens": 256
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 256 (50.0% of the served work)"
+  },
+  {
+   "id": "t128",
+   "axes": {
+    "tokens": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 128 (25.1% of the served work)"
+  },
+  {
+   "id": "t64",
+   "axes": {
+    "tokens": 64
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 64 (12.5% of the served work)"
+  },
+  {
+   "id": "t32",
+   "axes": {
+    "tokens": 32
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 32 (6.2% of the served work)"
+  },
+  {
+   "id": "t16",
+   "axes": {
+    "tokens": 16
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 16 (3.1% of the served work)"
+  },
+  {
+   "id": "t8",
+   "axes": {
+    "tokens": 8
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 8 (1.6% of the served work)"
+  },
+  {
+   "id": "t4",
+   "axes": {
+    "tokens": 4
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 4 (0.8% of the served work)"
+  },
+  {
+   "id": "t2",
+   "axes": {
+    "tokens": 2
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 2 (0.4% of the served work)"
+  },
+  {
+   "id": "t1",
+   "axes": {
+    "tokens": 1
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "DeepSeek-R1 serving, decode CUDA-graph batch of 1 (0.2% of the served work)"
+  }
+ ]
+}

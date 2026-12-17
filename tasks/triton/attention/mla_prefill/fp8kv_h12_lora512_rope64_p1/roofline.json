@@ -1,0 +1,24 @@
+{
+ "schema": "roofline/1",
+ "version": "2026-12-15.1",
+ "arch": "gfx950",
+ "method": "analytical_model",
+ "cases": {
+  "t1024_r1_p8192": {"estimate_us": 108.1812, "bound_us": 48.965},
+  "t8192_r1_p90000": {"estimate_us": 5700.5609, "bound_us": 4173.1733},
+  "t4096_r1_p98000": {"estimate_us": 3973.8546, "bound_us": 2169.5461},
+  "t2048_r1_p49000": {"estimate_us": 995.3559, "bound_us": 542.3918},
+  "t8192_r1_p94000": {"estimate_us": 5934.4012, "bound_us": 4343.1721},
+  "t8192_r2_p98000": {"estimate_us": 5959.8328, "bound_us": 4339.0922},
+  "t8192_r1_p82000": {"estimate_us": 5231.571, "bound_us": 3833.1757},
+  "t8192_r1_p86000": {"estimate_us": 5465.4113, "bound_us": 4003.1745},
+  "t8192_r1_p74000": {"estimate_us": 4762.5811, "bound_us": 3493.1781},
+  "t8192_r1_p78000": {"estimate_us": 4996.4214, "bound_us": 3663.1769},
+  "t8192_r1_p41000": {"estimate_us": 2827.6908, "bound_us": 2090.6879},
+  "t8192_r1_p66000": {"estimate_us": 4293.5912, "bound_us": 3153.1804},
+  "t8192_r1_p70000": {"estimate_us": 4527.4314, "bound_us": 3323.1793},
+  "t8192_r1_p57000": {"estimate_us": 3765.6706, "bound_us": 2770.6831},
+  "t8192_r1_p61000": {"estimate_us": 4000.8203, "bound_us": 2940.6819},
+  "t8192_r1_p33000": {"estimate_us": 2358.7009, "bound_us": 1750.6903}
+ }
+}
