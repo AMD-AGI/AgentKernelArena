@@ -233,8 +233,12 @@ one for one. Scores are not comparable with 1.0.0.
 - 2.0.0 ships 418 kernel tasks covering 268 operators in 16 categories (by
   baseline language: 287 Triton, 76 FlyDSL, 38 HIP, 7 Gluon, 5 PyTorch, 4
   assembly and one TileLang), 14 of them multi-GPU, plus the 52 end-to-end
-  serving tasks. Every kernel task has a `roofline.json`. The 14 tasks added
-  since 1.0.0 passed the QA auditor on MI355X when they were added.
+  serving tasks. Every kernel task has a `roofline.json`. Every kernel task
+  package of this release passed the QA auditor on MI355X under rubric
+  `2026-12-01.2`, each with a framework-finalized report for exactly the
+  released package: the deterministic checks and the control implementations,
+  without the optional model review. The 14 tasks added since 1.0.0 also
+  passed the QA auditor when they were added.
 - Nine Triton tasks take kernels that current open models run in SGLang
   serving on MI355X, at the shapes the serving runs used: MLA decode and
   prefill attention over an FP8 latent cache and attention-residual
