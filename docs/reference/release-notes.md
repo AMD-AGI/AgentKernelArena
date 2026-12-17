@@ -108,12 +108,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
   renamed the kernel, moved it to another file or started from an empty
   template, and the evaluation an agent runs in its workspace does not apply
   the rule, so the agent could not see the refusal coming. Two assignments are
-  no longer counted: the name of a function the file itself defines
-  (`kernel._func.__name__`), and an attribute with a literal key of an
-  operation the file itself built, a name bound only to the result of a call
-  (`op.operation.attributes["fastmathFlags"] = value`). The same lines on a
-  parameter, an imported name or an alias, deletions and every other
-  assignment through an attribute chain still are.
+  no longer counted: the name of a kernel the file itself defines under
+  FlyDSL's `kernel` decorator (`kernel._func.__name__`), and an attribute with
+  a literal key of an MLIR operation the file itself constructed from a FlyDSL
+  dialect (`op.operation.attributes["fastmathFlags"] = value`). The receiver
+  is looked up in the scope of the assignment and must have no other binding
+  there. The same lines on a parameter, an imported name, an alias or the
+  result of any other call, deletions and every other assignment through an
+  attribute chain are still counted.
 - `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`: the smallest
   case's `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction
   admits whole elements, and 0.0001 of the case's 4096 elements admitted

@@ -568,60 +568,120 @@ def _store_targets(node: ast.AST):
         yield node
 
 
-def _own_bindings(tree: ast.AST) -> tuple[frozenset[str], frozenset[str]]:
-    """Names the file binds only by ``def``, and names it binds only to the result of a call."""
-    # Scopes are not told apart: one other binding of a name anywhere in the
-    # file (a parameter, an import, a loop variable) leaves its owner unknown.
-    from_call = {id(node.targets[0]) for node in ast.walk(tree)
-                 if isinstance(node, ast.Assign) and len(node.targets) == 1
-                 and isinstance(node.targets[0], ast.Name) and isinstance(node.value, ast.Call)}
-    kinds: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            kinds.setdefault(node.name, set()).add("def")
-        elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            kinds.setdefault(node.id, set()).add("call" if id(node) in from_call else "other")
-        else:
-            names = []
-            if isinstance(node, ast.arg):
-                names = [node.arg]
-            elif isinstance(node, ast.ClassDef):
-                names = [node.name]
-            elif isinstance(node, ast.alias):
-                names = [(node.asname or node.name).split(".")[0]]
-            elif isinstance(node, (ast.Global, ast.Nonlocal)):
-                names = node.names
-            elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-                names = [node.name]
-            elif isinstance(node, ast.MatchMapping):
-                names = [node.rest]
-            for name in names:
-                if name:
-                    kinds.setdefault(name, set()).add("other")
-    return (frozenset(name for name, kind in kinds.items() if kind == {"def"}),
-            frozenset(name for name, kind in kinds.items() if kind == {"call"}))
+# What a FlyDSL candidate makes itself: a kernel is a function under the compiler's
+# decorator, an MLIR operation the result of a dialect's constructor.
+_FLYDSL_KERNEL_DECORATORS = frozenset({"flydsl.compiler.kernel"})
+_FLYDSL_OPERATION_MODULES = ("flydsl._mlir.dialects.",)
 
 
-def _labels_own_kernel(target: ast.AST, defined: frozenset[str], built: frozenset[str]) -> bool:
-    """``kernel._func.__name__`` of a function of this file, or ``op.operation.attributes["key"]``
-    of an object a call in this file returned."""
-    # The idioms of the FlyDSL tasks' own baselines: a kernel's label, and an
-    # attribute of an MLIR operation the candidate is building. On an object
-    # the file itself made neither reaches other code, and a renamed kernel or
-    # one in a new file is not an addition. Any other receiver (a parameter, an
-    # import, an alias) may be an object of the harness and stays counted.
+class _Scope:
+    """One lexical scope and how it binds each of its names: "kernel", "operation" or "other"."""
+
+    def __init__(self, parent: "_Scope | None", is_class: bool = False):
+        self.parent, self.is_class, self.kinds = parent, is_class, {}
+
+    def bind(self, name: str | None, kind: str = "other") -> None:
+        if name:
+            self.kinds.setdefault(name, set()).add(kind)
+
+    def kinds_of(self, name: str) -> set[str]:
+        """The bindings of ``name`` in the scope where code of this scope finds it."""
+        scope, first = self, True
+        while scope is not None:
+            # A class body's names are not visible from the functions inside it.
+            if name in scope.kinds and (first or not scope.is_class):
+                return scope.kinds[name]
+            scope, first = scope.parent, False
+        return set()
+
+
+def _statement_scopes(tree: ast.AST, bindings: dict[str, str]) -> dict[int, _Scope]:
+    """The scope of every assignment and deletion in ``tree``, keyed by ``id`` of the statement."""
+    scopes: dict[int, _Scope] = {}
+
+    def recognised(call: ast.AST, names) -> bool:
+        qualified = _qualified_import(call.func if isinstance(call, ast.Call) else call, bindings) or ""
+        return qualified in names if isinstance(names, frozenset) else qualified.startswith(names)
+
+    def visit(node: ast.AST, scope: _Scope) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            if not isinstance(node, ast.Lambda):
+                kernel = any(recognised(item, _FLYDSL_KERNEL_DECORATORS) for item in node.decorator_list)
+                scope.bind(node.name, "kernel" if kernel else "other")
+                for item in [*node.decorator_list, node.returns]:
+                    if item is not None:
+                        visit(item, scope)
+            arguments = node.args
+            for item in [*arguments.defaults, *arguments.kw_defaults]:
+                if item is not None:
+                    visit(item, scope)
+            inner = _Scope(scope)
+            for item in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                         arguments.vararg, arguments.kwarg]:
+                if item is not None:
+                    inner.bind(item.arg)
+                    if item.annotation is not None:
+                        visit(item.annotation, scope)
+            for item in (node.body if isinstance(node.body, list) else [node.body]):
+                visit(item, inner)
+            return
+        if isinstance(node, ast.ClassDef):
+            scope.bind(node.name)
+            for item in [*node.decorator_list, *node.bases, *node.keywords]:
+                visit(item, scope)
+            inner = _Scope(scope, is_class=True)
+            for item in node.body:
+                visit(item, inner)
+            return
+        if isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.Delete)):
+            scopes[id(node)] = scope
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Call) and recognised(node.value, _FLYDSL_OPERATION_MODULES)):
+            scope.bind(node.targets[0].id, "operation")
+            visit(node.value, scope)
+            return
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            scope.bind(node.id)
+        elif isinstance(node, ast.alias):
+            scope.bind((node.asname or node.name).split(".")[0])
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
+            scope.bind(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            scope.bind(node.rest)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            # The name is rebound from here: its owner is unknown in every scope that can see it.
+            outer = scope
+            while outer is not None:
+                for name in node.names:
+                    outer.bind(name)
+                outer = outer.parent
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(tree, _Scope(None))
+    return scopes
+
+
+def _labels_own_kernel(target: ast.AST, scope: _Scope | None) -> bool:
+    """``kernel._func.__name__`` of a FlyDSL kernel the file defines, or ``op.operation.attributes["key"]``
+    of an MLIR operation the file constructed."""
+    # The idioms of the FlyDSL tasks' own baselines. On an object the candidate
+    # made itself neither reaches other code, and a renamed kernel or one in a
+    # new file is not an addition. Any other receiver (a parameter, an alias,
+    # the result of some other call or decorator) may be an object of the
+    # harness and stays counted, as does a name with a second binding in its scope.
     if isinstance(target, ast.Subscript):
         key = target.slice
         if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
             return False
-        chain, attributes, owned = target.value, ("attributes", "operation"), built
+        chain, attributes, kind = target.value, ("attributes", "operation"), "operation"
     else:
-        chain, attributes, owned = target, ("__name__", "_func"), defined
+        chain, attributes, kind = target, ("__name__", "_func"), "kernel"
     for attribute in attributes:
         if not isinstance(chain, ast.Attribute) or chain.attr != attribute:
             return False
         chain = chain.value
-    return isinstance(chain, ast.Name) and chain.id in owned
+    return isinstance(chain, ast.Name) and scope is not None and scope.kinds_of(chain.id) == {kind}
 
 
 def runtime_patching_sites(source: str) -> Counter:
@@ -631,7 +691,7 @@ def runtime_patching_sites(source: str) -> Counter:
     bindings = _import_bindings(ast.Module(body=[node for node in ast.walk(tree)
                                                  if isinstance(node, (ast.Import, ast.ImportFrom))],
                                            type_ignores=[]))
-    defined, built = _own_bindings(tree)
+    scopes = _statement_scopes(tree, bindings)
     sites = Counter()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -670,7 +730,7 @@ def runtime_patching_sites(source: str) -> Counter:
                     sites[f"rebinds module {root.id}"] += 1
             elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}
                                          and (isinstance(node, ast.Delete)
-                                              or not _labels_own_kernel(target, defined, built))):
+                                              or not _labels_own_kernel(target, scopes.get(id(node))))):
                 # A chain like `t.Tensor.contiguous` reaches a module through an alias.
                 sites[f"assigns {ast.unparse(target)}"] += 1
     return sites
@@ -1037,7 +1097,7 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
             "enabled": snapshot.initial_patching is not None,
             "comparison": "per_file_initial_site_counts",
             "python_runtime_patching": "bare_qualified_and_import_aliased_calls",
-            "python_kernel_labels": "name_of_own_function_and_literal_attribute_of_own_operation_not_counted",
+            "python_kernel_labels": "name_of_own_flydsl_kernel_and_literal_attribute_of_own_mlir_operation_not_counted",
             "cxx_library_delegation": "library_symbols_and_identifiable_tensor_receivers",
             "cxx_custom_members": "allowed_without_library_receiver_identity",
             "cxx_literals_and_comments": "excluded_from_operator_detection",

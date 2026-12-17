@@ -17,6 +17,7 @@ READMES = sorted(TASKS.glob("**/README.md"))
 TIME = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(us|µs|μs|ms)\b")
 KEYS = ("estimate_us", "bound_us")
 # "bytes / 4.5 TB/s + flops at 2 PFLOP/s + 4 us": a time at the device's peak bandwidth or matrix rate.
+# A measured rate is refused as well: the estimate is the operator's work at the rates the device sustains.
 DEVICE_RATE = re.compile(r"\d\s*TB/s|PFLOP/s|PFLOPS\b|e1\d\s*(?:B|flops?|FLOPs?)/s|/\s*\d(?:\.\d+)?e1\d\b")
 PENDING = {"flydsl/moe/minimax_m31_flash_ffn/tp4"}
 STATED_LIMIT = re.compile(
@@ -38,12 +39,12 @@ def _quoted_roofline_times(text: str, roofline: dict) -> set[str]:
 
     A time counts when it equals a roofline value rounded to the digits it is written with. One
     such time of four or more significant digits is a quotation; a time of three may also be a
-    measurement that happens to agree, so three digits count only when two different roofline
-    values are stated.
+    measurement that happens to agree, so three digits count only when two different written
+    times each agree with a roofline value.
     """
     values = {f"{case}.{key}": float(entry[key]) for case, entry in roofline.get("cases", {}).items()
               for key in KEYS if isinstance(entry.get(key), (int, float))}
-    strong, weak = set(), set()
+    strong, weak = set(), {}
     for number, unit in TIME.findall(text):
         whole, _, fraction = number.partition(".")
         digits = (whole + fraction).lstrip("0") if fraction else whole.strip("0")
@@ -51,8 +52,11 @@ def _quoted_roofline_times(text: str, roofline: dict) -> set[str]:
             continue
         scale = 1000.0 if unit == "ms" else 1.0
         stated = {name for name, value in values.items() if f"{value / scale:.{len(fraction)}f}" == number}
-        (strong if len(digits) >= 4 else weak).update(stated)
-    return strong | weak if strong or len({values[name] for name in weak}) >= 2 else set()
+        if len(digits) >= 4:
+            strong.update(stated)
+        elif stated:
+            weak[f"{float(number) * scale:.6g}"] = stated
+    return strong.union(*weak.values()) if strong or len(weak) >= 2 else set()
 
 
 def test_the_task_readmes_are_found():
@@ -86,7 +90,8 @@ def test_no_task_readme_calls_a_figure_a_limit():
 
 def test_peak_rates_and_limits_are_recognised():
     for text in ("35 MB: 7.9 us at 4.5 TB/s plus the 4 us fixed cost", "21 us at 1 PFLOP/s", "bytes / 4.5e12 B/s plus 4 us",
-                 "fp8 flops / 2e15 plus a 4 us floor", "2e15 flop/s"):
+                 "fp8 flops / 2e15 plus a 4 us floor", "2e15 flop/s",
+                 "upstream measures 14.6 us at m = 1 (the 75 MB weight at about 5 TB/s)"):
         assert DEVICE_RATE.search(text), text
     for text in ("17 us ideal", "give lower bounds of 2 .. 136 us", "at the MI355X float32 matrix peak",
                  "11 us at the MI355X peak HBM bandwidth", "the baseline is far from peak", "slower than the bandwidth estimate",
@@ -110,4 +115,6 @@ def test_a_stated_roofline_time_is_recognised():
     assert _quoted_roofline_times("the baseline measured 4.71 us", shared) == set()
     assert _quoted_roofline_times("from 2.10 us to 4.71 us", shared) == {
         "l1024.bound_us", "l1024.estimate_us", "l16384.estimate_us"}
+    close = {"cases": {"m256": {"estimate_us": 12.9832, "bound_us": 5.2}, "m512": {"estimate_us": 12.9999, "bound_us": 6.6}}}
+    assert _quoted_roofline_times("the baseline measured 13.0 us, and 13.0 us again", close) == set()
     assert _quoted_roofline_times("about 14 us, 6.0 us and 1000 us", roofline) == set()
