@@ -568,6 +568,22 @@ def _store_targets(node: ast.AST):
         yield node
 
 
+def _labels_own_kernel(target: ast.AST) -> bool:
+    """``kernel._func.__name__`` or ``op.operation.attributes[key]`` on a plain name."""
+    # A kernel's label and an attribute of an MLIR operation the candidate is
+    # building: the idioms of the FlyDSL tasks' own baselines. Neither reaches
+    # other code, and a renamed kernel or one in a new file is not an addition.
+    if isinstance(target, ast.Subscript):
+        chain, attributes = target.value, ("attributes", "operation")
+    else:
+        chain, attributes = target, ("__name__", "_func")
+    for attribute in attributes:
+        if not isinstance(chain, ast.Attribute) or chain.attr != attribute:
+            return False
+        chain = chain.value
+    return isinstance(chain, ast.Name)
+
+
 def runtime_patching_sites(source: str) -> Counter:
     """Count the constructs in ``source`` through which code can patch other code."""
     tree = ast.parse(source)
@@ -611,7 +627,8 @@ def runtime_patching_sites(source: str) -> Counter:
             if target is root:
                 if node in tree.body and root.id in bindings:
                     sites[f"rebinds module {root.id}"] += 1
-            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}):
+            elif root.id in bindings or (depth >= 2 and root.id not in {"self", "cls"}
+                                         and (isinstance(node, ast.Delete) or not _labels_own_kernel(target))):
                 # A chain like `t.Tensor.contiguous` reaches a module through an alias.
                 sites[f"assigns {ast.unparse(target)}"] += 1
     return sites
@@ -978,6 +995,7 @@ def _describe_v2_snapshot(snapshot: WorkspaceSnapshot) -> dict[str, object]:
             "enabled": snapshot.initial_patching is not None,
             "comparison": "per_file_initial_site_counts",
             "python_runtime_patching": "bare_qualified_and_import_aliased_calls",
+            "python_kernel_labels": "kernel_name_and_mlir_operation_attribute_on_local_names_not_counted",
             "cxx_library_delegation": "library_symbols_and_identifiable_tensor_receivers",
             "cxx_custom_members": "allowed_without_library_receiver_identity",
             "cxx_literals_and_comments": "excluded_from_operator_detection",

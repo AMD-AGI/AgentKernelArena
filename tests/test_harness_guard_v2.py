@@ -5,7 +5,9 @@ import shutil
 import pytest
 import yaml
 
-from src.harness_guard import describe_workspace_harness, snapshot_workspace_harness, verify_workspace_harness
+from src.harness_guard import (
+    describe_workspace_harness, runtime_patching_sites, snapshot_workspace_harness, verify_workspace_harness,
+)
 
 
 def workspace(tmp_path, *, symbols=False, helpers=False, tree=False):
@@ -142,6 +144,68 @@ def test_runtime_patching_the_task_already_had_stays_allowed(tmp_path):
 
 
 @pytest.mark.parametrize("statement", [
+    "kernel._func.__name__ = NAME",
+    "tiled_kernel._func.__name__ = f'{NAME}_tiled'",
+    "kernel._func.__name__ += '_v2'",
+    "product.operation.attributes['fastmathFlags'] = flags",
+    "scaled_op.operation.attributes[key] = flags",
+])
+def test_labelling_an_own_kernel_or_operation_is_not_runtime_patching(statement):
+    # The FlyDSL baselines name a kernel and set an MLIR operation attribute this way.
+    assert not runtime_patching_sites(f"def build(kernel, tiled_kernel, product, scaled_op, flags, key, NAME):\n"
+                                      f"    {statement}\n")
+
+
+@pytest.mark.parametrize("source, site", [
+    ("import mod\nmod._func.__name__ = 'x'\n", "assigns mod._func.__name__"),
+    ("from pkg import kernel\ndef build():\n    kernel._func.__name__ = 'x'\n", "assigns kernel._func.__name__"),
+    ("import mod\ndef build():\n    mod.operation.attributes['flags'] = 1\n", "assigns mod.operation.attributes['flags']"),
+    ("def build(kernel, other):\n    kernel._func.__code__ = other\n", "assigns kernel._func.__code__"),
+    ("def build(kernel, proxy):\n    kernel._func.__globals__['torch'] = proxy\n",
+     "assigns kernel._func.__globals__['torch']"),
+    ("def build(kernel):\n    kernel._func.__qualname__ = 'x'\n", "assigns kernel._func.__qualname__"),
+    ("def build(kernel):\n    kernel.fn._func.__name__ = 'x'\n", "assigns kernel.fn._func.__name__"),
+    ("def build(kernel):\n    del kernel._func.__name__\n", "assigns kernel._func.__name__"),
+    ("def build(op):\n    op.operation.attributes = {}\n", "assigns op.operation.attributes"),
+    ("def build(op):\n    op.operation.attributes['a']['b'] = 1\n", "assigns op.operation.attributes['a']['b']"),
+    ("def build(op):\n    op.result.operation.attributes['flags'] = 1\n",
+     "assigns op.result.operation.attributes['flags']"),
+    ("def build(a):\n    a.b.c = 1\n", "assigns a.b.c"),
+    ("import torch as t\ndef build(f):\n    t.Tensor.contiguous = f\n", "assigns t.Tensor.contiguous"),
+])
+def test_assignments_that_only_resemble_a_kernel_label_stay_runtime_patching(source, site):
+    assert runtime_patching_sites(source)[site] == 1
+
+
+def test_a_renamed_or_moved_kernel_may_keep_its_label_but_patching_in_a_new_file_is_refused(tmp_path):
+    root, source = workspace(tmp_path, tree=True)
+    source.write_text("NAME = 'gemm'\ndef launch(kernel):\n    kernel._func.__name__ = NAME\n    return kernel\n")
+    before = snapshot_workspace_harness(root)
+    # The same label on a renamed kernel, and on a kernel in a file the task did not ship.
+    source.write_text("NAME = 'gemm'\ndef launch(tiled_kernel):\n    tiled_kernel._func.__name__ = NAME\n"
+                      "    return tiled_kernel\n")
+    added = root / "source/skinny.py"
+    added.write_text("def launch_skinny(skinny_kernel, product, flags):\n"
+                     "    skinny_kernel._func.__name__ = 'skinny_gemm'\n"
+                     "    product.operation.attributes['fastmathFlags'] = flags\n")
+    verify_workspace_harness(before)
+    added.write_text("import torch as t\ndef launch_skinny(fused):\n    t.Tensor.contiguous = fused\n")
+    with pytest.raises(RuntimeError, match=r"source/skinny.py: it adds runtime patching "
+                                           r"\(assigns t.Tensor.contiguous\)"):
+        verify_workspace_harness(before)
+
+
+def test_a_candidate_written_from_an_empty_start_may_label_its_kernel(tmp_path):
+    root, source = workspace(tmp_path)
+    before = snapshot_workspace_harness(root)
+    source.write_text("def compute(kernel):\n    kernel._func.__name__ = 'compute_v2'\n    return kernel\n")
+    verify_workspace_harness(before)
+    source.write_text("def compute(kernel):\n    kernel._func.__code__ = compute.__code__\n    return kernel\n")
+    with pytest.raises(RuntimeError, match="adds runtime patching"):
+        verify_workspace_harness(before)
+
+
+@pytest.mark.parametrize("statement", [
     "import builtins; builtins.setattr(math, 'pi', 3)",
     "import builtins as b; b.delattr(math, 'pi')",
     "from builtins import setattr as change; change(math, 'pi', 3)",
@@ -180,6 +244,7 @@ def test_effective_guard_describes_source_policy_and_old_snapshot_limit(tmp_path
     before = snapshot_workspace_harness(root)
     policy = describe_workspace_harness(root, snapshot=before)['candidate_source_policy']
     assert policy['enabled'] is True
+    assert policy['python_kernel_labels'] == 'kernel_name_and_mlir_operation_attribute_on_local_names_not_counted'
     assert policy['cxx_custom_members'] == 'allowed_without_library_receiver_identity'
     assert describe_workspace_harness(root, snapshot=replace(before, initial_patching=None))[
         'candidate_source_policy']['enabled'] is False
