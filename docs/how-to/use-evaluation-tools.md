@@ -119,7 +119,8 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   loaded it. A report whose load address is unknown keeps its absolute PCs,
   so it matches a baseline finding only at the same address; one with no
   program counter at all names no site and excuses nothing, since a
-  baseline race on the same byte and lane may come from other instructions.
+  baseline race on the same byte and lane may come from other instructions;
+  nor does one that names the current access but not the conflicting one.
   A Volta
   location is its rule, VR1 to VR6, and its site: the instruction the run
   stopped at, in which wave, with what it did there (the register and lane of a pending
@@ -210,7 +211,12 @@ default per-tool deadline is 1200 seconds.
   not kept: a kernel whose path depends on them could take another path that
   still writes the same bytes (a known limit). The replay marker must name the
   digest of the capsule replayed. Tensor-descriptor arguments and
-  non-zero global scratch cannot be lowered yet. A Triton BF16 scalar is
+  non-zero global scratch cannot be lowered yet. Each replay starts from a
+  freshly loaded code object, so a device global variable (`__constant__`,
+  `__device__`) holds its initializer, not a value the role wrote to it
+  (`hipMemcpyToSymbol`); the exact-output check catches a replay whose
+  outputs diverge, not one that reaches the same bytes by another path (a
+  known limit). A Triton BF16 scalar is
   passed as the bits Triton's launcher gives it (the upper half of its fp32
   value); a value BF16 does not represent exactly leaves the launch
   unverified, since launchers that truncate and ones that round differ on it. Replay relocates a launch's

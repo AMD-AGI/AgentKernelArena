@@ -736,6 +736,12 @@ def test_volta_is_clean_only_when_every_launch_was_proved(tmp_path):
     crashed = get_plugin("volta").parse(_volta_artifacts(tmp_path / "crashed", "thread panicked\n", 101), execution())
     assert crashed.finding == FindingStatus.INCONCLUSIVE and crashed.execution == ExecutionStatus.TOOL_ERROR
     assert crashed.metadata["crashed_launches"] == 1
+    # So is one whose run at the captured addresses crashed after the first layout concluded.
+    log, code = volta_log()
+    confirm_crashed = get_plugin("volta").parse(
+        _volta_artifacts(tmp_path / "confirm-crashed", log, code, confirm=("thread panicked\n", 101, "")), execution())
+    assert confirm_crashed.finding == FindingStatus.INCONCLUSIVE
+    assert confirm_crashed.execution == ExecutionStatus.TOOL_ERROR
     # A capture that timed out leaves every analysis undone: a timeout.
     context = _volta_artifacts(tmp_path / "capture", log, code)
     index_path = Path(context.artifact_dir) / "v3-volta" / "index.json"

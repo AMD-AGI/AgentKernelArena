@@ -743,9 +743,11 @@ class VoltaPlugin:
                 continue
             confirms = [confirm for confirm, _ in checked]
             result, problem = _judged_runs(logs, kernel, confirms, checked[-1][1])
+            # A crash in either layout that left the launch without a verdict.
+            crashed += (result is None or result.status == INCONCLUSIVE) and \
+                any(item is not None and item.failure.startswith("crashed") for item in [*logs, *confirms])
             if result is None:
                 unverified.append(f"{entry['directory']} {problem}"[:600])
-                crashed += any(item is not None and item.failure.startswith("crashed") for item in [*logs, *confirms])
                 continue
             parsed.append(result)
             verified[entry["directory"]] = (key, extents)

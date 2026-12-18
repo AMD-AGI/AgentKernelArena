@@ -264,9 +264,10 @@ def parse_rocjitsu(
                     "counter": fields.get("counter"),
                     "required_wait": fields.get("required_wait"),
                     "dispatch": fields.get("dispatch"),
-                    # With no site, a baseline race on the same byte and lane
-                    # could come from other instructions: it excuses nothing.
-                    **({BASELINE_EXCUSABLE: False} if site == "?" else {}),
+                    # Without both accesses' sites, a baseline race on the same
+                    # byte and lane could come from other instructions (another
+                    # write racing with the same read): it excuses nothing.
+                    **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site else {}),
                 },
             )
         )

@@ -134,6 +134,19 @@ def test_rocjitsu_dispatch_attestation_prefers_the_elf_symbol():
     assert rocjitsu_dispatch_kernels('[rocjitsu] Kernel dispatch: "k"\n', symbols=True) == ("k",)
 
 
+def test_rocjitsu_race_without_its_conflicting_access_excuses_nothing():
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    both = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE).findings[0]
+    assert BASELINE_EXCUSABLE not in both.metadata
+    # The same read racing with an unnamed write: another write could race with it.
+    current_only = _CURRENT_LDS_RACE.replace("  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.\n",
+                                             "")
+    finding = parse_rocjitsu(stdout, "", 0, attested=True, report_text=current_only).findings[0]
+    assert "<-" not in finding.location and finding.metadata[BASELINE_EXCUSABLE] is False
+
+
 def test_rocjitsu_races_in_different_workgroups_are_apart():
     stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
     race = _CURRENT_LDS_RACE.partition("RACE ")[2]
