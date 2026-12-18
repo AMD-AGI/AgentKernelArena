@@ -26,38 +26,35 @@ of `down_proj.weight`. There is no mutable state; `n_tokens` is the only varying
 ## Reference
 
 `reference.py` computes `Qwen3VLTextMLP.forward` (lines 549-551) in float64 from the bfloat16 inputs, with no
-intermediate rounding, 8192 tokens at a time. Checked once against the pinned Transformers `Qwen3VLTextMLP` built
-from the Qwen3-VL-8B text config in float64 with this task's weights: equal to within 2e-15 of the largest output
-on every scored draw.
+intermediate rounding, 8192 tokens at a time. Checked against the baseline's `Qwen3VLTextMLP.forward` run in float64
+on the same inputs: equal to within 1.5e-15 of the largest output on every scored draw.
 
 ## Baseline
 
-`baseline/` is AITER's `ff_a16w16_fused_gated` Triton kernel (ROCm/aiter at
-`652f2d4b768239aefd515c929e84817681ff598d`, MIT; files and changes in `task.yaml`). One kernel computes, per program,
-a 64 x 128 tile of `gate` and of `up` over the whole hidden axis with float32 accumulation, applies SiLU and the
-product in float32, rounds the tile to bfloat16 and multiplies it by the matching 128 rows of `w_down`, adding the
-partial result into `out` with bfloat16 atomic adds: every output element is the sum of 96 such partial products in
-an order that changes from run to run. At these sizes AITER's tuned gfx950 table always gives its default row
-(64 x 256 x 256 tiles, one stage); `run()` zero-fills `out` before the launch, inside the timed call. AITER's
-launcher warns that the fused kernel is slower than the unfused equivalent above 64 rows; every case here has 128 or
-more, as training batches do.
+`baseline/kernel.py` is `Qwen3VLTextMLP.forward` of the pinned Transformers file as a function of the input and the
+three weights (source and changes in `task.yaml`), bitwise equal to the bfloat16 module given `gate_proj.weight` and
+`up_proj.weight` as the two halves of `w_up` and `down_proj.weight` as the transposed view of `w_down`. It runs what a
+training step runs for this block: the gate, up and down projections as bfloat16 GEMMs with float32 accumulation, and
+SiLU and the product as elementwise kernels, each rounding its result to bfloat16. `run()` copies the result into the
+preallocated output.
 
-**The score is the speedup over this kernel.** `pytorch_baseline/kernel.py` is `Qwen3VLTextMLP.forward` of the
-pinned Transformers file as a function of the input and the three weights (bitwise equal to the bfloat16 module given
-`gate_proj.weight` and `up_proj.weight` as the two halves of `w_up` and `down_proj.weight` as the transposed view of
-`w_down`); it is timed beside the baseline for the reported second speedup.
+AITER's fused `ff_a16w16_fused_gated` Triton kernel (ROCm/aiter at `652f2d4b768239aefd515c929e84817681ff598d`) is not
+the baseline: it is a decode kernel, whose wrapper warns above 64 rows that the unfused GEMMs are faster, and at these
+sizes it took 1.4 to 3.9 times this baseline's time (the evaluator's timing on MI355X, before the task moved to this
+baseline). It also adds 96 partial products into every output element with bfloat16 atomics in an order that changes
+from run to run, which this task's bound rejects (see Comparison).
 
 Measured baseline times (the evaluator's amortized cold-cache CUDA-graph timing, MI355X):
 
-| `n_tokens` | baseline (AITER) | `pytorch_baseline` (`Qwen3VLTextMLP`) |
-| ---: | ---: | ---: |
-| 128 | 0.154 ms | 0.112 ms |
-| 512 | 0.513 ms | 0.208 ms |
-| 2048 | 1.82 ms | 0.531 ms |
-| 4093 | 3.54 ms | 0.920 ms |
-| 8192 | 6.85 ms | 1.92 ms |
-| 16384 | 13.3 ms | 3.81 ms |
-| 32768 | 26.4 ms | 7.63 ms |
+| `n_tokens` | baseline (`Qwen3VLTextMLP`) |
+| ---: | ---: |
+| 128 | 0.112 ms |
+| 512 | 0.208 ms |
+| 2048 | 0.531 ms |
+| 4093 | 0.920 ms |
+| 8192 | 1.92 ms |
+| 16384 | 3.81 ms |
+| 32768 | 7.63 ms |
 
 ## Workloads
 
@@ -84,12 +81,12 @@ The largest timed and the largest checked case is 32768 tokens; it runs first.
   unit mean square; rounded to bfloat16.
 - `w_up`: normal with standard deviation 1/sqrt(4096), each gate row scaled by `exp(0.12 z)` and each up row by
   `exp(0.08 z)`, the gate and up rows of one unit sharing their z with correlation 0.6, so `gate` and `up` have about
-  unit variance. A random 1/512 of the gate rows (24 of 12288) are 32 times larger: their pre-activations pass +88.7
-  and -88.7, where `exp` of their magnitude overflows float32, in every scored draw (largest |gate| 115.95 to 210.43
-  per draw), so SiLU is exercised through its range and deep in both saturated tails. The other units' gates stay
-  within |gate| 8.32.
+  unit variance. A random 1/512 of the gate rows (24 of 12288) are 32 times larger: their pre-activations reach past
+  88.7 in magnitude, where `exp` of it overflows float32, in every scored draw (largest |gate| 114.73 to 206.19 per
+  draw), so SiLU is exercised through its range and deep in its saturated tails. The other units' gates stay within
+  |gate| 8.66.
 - `w_down`: normal with standard deviation 1/sqrt(12288), each row scaled by `exp(0.1 z)`; the 24 large units' rows
-  are 4 times smaller, so those units carry 11.8 to 18.0% of the output's energy per draw instead of most of it.
+  are 4 times smaller, so those units carry 12.1 to 18.1% of the output's energy per draw instead of most of it.
 
 The row spreads and the gate/up correlation follow per-tensor statistics of the trained checkpoint (Apache-2.0) at the
 pinned revision, from rows of layers 0, 9, 18, 27 and 35 read from the safetensors by byte range: log spreads
@@ -101,10 +98,15 @@ No weight values are in the task.
 
 ## Comparison
 
-`out` uses `baseline_relative` with `k = 8` and `max_violation_fraction = 1.8e-5` (9 elements at 128 tokens, 2415,
-under three fifths of one 4096-element token row, at 32768). The baseline accumulates 96 partial products per element
-in bfloat16 atomic adds in a run-dependent order, so its error is large (SQNR against the bf16-rounded reference 38.21
-to 38.56 dB over four runs of each scored draw) and differs from run to run, and a correct kernel is compared against
-one sample of it: another run of the baseline itself exceeds `k = 8` on up to 7.8e-6 of the elements of a draw (peak
-2.13 times the bound) over the scored and fresh draws, and needs `k` up to 18.5 to have no violation. The fraction is
-2.3 times that need.
+`out` uses `baseline_relative` with `k = 6` and `max_violation_fraction = 6e-6` (3 elements at 128 tokens, 805, a
+fifth of one 4096-element token row, at 32768). The baseline rounds `gate`, `up`, `silu(gate)`, their product and
+`out` to bfloat16 and is bitwise repeatable; its SQNR against the bf16-rounded reference is 47.57 to 47.80 dB over the
+68 scored and 844 fresh draws. A correct kernel may round at fewer or other points. Six such implementations ran on
+every draw: SiLU and the product in float32 from the bfloat16 `gate` and `up` with their product rounded once (a fused
+epilogue), the same with the down projection summed as four float32 partials, `gate` and `up` kept in float32, every
+step in float32, and the module's rounding with the down projection accumulated in float32 in one pass or in four. The
+fused epilogue, in both forms, needs the most: `k` = 4.26 (at 20511 tokens) to have no violation; the others need at
+most 3.16. Outside the elements the fraction admits, none of them needs more than `k / 2 = 3` (2.96 at most), so the
+elementwise check would still pass every one of them with its errors doubled. `k = 6` is the smallest integer `k` at
+which a fraction of at most 2e-5 gives this margin (`k = 5` needs 5e-5). AITER's fused kernel (see Baseline) fails the
+bound: its bfloat16 atomic sums exceed `k = 8` on up to 1.1% of a draw's elements and need `k` up to 63.2.
