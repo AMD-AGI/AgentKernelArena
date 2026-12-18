@@ -165,12 +165,18 @@ def parse_rocjitsu(
     timed_out: bool = False,
     only_kernel: Optional[str] = None,
 ) -> ParseResult:
-    """``only_kernel``: the one kernel whose reports count. A report that names
-    another kernel (a ROCm helper the run dispatched, such as a fill) is not a
-    finding of it; one that names no kernel cannot be attributed and leaves the
-    run inconclusive."""
+    """``only_kernel``: the ELF symbol of the one kernel whose reports count. A
+    report of another kernel (a ROCm helper the run dispatched, such as a fill)
+    is not a finding of it. A report that names only a display name is
+    resolved through the dispatch records; one that cannot be attributed
+    leaves a run with no attributed finding inconclusive."""
     combined = "\n".join(part for part in (stdout, stderr, report_text) if part)
     kernel_matches = list(_KERNEL_RE.finditer(combined))
+    symbols_of: dict[str, set[str]] = {}   # display name -> the ELF symbols dispatched under it
+    for record in kernel_matches:
+        display, symbol = _kernel_symbol(record.group("kernel")), _kernel_symbol(record.group("symbol"))
+        if display and symbol:
+            symbols_of.setdefault(display, set()).add(symbol)
     loaded = _loaded_code_objects(combined)
     findings = []
     unattributed = 0
@@ -180,6 +186,11 @@ def parse_rocjitsu(
         if only_kernel is not None:
             # The report's own fields only: the log and the report are separate
             # files, so the dispatch printed before it says nothing.
+            kernel = _kernel_symbol(fields.get("symbol"))
+            display = _kernel_symbol(fields.get("kernel"))
+            if kernel is None and display is not None:
+                symbols = symbols_of.get(display, set())
+                kernel = display if display == only_kernel else next(iter(symbols)) if len(symbols) == 1 else None
             if kernel is None:
                 unattributed += 1
             if kernel != only_kernel:
@@ -233,11 +244,13 @@ def parse_rocjitsu(
                 },
             )
         )
+    if findings:
+        # A report that could not be attributed does not erase an attributed one.
+        return ParseResult(FINDING, tuple(findings), "rocjitsu_race", attested=attested,
+                           details=f"{unattributed} other report(s) could not be attributed" if unattributed else "")
     if unattributed:
         return ParseResult(INCONCLUSIVE, reason_code="rocjitsu_race_not_attributed",
-                           details=f"{unattributed} report(s) name no kernel", attested=attested)
-    if findings:
-        return ParseResult(FINDING, tuple(findings), "rocjitsu_race", attested=attested)
+                           details=f"{unattributed} report(s) could not be attributed to a kernel", attested=attested)
     if timed_out:
         return ParseResult(TOOL_ERROR, reason_code="rocjitsu_timeout", details=combined, attested=attested)
     if not attested:

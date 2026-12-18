@@ -337,10 +337,15 @@ def _relative_to_arrays(text: str, arrays: Sequence[tuple[int, int]]) -> str:
     """
     def named(match: re.Match[str]) -> str:
         address = int(match[2], 16)
-        for index, (start, end) in enumerate(arrays):
-            if start <= address < max(end, (end // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT):
-                return f"{match[1]}a{index}+{address - start:#x}"
-        return match[0]
+        # An array that holds the address, else the nearest one below whose
+        # alignment block it is in (arrays share a block in the captured layout).
+        inside = [index for index, (start, end) in enumerate(arrays) if start <= address < end]
+        past = sorted((start, index) for index, (start, end) in enumerate(arrays)
+                      if start <= address < max(end, (end // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT))
+        index = inside[0] if inside else past[-1][1] if past else None
+        if index is None:
+            return match[0]
+        return f"{match[1]}a{index}+{address - arrays[index][0]:#x}"
 
     return _GLOBAL_ACCESS.sub(named, text)
 
@@ -492,37 +497,91 @@ def _captured_extents(capsule: ReplayCapsule) -> tuple[tuple[int, int] | None, .
 
 
 def _duplicate_runs(output: Path, entry: dict, captured: dict,
-                    verified: dict) -> tuple[list[VoltaLog], str, str]:
-    """The analysed runs of the identical launch a launch the entry point did not analyse names,
-    judged at its own captured addresses (VR6 depends on them), its kernel, and why they do not cover it."""
+                    verified: dict) -> tuple[list[VoltaLog], VoltaLog | None, str, str]:
+    """The analysed runs of the identical launch a launch the entry point did not analyse names, judged
+    at its own captured addresses (VR6 depends on them), the confirming run when its allocations lie
+    at the same distances as the analysed launch's, its kernel, and why they do not cover it."""
     twin = entry.get("duplicate_of")
     if twin not in verified:
-        return [], "", f"the launch it repeats ({twin}) was not verified"
+        return [], None, "", f"the launch it repeats ({twin}) was not verified"
     try:
         capsule = ReplayCapsule.load(output / entry["capsule"], verify_files=True)
         if captured.get(entry["directory"]) != capsule.code_object.sha256:
-            return [], "", "the capsule's code object is not the captured one"
+            return [], None, "", "the capsule's code object is not the captured one"
         problem = v3_tools.capsule_digest_mismatch(output, entry) or v3_tools.capsule_mismatch(output, entry, capsule)
         if problem:
-            return [], "", problem
-        key, runs = verified[twin]
+            return [], None, "", problem
+        key, runs, confirm, twin_extents = verified[twin]
         if _launch_key(capsule) != key:
-            return [], "", f"the launch is not identical to {twin}, the one analysed"
+            return [], None, "", f"the launch is not identical to {twin}, the one analysed"
         extents = _captured_extents(capsule)
     except (OSError, ValueError, KeyError, TypeError, CapsuleValidationError) as error:
-        return [], "", f"{type(error).__name__}: {error}"[:600]
-    return [replace(run, captured=extents) for run in runs], capsule.code_object.kernel_name, ""
+        return [], None, "", f"{type(error).__name__}: {error}"[:600]
+    if confirm is not None and _distances(extents) != _distances(twin_extents):
+        confirm = None   # its allocations lie at other distances: the twin's confirming run is not its own
+    return ([replace(run, captured=extents) for run in runs],
+            None if confirm is None else replace(confirm, captured=extents), capsule.code_object.kernel_name, "")
 
 
-def _judged_runs(runs: list[VoltaLog], kernel: str) -> tuple[ParseResult | None, str]:
-    """The verdict of a launch's runs (earlier runs a repeat replaced, then the last), or why there is none."""
-    # What an earlier run found before it stopped is a definite witness.
+def _distances(extents: tuple[tuple[int, int] | None, ...]) -> tuple[int | None, ...]:
+    """Each extent's start relative to the first captured one (``None`` for scratch)."""
+    first = next((extent[0] for extent in extents if extent is not None), 0)
+    return tuple(None if extent is None else extent[0] - first for extent in extents)
+
+
+def _judged_runs(runs: list[VoltaLog], kernel: str, confirm: VoltaLog | None,
+                 unconfirmed: str = "") -> tuple[ParseResult | None, str]:
+    """The verdict of a launch's runs (earlier runs a repeat replaced, then the last), or why there is none.
+
+    A rejection counts only when ``confirm``, the run with every allocation
+    at its captured address, rejects the same rule at the same site; any
+    other is unverified (``unconfirmed`` says why when there is no such run).
+    """
+    # What an earlier run found before it stopped is a witness too.
     earlier = [item for run in runs[:-1] if not run.failure for item in judge(run) if item.status == "rejected"]
     run = runs[-1]
     if run.failure and not earlier:
         return None, f"{kernel}: {run.failure}"
     verdicts = (() if run.failure else judge(run)) + tuple(earlier)
+    if any(item.status == "rejected" for item in verdicts):
+        if confirm is None:
+            why, found = unconfirmed or "no run at the captured addresses", set()
+        elif confirm.failure:
+            why, found = f"the run at the captured addresses did not conclude ({confirm.failure})", set()
+        else:
+            why = "the run at the captured addresses did not reproduce it"
+            found = {(item.rule, finding_location(item)) for item in judge(confirm) if item.status == "rejected"}
+        verdicts = tuple(Verdict(item.rule, item.number, "unchecked", f"unconfirmed: {why}")
+                         if item.status == "rejected" and (item.rule, finding_location(item)) not in found else item
+                         for item in verdicts)
     return judged_result(_distinct_verdicts(verdicts), kernel), ""
+
+
+def _confirm_log(output: Path, entry: dict, capsule: ReplayCapsule, line: int,
+                 extents: tuple[tuple[int, int] | None, ...]) -> tuple[VoltaLog | None, str]:
+    """The entry's run at the captured addresses, checked to be the capsule's launch, or why there is none."""
+    from src.tools.arena_eval import codeobject
+
+    from ..adapters import volta as volta_adapter
+
+    confirm = entry.get("confirm")
+    if confirm is None:
+        return None, ""
+    if not isinstance(confirm, dict) or not confirm.get("launch_config") or not confirm.get("launch_config_sha256"):
+        return None, "the entry does not record the run at the captured addresses"
+    path = output / confirm["launch_config"]
+    if hashlib.sha256(path.read_bytes()).hexdigest() != confirm["launch_config_sha256"]:
+        return None, "the description of the run at the captured addresses changed"
+    code = capsule.resolve(capsule.code_object.path).read_bytes()
+    info = codeobject.kernels(code)[capsule.code_object.kernel_name]
+    written = dict.fromkeys(entry.get("written_allocations") or [], True)
+    expected = volta_adapter.launch_config(capsule, info, {**volta_adapter.changed_allocations(capsule), **written},
+                                           exact=True)
+    config = json.loads(path.read_text(encoding="utf-8"))
+    if config != expected:
+        return None, "the run at the captured addresses is not the capsule's launch"
+    return read_log((output / confirm["log"]).read_text(encoding="utf-8", errors="replace"), confirm.get("returncode"),
+                    _arrays(config), str(confirm.get("failure") or ""), line, extents), ""
 
 
 # ---------------------------------------------------------------- plugin
@@ -564,7 +623,8 @@ class VoltaPlugin:
         captured = {item["directory"]: launch_code_object_sha256(item) for item in manifest.get("launches", [])}
         parsed, seconds = [], 0.0
         unverified = list(index.get("skipped") or []) + v3_tools.unaccounted(manifest, index)
-        verified: dict[str, tuple[str, list[VoltaLog]]] = {}   # analysed launch -> description key, runs
+        # analysed launch -> description key, runs, run at the captured addresses, captured extents
+        verified: dict[str, tuple[str, list[VoltaLog], VoltaLog | None, tuple]] = {}
         duplicates = []
         for entry in index.get("entries", []):
             if "duplicate_of" in entry:
@@ -609,21 +669,23 @@ class VoltaPlugin:
                                  item.get("returncode"),
                                  _arrays(json.loads((output / item["launch_config"]).read_text(encoding="utf-8"))),
                                  str(item.get("failure") or ""), line, extents) for item in runs]
-            except (OSError, ValueError, KeyError) as error:
+                confirm, unconfirmed = _confirm_log(output, entry, capsule, line, extents)
+            except (OSError, ValueError, KeyError, TypeError) as error:
                 unverified.append(f"{entry['directory']}: {type(error).__name__}: {error}"[:600])
                 continue
-            result, problem = _judged_runs(logs, kernel)
+            result, problem = _judged_runs(logs, kernel, confirm, unconfirmed)
             if result is None:
                 unverified.append(f"{entry['directory']} {problem}"[:600])
                 continue
             parsed.append(result)
-            verified[entry["directory"]] = (key, logs)
+            verified[entry["directory"]] = (key, logs, confirm, extents)
         # A launch identical to an analysed one is judged from that one's runs
         # at its own captured addresses; any other is not covered.
         for entry in duplicates:
-            runs, kernel, problem = _duplicate_runs(output, entry, captured, verified)
+            runs, confirm, kernel, problem = _duplicate_runs(output, entry, captured, verified)
             if not problem:
-                result, problem = _judged_runs(runs, kernel)
+                result, problem = _judged_runs(runs, kernel, confirm,
+                                               "its allocations lie at other distances than the analysed launch's")
                 if result is not None:
                     parsed.append(result)
                     continue

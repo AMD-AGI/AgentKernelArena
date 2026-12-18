@@ -183,7 +183,11 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
     if launch_code_object_sha256(record) != capsule.code_object.sha256:
         return "the capsule's code object is not its launch's"
     if record.get("recorder") == HIP_RUNTIME_RECORDER:
-        data = (launch_dir / record["code_object"]).read_bytes()
+        # Every file the record names is the validated capsule's (inside its
+        # directory, a regular file of the recorded digest) before it is read.
+        if record["code_object"] != capsule.code_object.path:
+            return "the capsule's code object is not its launch's"
+        data = capsule.resolve(capsule.code_object.path).read_bytes()
         if (list(capsule.launch.block), capsule.launch.dynamic_smem_bytes) != (
                 [int(value) for value in record["block"]], int(record.get("dynamic_shared_bytes", 0))):
             return "the capsule's block or dynamic LDS is not its launch's"
@@ -217,7 +221,10 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
             if not same:
                 return f"the capsule's argument {argument.name} is not its launch's"
     referenced = {argument.ref for argument in capsule.abi if argument.kind == "pointer" and argument.ref}
-    if tuple(capsule.allocations) != captured_allocations(launch_dir, record, referenced):
+    named = [(str(item["id"]), int(item["byte_size"]), item["before_blob"], item["expected_blob"])
+             for item in record["allocations"] if item["id"] in referenced]
+    if named != [(item.id, item.byte_size, item.before_blob, item.expected_blob) for item in capsule.allocations] \
+            or tuple(capsule.allocations) != captured_allocations(launch_dir, record, referenced):
         return "the capsule's memory is not its launch's"
     return ""
 

@@ -46,6 +46,8 @@ ARRAY_ALIGNMENT = 1 << 32
 CONTENTS_LIMIT_WORDS = 1 << 16
 MEMORY_TIERS = (4 << 30, 16 << 30)
 CPU_SECONDS = 120
+# The most report a run may write; a longer one stops it and the run is unverified.
+LOG_LIMIT_BYTES = 64 << 20
 _ROCM_LLVM = Path(os.environ.get("ROCM_PATH", "/opt/rocm")) / "llvm" / "bin"
 _INSTRUCTION = re.compile(r"^\s+(\S.*?)\s*// ([0-9A-Fa-f]+): [0-9A-Fa-f ]+(?:<[^>]*>)?$")
 _BRANCH = re.compile(r"^(s_branch|s_cbranch_\w+|s_call_b64\s+s\[\d+:\d+\],)\s+(\d+)$")
@@ -247,8 +249,8 @@ def kernel_arguments(info: Any, grid: Sequence[int], block: Sequence[int], dynam
     return params
 
 
-def lay_out(arrays: Sequence[Mapping[str, Any]],
-            addresses: Sequence[int | None] | None = None) -> list[dict[str, Any]]:
+def lay_out(arrays: Sequence[Mapping[str, Any]], addresses: Sequence[int | None] | None = None,
+            exact: bool = False) -> list[dict[str, Any]]:
     """``arrays`` with bases, each in alignment blocks of its own, at the low bits of its captured address.
 
     ``addresses`` are the device addresses the capture read each array from
@@ -259,12 +261,22 @@ def lay_out(arrays: Sequence[Mapping[str, Any]],
     took there. An access past an array's end stays outside every array up to
     the next block. Distances between arrays are not kept: two adjacent
     allocations would otherwise let an overflow of one read the other.
+
+    ``exact``: each array at its captured address itself, so distances are
+    the GPU's too (an array with no captured address goes after them all).
+    A finding is confirmed in this layout before it counts.
     """
     addresses = list(addresses) if addresses is not None else [None] * len(arrays)
     order = sorted(range(len(arrays)), key=lambda i: (addresses[i] is None, addresses[i] or 0, i))
     bases: dict[int, int] = {}
     block = ARRAY_ALIGNMENT
+    if exact:
+        ends = [address + 4 * arrays[i]["shape"][0] for i, address in enumerate(addresses) if address is not None]
+        block = (max(ends, default=0) // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT
     for index in order:
+        if exact and addresses[index] is not None:
+            bases[index] = addresses[index]
+            continue
         base = block + (addresses[index] or 0) % ARRAY_ALIGNMENT
         bases[index] = base
         block = ((base + 4 * arrays[index]["shape"][0]) // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT
@@ -279,13 +291,14 @@ def captured_address(allocation_id: str) -> int:
     return int(match[1], 16)
 
 
-def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]) -> dict[str, Any]:
+def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool],
+                  exact: bool = False) -> dict[str, Any]:
     """Volta's launch description of ``capsule``; see :func:`describe_launch`."""
-    return describe_launch(capsule, info, changed)[0]
+    return describe_launch(capsule, info, changed, exact)[0]
 
 
-def describe_launch(capsule: ReplayCapsule, info: Any,
-                    changed: Mapping[str, bool]) -> tuple[dict[str, Any], list[str]]:
+def describe_launch(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool],
+                    exact: bool = False) -> tuple[dict[str, Any], list[str]]:
     """Volta's launch description of ``capsule`` (``info``: the kernel's metadata from ``codeobject``),
     and the allocation (or scratch) each of its arrays is, in order.
 
@@ -298,7 +311,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
     a written allocation is an output array, the others are inputs. Arrays
     are 32-bit words: the capture does not record element types. Each array's
     base keeps the low 32 bits of the address the capture read it from, in
-    the order of those addresses.
+    the order of those addresses (``exact``: see :func:`lay_out`).
     """
     explicit = info.explicit
     if len(explicit) != len(capsule.abi):
@@ -338,7 +351,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
             from .native_launcher import _scalar_bytes
 
             values[declared.offset] = _scalar_bytes(argument)
-    laid_out = dict(zip(arrays, lay_out(list(arrays.values()), [addresses.get(key) for key in arrays])))
+    laid_out = dict(zip(arrays, lay_out(list(arrays.values()), [addresses.get(key) for key in arrays], exact)))
     pointers: dict[int, str] = {}
     for offset, key, byte_offset in references:
         if byte_offset:
@@ -372,6 +385,26 @@ def written_input(log: str, config: Mapping[str, Any], keys: Sequence[str]) -> s
         if array["kind"] == "in" and base <= address < base + 4 * array["shape"][0]:
             return key
     return None
+
+
+# What a run reports that may become a finding: a failed check, or a stop at
+# a pending load, an LDS access or a global access outside the arrays.
+_MAY_REJECT = re.compile(r"^GRAPH VERIFICATION: REJECTED|aborted at instruction \d+: (?:(?:scalar|vector) register "
+                         r"\S+ (?:in lane \d+ )?has a pending load|LDS access at |4-byte (?:read|write) at )",
+                         re.MULTILINE)
+
+
+def may_reject(log: str, config: Mapping[str, Any] | None = None, keys: Sequence[str] = ()) -> bool:
+    """Whether a run's report may hold a finding, which a run at the captured addresses must then confirm.
+
+    A run that stopped writing an allocation ``config`` described as an input
+    (see :func:`written_input`) found nothing there, unless a check failed.
+    """
+    if re.search(r"^GRAPH VERIFICATION: REJECTED", log, re.MULTILINE):
+        return True
+    if config is not None and written_input(log, config, keys) is not None:
+        return False
+    return _MAY_REJECT.search(log) is not None
 
 
 def changed_allocations(capsule: ReplayCapsule) -> dict[str, bool]:
@@ -409,22 +442,33 @@ def run(binary: str, isa: Path, config: Path, *, cpu_seconds: int = CPU_SECONDS,
         def limited(memory: int = memory) -> None:
             resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
             resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 10))
+            # The report goes to a file, never into this process's memory;
+            # a longer one stops the run (SIGXFSZ).
+            resource.setrlimit(resource.RLIMIT_FSIZE, (LOG_LIMIT_BYTES, LOG_LIMIT_BYTES))
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
         wall = cpu_seconds * 3 if remaining is None else min(cpu_seconds * 3, remaining)
-        try:
-            done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=wall,
-                                  preexec_fn=limited)
-        except subprocess.TimeoutExpired as exc:
-            log = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        with tempfile.TemporaryFile() as report:
+            try:
+                done = subprocess.run(argv, stdout=report, stderr=subprocess.STDOUT, check=False, timeout=wall,
+                                      preexec_fn=limited)
+                returncode = done.returncode
+            except subprocess.TimeoutExpired:
+                returncode = None
+            report.seek(0)
+            log = report.read(LOG_LIMIT_BYTES).decode(errors="replace")
+        if returncode is None:
             return VoltaRun(None, log, memory, time.monotonic() - started,
                             failure=f"timeout: volta ran {int(wall)} s")
-        log = done.stdout + done.stderr
-        if done.returncode == -signal.SIGXCPU:
-            return VoltaRun(done.returncode, log, memory, time.monotonic() - started,
+        if returncode == -signal.SIGXFSZ:
+            return VoltaRun(returncode, log, memory, time.monotonic() - started,
+                            failure=f"report: volta wrote more than {LOG_LIMIT_BYTES} bytes")
+        if returncode == -signal.SIGXCPU:
+            return VoltaRun(returncode, log, memory, time.monotonic() - started,
                             failure=f"timeout: volta ran {cpu_seconds} s of CPU time")
-        result = VoltaRun(done.returncode, log, memory, time.monotonic() - started)
+        result = VoltaRun(returncode, log, memory, time.monotonic() - started)
         if re.search(r"^GRAPH VERIFICATION: (\w+)", log, re.MULTILINE) or re.search(r"^error: ", log, re.MULTILINE) \
-                or done.returncode == 0:
+                or returncode == 0:
             return result
     return result
 
@@ -454,5 +498,5 @@ def write_inputs(isa_text: str, config: Mapping[str, Any], directory: Path) -> t
     return isa, path
 
 
-__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "captured_address", "changed_allocations", "describe", "describe_launch", "elf_target",
-           "kernel_arguments", "launch_config", "launch_key", "lay_out", "run", "write_inputs", "written_input"]
+__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "LOG_LIMIT_BYTES", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "captured_address", "changed_allocations", "describe", "describe_launch", "elf_target",
+           "kernel_arguments", "launch_config", "launch_key", "lay_out", "may_reject", "run", "write_inputs", "written_input"]

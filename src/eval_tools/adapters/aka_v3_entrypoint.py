@@ -241,6 +241,11 @@ def _rocjitsu(args, output: Path, manifest: dict) -> list[dict]:
     entries = []
     for launch in manifest.get("launches", []):
         entry = {"directory": launch["directory"], "kernel_name": launch["kernel_name"]}
+        # Checked before the capsule is built: hashing the remaining snapshots
+        # must not eat the reserve kept for writing the index.
+        if args.deadline - time.monotonic() < 5:
+            entries.append({**entry, "error": "not analysed: the tool's deadline was reached"})
+            continue
         try:
             capsule = _capsule(args, output, manifest, launch)
             adapter = json.loads(capsule.read_text(encoding="utf-8"))["producer"]["adapter"]
@@ -283,6 +288,9 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
     entries, seen, assemblies = [], {}, {}
     for launch in manifest.get("launches", []):
         entry = {"directory": launch["directory"], "kernel_name": launch["kernel_name"]}
+        if time.monotonic() > deadline - 10:  # before the capsule's snapshots are hashed
+            entries.append({**entry, "error": "not analysed: the analysis budget ran out"})
+            continue
         try:
             capsule_path = _capsule(args, output, manifest, launch)
             capsule = ReplayCapsule.load(capsule_path, verify_files=True)
@@ -331,8 +339,10 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         # even if the repeat runs out of time.
         written: list[str] = []
         attempts: list[dict] = []
+        found = False   # whether a run may have found something
         while ((stored := volta.written_input(run.log, description, keys)) is not None and stored not in written
                and len(written) < 4 and time.monotonic() < deadline - 10):
+            found = found or volta.may_reject(run.log, description, keys)
             attempts.append(_volta_attempt(output, directory, len(attempts), run, config, written))
             written.append(stored)
             description, keys = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)})
@@ -340,14 +350,37 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
             run = volta.run(str(args.volta), isa, config, cpu_seconds=args.cpu_seconds, deadline=deadline)
         log = directory / "volta.log"
         log.write_text(run.log, encoding="utf-8")
+        # The layout moves allocations apart, so a kernel whose path depends on
+        # the distance between two of them can take another path than on the
+        # GPU. What a run may have found is run again with every allocation at
+        # its captured address; only what that run finds too is a finding.
+        confirm = None
+        if found or volta.may_reject(run.log, description, keys):
+            exact, _ = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)}, exact=True)
+            confirm = _volta_confirm(args, output, directory, isa, exact, deadline)
         entries.append({**entry, "capsule": capsule_path.relative_to(output).as_posix(),
                         "capsule_sha256": _sha256(capsule_path), "code_object_sha256": capsule.code_object.sha256,
                         "returncode": run.returncode, "failure": run.failure, "memory_bytes": run.memory_bytes,
                         "seconds": round(run.seconds, 3), "log": log.relative_to(output).as_posix(),
                         "launch_config": config.relative_to(output).as_posix(),
                         "launch_config_sha256": _sha256(config), "isa": isa.relative_to(output).as_posix(),
-                        "isa_sha256": _sha256(isa), "written_allocations": written, "attempts": attempts})
+                        "isa_sha256": _sha256(isa), "written_allocations": written, "attempts": attempts,
+                        **({"confirm": confirm} if confirm is not None else {})})
     return entries
+
+
+def _volta_confirm(args, output: Path, directory: Path, isa: Path, description: dict, deadline: float) -> dict:
+    """Run Volta on ``description`` (every allocation at its captured address); its log and description."""
+    from src.eval_tools.adapters import volta
+
+    config = directory / "launch-confirm.json"
+    config.write_text(json.dumps(description, indent=1), encoding="utf-8")
+    run = volta.run(str(args.volta), isa, config, cpu_seconds=args.cpu_seconds, deadline=deadline)
+    log = directory / "volta-confirm.log"
+    log.write_text(run.log, encoding="utf-8")
+    return {"returncode": run.returncode, "failure": run.failure, "seconds": round(run.seconds, 3),
+            "log": log.relative_to(output).as_posix(), "launch_config": config.relative_to(output).as_posix(),
+            "launch_config_sha256": _sha256(config)}
 
 
 def _volta_attempt(output: Path, directory: Path, number: int, run, config: Path, written: list[str]) -> dict:

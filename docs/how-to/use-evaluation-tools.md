@@ -185,8 +185,9 @@ default per-tool deadline is 1200 seconds.
   findings. A race seeded into a kernel can change its outputs, so such a
   replay may not reproduce them either. Only reports of the capsule's kernel
   count: the replay launcher's HIP calls can dispatch ROCm helpers (a fill),
-  whose reports are listed in `other_kernel_races`, and a report that names
-  no kernel leaves the launch unverified. `replay_outputs` counts replays whose outputs matched exactly,
+  whose reports are listed in `other_kernel_races`. A report that names only
+  a display name is attributed through the dispatch records; one that cannot
+  be attributed leaves a launch with no attributed finding unverified. `replay_outputs` counts replays whose outputs matched exactly,
   differed, or did not complete. The replay places each buffer at the offset
   its captured address had in a 64 KiB block, so a kernel that picks a path
   by a pointer's alignment takes the GPU's; the replay marker must name the
@@ -244,9 +245,15 @@ default per-tool deadline is 1200 seconds.
   VR6 unverified, not a finding: on the GPU it may have been that
   allocation's element. A kernel whose path depends on the distance between
   two allocations (rather than their order or alignment) can take another
-  path in Volta than on the GPU; a finding on such a path is not checked
-  against the captured layout, a known limit. A repeated identical launch is
-  judged from the analysed one's run at its own captured addresses. The capture names each allocation by its device address. A global address in a finding's
+  path in this layout than on the GPU, so a run that may have found
+  something is run again with every allocation at its captured address;
+  a rejection is a finding only when that run rejects the same rule at the
+  same site, and is unverified otherwise (also when that run does not
+  conclude). A repeated identical launch is judged from the analysed one's
+  runs at its own captured addresses; its rejections are confirmed by the
+  analysed launch's second run only when its allocations lie at the same
+  distances. A report longer than 64 MiB stops the run, which is then
+  unverified. The capture names each allocation by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource

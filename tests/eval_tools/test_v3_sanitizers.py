@@ -792,13 +792,25 @@ def test_rocjitsu_v3_counts_only_its_capsules_kernel(tmp_path):
     result = get_plugin("rocjitsu").parse(context, execution())
     assert result.finding == FindingStatus.CLEAN and not result.findings
     assert result.metadata["other_kernel_races"]
-    # A report naming no kernel cannot be attributed.
+    # A report naming no kernel cannot be attributed: alone it leaves the
+    # launch unverified, beside an attributed one it erases nothing.
     unnamed = _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel dispatch=3 ", "")
     context = _rocjitsu_artifacts(tmp_path / "unnamed", replay="pass")
-    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(unnamed + _RACE_REPORT)
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(unnamed)
     result = get_plugin("rocjitsu").parse(context, execution())
     assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
     assert "rocjitsu_race_not_attributed" in result.summary
+    context = _rocjitsu_artifacts(tmp_path / "both", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(unnamed + _RACE_REPORT)
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.FOUND and len(result.findings) == 1
+    # A report that names only a display name is resolved through the dispatch records.
+    context = _rocjitsu_artifacts(tmp_path / "display", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(
+        '[rocjitsu] Kernel dispatch: "copy<float>" symbol="copy_kernel"\n'
+        + _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel", "kernel=copy<float> symbol=?"))
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.FOUND and "copy_kernel" in repr(result.findings[0])
 
 
 @pytest.mark.parametrize("built, recorded, same", [

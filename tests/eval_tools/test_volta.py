@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -537,9 +538,26 @@ def test_llvm_tools_get_only_the_time_that_remains(monkeypatch):
 # ------------------------------------------------------------------ plugin
 
 
+def _at_captured_addresses(log: str, relocated: list[dict], exact: list[dict]) -> str:
+    """``log`` with each global address past or in a relocated array moved to that array in the exact layout."""
+    import re
+
+    def moved(match):
+        address = int(match[2], 16)
+        for old, new in zip(relocated, exact):
+            base = int(old["base"], 16)
+            if base <= address < (base // volta_adapter.ARRAY_ALIGNMENT + 1) * volta_adapter.ARRAY_ALIGNMENT:
+                return f"{match[1]}{int(new['base'], 16) + address - base:#x}"
+        return match[0]
+
+    return re.sub(r"(\d+-byte (?:read|write) at |\bGlobal )0x([0-9a-fA-F]+)", moved, log)
+
+
 def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failure: str = "",
                      captured_sha: str | None = None, edit_config=None, written=(), recorded_written=None,
-                     attempts=()):
+                     attempts=(), confirm: tuple[str, int | None, str] | bool | None = True):
+    """``confirm``: the (log, return code, failure) of the run at the captured addresses (True: the same run
+    there; None: no such run)."""
     context = v3_context(tmp_path / "workspace", "hip", "hip")
     output = Path(context.artifact_dir) / "v3-volta"
     capsule_path = recorded_copy_capsule(output)
@@ -574,6 +592,18 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
                         "launch_config_sha256": digest(f"launch-{number}.json"),
                         "written_allocations": list(recorded[0] if recorded else attempt_written)})
 
+    confirmation = {}
+    if confirm is not None:
+        exact = volta_adapter.launch_config(capsule, _info(capsule), {**volta_adapter.changed_allocations(capsule),
+                                                                      **dict.fromkeys(written, True)}, exact=True)
+        text, confirm_code, confirm_failure = ((_at_captured_addresses(log, config["arrays"], exact["arrays"]),
+                                                returncode, failure) if confirm is True else confirm)
+        (runs / "volta-confirm.log").write_text(text)
+        (runs / "launch-confirm.json").write_text(json.dumps(exact))
+        confirmation = {"confirm": {"returncode": confirm_code, "failure": confirm_failure,
+                                    "log": f"volta/{directory}/volta-confirm.log",
+                                    "launch_config": f"volta/{directory}/launch-confirm.json",
+                                    "launch_config_sha256": digest("launch-confirm.json")}}
     (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "volta_version": "volta 0.1.0",
                                                    "entries": [{
         "directory": directory, "kernel_name": capsule.code_object.kernel_name,
@@ -584,7 +614,7 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
         "launch_config_sha256": digest("launch.json"), "isa": f"volta/{directory}/kernel.s",
         "isa_sha256": digest("kernel.s"),
         "written_allocations": list(written if recorded_written is None else recorded_written),
-        "attempts": earlier}]}))
+        "attempts": earlier, **confirmation}]}))
     return context
 
 
@@ -650,15 +680,26 @@ def test_a_repeated_launch_is_judged_at_its_own_captured_addresses(tmp_path, mon
     size = 4 * arrays[0]["shape"][0]
     log, code = volta_log(abort=f"wave 1 aborted at instruction 6: 4-byte read at {base + size:#x} is not an "
                                 "element of an input array")
-    context = _volta_artifacts(tmp_path / "run", log, code)
-    _repeat_launch(context, entry={})
     adjacent = ((0x1000, 0x1000 + size), (0x1000 + size, 0x1000 + 2 * size))
     apart = ((0x1000, 0x1000 + size), (0x900000000, 0x900000000 + size))
-    monkeypatch.setattr(volta_plugin, "_captured_extents",
-                        lambda item: apart if item.base_dir.name == "repeat" else adjacent)
-    result = get_plugin("volta").parse(context, execution())
+    shifted = tuple((start + (1 << 40), end + (1 << 40)) for start, end in apart)  # the same distances
+
+    def parse(name, first, repeat):
+        context = _volta_artifacts(tmp_path / name, log, code)
+        _repeat_launch(context, entry={})
+        monkeypatch.setattr(volta_plugin, "_captured_extents",
+                            lambda item: repeat if item.base_dir.name == "repeat" else first)
+        return get_plugin("volta").parse(context, execution())
+
+    # Apart on the GPU for both, at the same distances: each is a finding.
+    result = parse("apart", apart, shifted)
     assert result.finding == FindingStatus.FOUND
-    assert [item.kind for item in result.findings] == ["volta-global_bounds"]
+    assert {item.kind for item in result.findings} == {"volta-global_bounds"}
+    # The analysed launch's overflow hit a neighbour (unverified); the repeat's
+    # allocations lie at other distances, so the analysed launch's run at its
+    # captured addresses does not confirm the repeat's: unverified too.
+    result = parse("other", adjacent, apart)
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
 
 
 def test_a_repeated_launch_must_be_the_one_its_twin_analysed(tmp_path):
@@ -698,6 +739,9 @@ def _edit_argument(record, index, **change):
     (lambda record: _edit_argument(record, 2, bytes_hex="08000000"), "arguments are not"),
     (lambda record: _edit_argument(record, 1, byte_offset=4), "arguments are not"),
     (lambda record: record.update(code_object_sha256="0" * 64), "code object is not"),
+    # Files the record names outside the capsule's are never opened.
+    (lambda record: record.update(code_object="../../../../outside.co"), "code object is not"),
+    (lambda record: record["allocations"][0].update(before_blob="/dev/zero"), "memory is not"),
 ])
 def test_volta_reads_a_verdict_only_for_its_own_launch_record(tmp_path, edit, message):
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
@@ -729,10 +773,16 @@ def test_what_a_repeated_run_found_before_it_stopped_stands_when_the_repeat_fail
     source = next(key for key, changed in volta_adapter.changed_allocations(capsule).items() if not changed)
     stop = "wave 0 aborted at instruction 6: 4-byte write at 0x10000 is not an element of an output array"
     first, first_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE}, abort=stop)
+    confirmed, confirmed_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
     result = get_plugin("volta").parse(_volta_artifacts(
         tmp_path / "timeout", "", None, failure="timeout: volta ran 360 s", written=[source],
-        attempts=[(first, first_code, [])]), execution())
+        attempts=[(first, first_code, [])], confirm=(confirmed, confirmed_code, "")), execution())
     assert result.finding == FindingStatus.FOUND and result.findings[0].kind == "volta-lds_race"
+    # Unless the run at the captured addresses reproduces it, it is unverified.
+    result = get_plugin("volta").parse(_volta_artifacts(
+        tmp_path / "unconfirmed", "", None, failure="timeout: volta ran 360 s", written=[source],
+        attempts=[(first, first_code, [])]), execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
     # Found again by the repeat, it is one finding.
     again, again_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
     result = get_plugin("volta").parse(_volta_artifacts(
@@ -810,3 +860,106 @@ def test_volta_needs_the_v3_runner(tmp_path):
     assert volta_engine(context).state == CapabilityState.NOT_APPLICABLE
     assert get_plugin("volta").assess(context, CapabilityCheck.ready()).effective.state == \
         CapabilityState.NOT_APPLICABLE
+
+
+def test_a_finding_counts_only_when_the_run_at_the_captured_addresses_reproduces_it(tmp_path):
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    clean, clean_code = volta_log()
+    # The run at the captured addresses took another path and found nothing.
+    result = get_plugin("volta").parse(_volta_artifacts(tmp_path / "other", log, code,
+                                                        confirm=(clean, clean_code, "")), execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    # It did not conclude, or there was none: unverified as well.
+    for name, confirm in (("failed", ("", None, "timeout: volta ran 360 s")), ("none", None)):
+        result = get_plugin("volta").parse(_volta_artifacts(tmp_path / name, log, code, confirm=confirm),
+                                           execution())
+        assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    # A run at the captured addresses is read only for the capsule's own layout.
+    context = _volta_artifacts(tmp_path / "moved", log, code)
+    output = Path(context.artifact_dir) / "v3-volta"
+    index = json.loads((output / "index.json").read_text())
+    confirm = index["entries"][0]["confirm"]
+    moved = json.loads((output / confirm["launch_config"]).read_text())
+    moved["arrays"][0]["base"] = hex(int(moved["arrays"][0]["base"], 16) + 0x1000)
+    (output / confirm["launch_config"]).write_text(json.dumps(moved))
+    confirm["launch_config_sha256"] = hashlib.sha256((output / confirm["launch_config"]).read_bytes()).hexdigest()
+    (output / "index.json").write_text(json.dumps(index))
+    result = get_plugin("volta").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+
+
+def test_the_exact_layout_puts_each_array_at_its_captured_address():
+    arrays = [{"name": "a0", "shape": [4]}, {"name": "a1", "shape": [8]}, {"name": "a2", "shape": [2]}]
+    laid = volta_adapter.lay_out(arrays, [0x7F0000100100, None, 0x7F0000100000], exact=True)
+    assert [item["base"] for item in laid[::2]] == ["0x7f0000100100", "0x7f0000100000"]
+    # The array with no captured address (scratch) lies past them all, in a block of its own.
+    assert int(laid[1]["base"], 16) == (0x7F0000100110 // volta_adapter.ARRAY_ALIGNMENT + 1) * \
+        volta_adapter.ARRAY_ALIGNMENT
+
+
+def test_an_address_is_named_by_the_array_that_holds_it_even_in_a_shared_block():
+    from src.eval_tools.plugins.volta import _relative_to_arrays
+
+    arrays = ((0x7F0000100000, 0x7F0000100010), (0x7F0000100100, 0x7F0000100110))
+    assert _relative_to_arrays("4-byte read at 0x7f0000100104 x", arrays) == "4-byte read at a1+0x4 x"
+    assert _relative_to_arrays("4-byte read at 0x7f0000100020 x", arrays) == "4-byte read at a0+0x20 x"
+    assert _relative_to_arrays("4-byte read at 0x7f0000100200 x", arrays) == "4-byte read at a1+0x100 x"
+
+
+@pytest.mark.parametrize("log, expected", [
+    ("GRAPH VERIFICATION: VERIFIED (x)\n", False),
+    ("GRAPH VERIFICATION: REJECTED (x)\n", True),
+    ("wave 0 aborted at instruction 3: unsupported instruction\nGRAPH VERIFICATION: UNKNOWN\n", False),
+    ("wave 0 aborted at instruction 7: vector register v1 in lane 0 has a pending load\n", True),
+    ("wave 0 aborted at instruction 9: LDS access at 0x2 is misaligned or outside the 256-byte allocation\n", True),
+    ("wave 0 aborted at instruction 6: 4-byte read at 0x20000 is not an element of an input array\n", True),
+    # A store into an allocation described as an input is a repeat, not a finding.
+    ("wave 0 aborted at instruction 6: 4-byte write at 0x10000 is not an element of an output array\n", False),
+])
+def test_only_a_run_that_may_have_found_something_is_run_again_at_the_captured_addresses(log, expected):
+    config = {"arrays": [{"name": "a0", "kind": "in", "base": "0x10000", "shape": [4]}]}
+    assert volta_adapter.may_reject(log, config, ["a10000"]) is expected
+
+
+def test_the_entry_point_confirms_what_a_run_may_have_found_at_the_captured_addresses(tmp_path, monkeypatch):
+    entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 1)
+    monkeypatch.setattr(volta_adapter, "assembly", lambda data, *, deadline=None: "\t.text\n")
+    configs = []
+
+    def run(binary, isa, config, **kwargs):
+        configs.append(json.loads(Path(config).read_text()))
+        return volta_adapter.VoltaRun(returncode=1, log="GRAPH VERIFICATION: REJECTED (x)\n", memory_bytes=0,
+                                      seconds=0.1)
+
+    monkeypatch.setattr(volta_adapter, "run", run)
+    (entry,) = entrypoint._volta(args, tmp_path / "out", manifest)
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path / "probe"), verify_files=True)
+    exact = volta_adapter.launch_config(capsule, _info(capsule), volta_adapter.changed_allocations(capsule),
+                                        exact=True)
+    assert len(configs) == 2 and configs[1] == exact
+    assert json.loads((tmp_path / "out" / entry["confirm"]["launch_config"]).read_text()) == exact
+    # A run that found nothing is not run again.
+    configs.clear()
+    entrypoint, args, manifest = _entrypoint_args(tmp_path / "again", monkeypatch, 1)
+    monkeypatch.setattr(volta_adapter, "run", lambda binary, isa, config, **kwargs: (
+        configs.append(config), volta_adapter.VoltaRun(0, "GRAPH VERIFICATION: VERIFIED (x)\n", 0, 0.1))[1])
+    (entry,) = entrypoint._volta(args, tmp_path / "again" / "out", manifest)
+    assert len(configs) == 1 and "confirm" not in entry
+
+
+def test_the_entry_points_check_the_deadline_before_building_a_capsule(tmp_path, monkeypatch):
+    entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 2)
+    monkeypatch.setattr(entrypoint, "_capsule", lambda *a: pytest.fail("a capsule was built after the deadline"))
+    args.deadline = 0.0
+    assert all(entry["error"].startswith("not analysed") for entry in entrypoint._volta(args, tmp_path, manifest))
+    assert all(entry["error"].startswith("not analysed") for entry in entrypoint._rocjitsu(args, tmp_path, manifest))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the memory limit Volta runs under is Linux's")
+def test_a_report_longer_than_the_limit_stops_the_run(tmp_path, monkeypatch):
+    script = tmp_path / "volta"
+    script.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write('x' * 100000)\nsys.stdout.flush()\n")
+    script.chmod(0o755)
+    monkeypatch.setattr(volta_adapter, "LOG_LIMIT_BYTES", 4096)
+    run = volta_adapter.run(str(script), tmp_path / "kernel.s", tmp_path / "launch.json", cpu_seconds=10)
+    assert run.failure.startswith("report: volta wrote more than 4096 bytes") and len(run.log) <= 4096
