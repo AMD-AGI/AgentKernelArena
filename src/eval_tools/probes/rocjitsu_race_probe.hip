@@ -29,7 +29,7 @@ template <bool Safe> __global__ void lds_dma_exchange(const int *input, int *out
   __shared__ int tile[128];
   const int lane = static_cast<int>(threadIdx.x);
   // Each wave's 64 lanes write 64 consecutive dwords from its own LDS base.
-  __builtin_amdgcn_global_load_lds(input + lane, tile + (lane & ~63), 4, 0, 0);
+  __builtin_amdgcn_global_load_lds(const_cast<int *>(input) + lane, tile + (lane & ~63), 4, 0, 0);
   if constexpr (Safe) {
     __builtin_amdgcn_s_waitcnt(0);
     __syncthreads();

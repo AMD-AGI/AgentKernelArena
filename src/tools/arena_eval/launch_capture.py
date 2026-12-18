@@ -89,6 +89,28 @@ def _hip_runtime():
     return hip
 
 
+class _HsaPointerInfo(ctypes.Structure):
+    """``hsa_amd_pointer_info_t`` up to ``global_flags``; ROCr fills as many bytes as ``size`` says."""
+    _fields_ = [("size", ctypes.c_uint32), ("type", ctypes.c_int), ("agent_base_address", ctypes.c_void_p),
+                ("host_base_address", ctypes.c_void_p), ("size_in_bytes", ctypes.c_size_t),
+                ("user_data", ctypes.c_void_p), ("agent_owner", ctypes.c_uint64), ("global_flags", ctypes.c_uint32)]
+
+
+def _hsa_runtime():
+    """The HSA runtime HIP loaded: ``hsa_amd_pointer_info`` answers without touching HIP's last error."""
+    loaded = sorted({line.split()[-1] for line in Path("/proc/self/maps").read_text().splitlines()
+                     if "/libhsa-runtime64.so" in line})
+    hsa = ctypes.CDLL(loaded[0] if loaded else "libhsa-runtime64.so.1")
+    hsa.hsa_amd_pointer_info.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HsaPointerInfo), ctypes.c_void_p,
+                                         ctypes.c_void_p, ctypes.c_void_p]
+    hsa.hsa_amd_pointer_info.restype = ctypes.c_int
+    return hsa
+
+
+# The lowest address Linux maps (vm.mmap_min_addr's default): no word below it is a pointer.
+_LOWEST_MAPPED_ADDRESS = 0x10000
+
+
 class CaptureSkip(Exception):
     """One launch cannot be recorded; the reason goes into the manifest."""
 
@@ -107,6 +129,7 @@ class LaunchRecorder:
         self.module_objects: dict[str, bytes] = {}   # SHA256 -> code object of a recorded module launch
         self.module_kernels: dict[str, set[str]] = {}   # SHA256 -> the kernels launched from it
         self.unrecorded_launches = 0   # the role's launches through an API the recorder does not decode
+        self.unidentified: list[str] = []   # such launches whose code object is not known: Waitcheck misses them
         self.bytes = 0
         self.active = False
         # The launch each thread has between its two callbacks; one lock
@@ -115,6 +138,7 @@ class LaunchRecorder:
         self._lock = threading.RLock()
         self._kernels: dict[str, tuple[bytes, codeobject.KernelInfo]] = {}
         self._hip = None
+        self._hsa = None
         self._lib = None
         self._callback = None
 
@@ -202,6 +226,16 @@ class LaunchRecorder:
             return int(base.value), int(size.value)
         raise CaptureSkip(f"pointer 0x{pointer:x} is outside every device allocation")
 
+    def _device_memory(self, address: int) -> bool:
+        """Whether ``address`` is in memory the runtime allocated, pinned, registered or imported."""
+        if self._hsa is None:
+            self._hsa = _hsa_runtime()
+        info = _HsaPointerInfo(size=ctypes.sizeof(_HsaPointerInfo))
+        status = self._hsa.hsa_amd_pointer_info(ctypes.c_void_p(address), ctypes.byref(info), None, None, None)
+        if status != 0:
+            raise CaptureSkip(f"hsa_amd_pointer_info failed with status 0x{status:x}")
+        return info.type != 0  # HSA_EXT_POINTER_TYPE_UNKNOWN
+
     def _read(self, base: int, size: int) -> bytes:
         buffer = ctypes.create_string_buffer(size)
         status = self._hip.hipMemcpy(buffer, ctypes.c_void_p(base), size, 2)  # hipMemcpyDeviceToHost
@@ -236,15 +270,18 @@ class LaunchRecorder:
                 continue
             arguments.append({**entry, "kind": "bytes", "bytes_hex": raw.hex()})
         # A pointer hidden inside a by-value argument cannot be relocated for
-        # replay; a packed aggregate can hold one at any byte offset.
+        # replay; a packed aggregate can hold one at any byte offset, and it
+        # can point at memory no pointer argument reaches (a hipMalloc'd
+        # scratch buffer), which the runtime itself is asked about.
         for entry in arguments:
             if entry["kind"] != "bytes":
                 continue
             raw = bytes.fromhex(entry["bytes_hex"])
             for at in range(0, len(raw) - 7):
                 word = int.from_bytes(raw[at:at + 8], "little")
-                if any(base <= word < base + size for base, size in allocations.values()) or \
-                        (word >> 40 and any(base <= word < base + size for base, size in blocks)):
+                if word >= _LOWEST_MAPPED_ADDRESS and (
+                        any(base <= word < base + size for base, size in allocations.values())
+                        or any(base <= word < base + size for base, size in blocks) or self._device_memory(word)):
                     raise CaptureSkip(f"{info.name}: by-value argument {entry['index']} holds a device pointer")
         total = sum(size for _, size in allocations.values())
         if self.bytes + 2 * total > self.max_bytes:
@@ -365,6 +402,8 @@ class LaunchRecorder:
                 name, by_stub = _UNRECORDED[api]
                 if self._ours_by_stub(function) if by_stub else self._ours_by_caller(caller):
                     self.unrecorded_launches += 1
+                    if not by_stub:  # a stub's kernel is in the extension's code objects
+                        self._keep_module(name, function)
                     raise CaptureSkip(f"{name}: a launch through this API is not recorded")
                 return
             if api in _STUB_APIS:
@@ -386,6 +425,17 @@ class LaunchRecorder:
             self.skipped.append(str(exc))
         except Exception as exc:  # a recording failure must never break the role's launch
             self.skipped.append(f"recorder error: {type(exc).__name__}: {exc}"[:400])
+
+    def _keep_module(self, name: str, function) -> None:
+        """Keep the code object of a module launch that is not recorded, so Waitcheck still checks it."""
+        try:
+            if not function:
+                raise CaptureSkip("the API names no single kernel")
+            data, _ = self._module_kernel(function)
+        except (CaptureSkip, codeobject.CodeObjectError) as exc:
+            self.unidentified.append(f"{name}: a launch whose code object is not known ({exc})")
+            return
+        self.module_objects.setdefault(hashlib.sha256(data).hexdigest(), data)
 
     def _ours_by_stub(self, function) -> bool:
         return bool(self.library) and _library_of(function or 0) == self.library

@@ -1075,6 +1075,8 @@ def capture(contract, role: str) -> dict:
             # kernel, so then every kernel of a module is checked.
             _add_module_code_objects(manifest, runtime.module_objects, output, language,
                                      None if runtime.unrecorded_launches else runtime.module_kernels)
+            # Code no tool can list (a graph or multi-device launch of a module).
+            manifest["skipped"].extend(runtime.unidentified)
             manifest["launches"] = runtime.launches
             manifest["replay_skipped"].extend(runtime.skipped)
         if check is not None:

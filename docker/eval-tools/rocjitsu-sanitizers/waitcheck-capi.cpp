@@ -143,7 +143,8 @@ int main(int argc, char **argv) {
     std::cerr << "could not initialize waitcheck ABI structures\n";
     return 2;
   }
-  options.max_diagnostics = 0;
+  // The experimental API's zero suppresses every diagnostic callback; the
+  // initialized value is unlimited, and the parser needs every diagnostic.
   options.stop_after_first_diagnostic = 0;
   options.diagnostic_callback = diagnostic_callback;
   options.error_callback = error_callback;

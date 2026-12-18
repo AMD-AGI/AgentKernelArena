@@ -98,6 +98,7 @@ class VoltaLog:
     deadlock: str = ""
     arrays: tuple[tuple[int, int], ...] = ()
     conclusion: str = ""
+    kernel_line: int = 0   # the assembly line of the kernel's label: witness lines are counted from it
 
     @property
     def incomplete(self) -> str:
@@ -126,8 +127,17 @@ def _check(status: str, listed: str) -> VoltaCheck:
                       omitted)
 
 
-def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ...], failure: str = "") -> VoltaLog:
-    """The checks, abort and deadlock of one ``volta solve`` run."""
+def kernel_line(assembly: str, kernel: str) -> int:
+    """The line of ``kernel``'s label in ``assembly``, found as Volta finds it (0 when it is not there)."""
+    for number, line in enumerate(assembly.splitlines(), 1):
+        if line.partition(";")[0].strip() == f"{kernel}:":
+            return number
+    return 0
+
+
+def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ...], failure: str = "",
+             kernel_line: int = 0) -> VoltaLog:
+    """The checks, abort and deadlock of one ``volta solve`` run (``kernel_line``: see :func:`kernel_line`)."""
     if failure:
         return VoltaLog(failure=failure)
     conclusion = re.search(r"^GRAPH VERIFICATION: (\w+)", log, re.MULTILINE)
@@ -148,7 +158,7 @@ def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ..
     aborted = re.search(r"aborted at (instruction \d+: .*)", log)
     return VoltaLog(checks=checks, abort=aborted[1].strip() if aborted else "",
                     deadlock=f"the trace deadlocked, {deadlock[1].strip()}" if deadlock else "", arrays=arrays,
-                    conclusion=conclusion[1])
+                    conclusion=conclusion[1], kernel_line=kernel_line)
 
 
 def conflict_text(text: str, events: tuple[str, ...], sources: tuple[str, ...]) -> str:
@@ -266,7 +276,7 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
         why = f"unknown: volta concluded {run.conclusion}" + (f" ({', '.join(unread)})" if unread else "")
         verdicts = tuple(Verdict(item.rule, item.number, "unchecked", why) if item.status == "proved" else item
                          for item in verdicts)
-    return _with_array_sites(verdicts, run.arrays)
+    return _with_kernel_lines(_with_array_sites(verdicts, run.arrays), run.kernel_line)
 
 
 # A global address in an abort ("4-byte read at 0x...") or a conflict ("at Global 0x...").
@@ -313,6 +323,36 @@ def _with_array_sites(verdicts: tuple[Verdict, ...], arrays: Sequence[tuple[int,
             item = replace(item, site=_relative_to_arrays(text, arrays))
         result.append(item)
     return tuple(result)
+
+
+def _distinct_verdicts(verdicts: tuple[Verdict, ...]) -> tuple[Verdict, ...]:
+    """``verdicts`` without a repeated rejection (the same rule at the same site)."""
+    seen: set[tuple[str, str]] = set()
+    result = []
+    for item in verdicts:
+        if item.status == "rejected":
+            key = (item.rule, finding_location(item))
+            if key in seen:
+                continue
+            seen.add(key)
+        result.append(item)
+    return tuple(result)
+
+
+_SOURCE_LINE = re.compile(r"\bline (\d+): ")
+
+
+def _with_kernel_lines(verdicts: tuple[Verdict, ...], start: int) -> tuple[Verdict, ...]:
+    """Sites whose witness lines are counted from the kernel's label (``line +12:``).
+
+    Volta numbers a witness's instruction by its line in the whole code
+    object's assembly, which moves when code before the kernel changes; the
+    detail keeps the line in the analysed assembly.
+    """
+    if not start:
+        return verdicts
+    return tuple(replace(item, site=_SOURCE_LINE.sub(lambda match: f"line {int(match[1]) - start:+d}: ", item.site))
+                 if item.site else item for item in verdicts)
 
 
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
@@ -428,21 +468,34 @@ class VoltaPlugin:
                 unverified.append(f"{entry['directory']}: the analysed code object is not the captured one")
                 continue
             seconds += float(entry.get("seconds") or 0)
+            kernel = capsule.code_object.kernel_name
             try:
-                problem = _input_mismatch(output, entry, capsule)
+                # Earlier runs a repeat replaced (an allocation described as
+                # an input was written), each checked like the last one.
+                attempts = entry.get("attempts") or []
+                if not isinstance(attempts, list) or not all(isinstance(item, dict) for item in attempts):
+                    raise ValueError("the entry's earlier runs are not a list of runs")
+                runs = [{**entry, **attempt} for attempt in attempts] + [entry]
+                problem = next((found for item in runs if (found := _input_mismatch(output, item, capsule))), "")
                 if problem:
                     unverified.append(f"{entry['directory']}: {problem}")
                     continue
-                config = json.loads((output / entry["launch_config"]).read_text(encoding="utf-8"))
-                log = (output / entry["log"]).read_text(encoding="utf-8", errors="replace")
-                run = read_log(log, entry.get("returncode"), _arrays(config), str(entry.get("failure") or ""))
+                line = kernel_line((output / entry["isa"]).read_text(encoding="utf-8", errors="replace"), kernel)
+                logs = [read_log((output / item["log"]).read_text(encoding="utf-8", errors="replace"),
+                                 item.get("returncode"),
+                                 _arrays(json.loads((output / item["launch_config"]).read_text(encoding="utf-8"))),
+                                 str(item.get("failure") or ""), line) for item in runs]
             except (OSError, ValueError, KeyError) as error:
                 unverified.append(f"{entry['directory']}: {type(error).__name__}: {error}"[:600])
                 continue
-            if run.failure:
-                unverified.append(f"{entry['directory']} {capsule.code_object.kernel_name}: {run.failure}"[:600])
+            # What an earlier run found before it stopped is a definite witness.
+            earlier = [item for run in logs[:-1] if not run.failure for item in judge(run) if item.status == "rejected"]
+            run = logs[-1]
+            if run.failure and not earlier:
+                unverified.append(f"{entry['directory']} {kernel}: {run.failure}"[:600])
                 continue
-            parsed.append(judged_result(judge(run), capsule.code_object.kernel_name))
+            verdicts = (() if run.failure else judge(run)) + tuple(earlier)
+            parsed.append(judged_result(_distinct_verdicts(verdicts), kernel))
         metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1)}
         return parsed_to_run_result(self.name, v3_tools.aggregate("volta", parsed, unverified), execution,
@@ -450,5 +503,5 @@ class VoltaPlugin:
 
 
 __all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "judge", "judged_result",
-           "read_log",
+           "kernel_line", "read_log",
            "volta_engine"]

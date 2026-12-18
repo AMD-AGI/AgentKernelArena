@@ -116,9 +116,12 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   so it matches a baseline finding only at the same address. A Volta
   location is its rule, VR1 to VR6, and its site: the instruction the run
   stopped at with what it did there (the register and lane of a pending
-  read, the LDS offset), or the witness. Global addresses are masked in
-  both, since they move with the allocation layout; each distinct conflict
-  or epoch witness is a finding of its own. One with neither (a page fault, an
+  read, the LDS offset), or the witness, whose lines are counted from the
+  kernel's label so code added before the kernel does not move them. A
+  global address in either is named by its array and the offset into it,
+  since absolute addresses move with the allocation layout (one outside
+  every array is masked); each distinct conflict or epoch witness is a
+  finding of its own. One with neither (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the
@@ -183,8 +186,9 @@ default per-tool deadline is 1200 seconds.
   differed, or did not complete. Tensor-descriptor arguments and
   non-zero global scratch cannot be lowered yet. A HIP-runtime launch is not
   recorded when its code object was loaded before recording began, when a
-  by-value argument holds a device pointer at any byte offset (it cannot be
-  relocated for replay), when its code object is a compressed offload bundle, when it
+  by-value argument holds, at any byte offset, an address of memory the
+  runtime allocated, pinned or registered (it cannot be relocated for
+  replay), when its code object is a compressed offload bundle, when it
   overlaps a launch on another host thread (either memory snapshot could hold
   the other's writes), or when it goes through a dispatch API the recorder
   does not decode (cooperative, multi-device, `hipLaunchKernelExC`,
@@ -199,16 +203,19 @@ default per-tool deadline is 1200 seconds.
   recorder skipped leaves it short only when its code object is missing too.
   Of a module the role loaded at run time it checks the kernels launched
   from it (every kernel when a launch went through an API the recorder does
-  not decode); a kernel its deadline left no time for is unverified.
+  not decode); a kernel its deadline left no time for is unverified. A
+  launch of the role's that names no single module kernel (`hipGraphLaunch`,
+  the multi-device APIs) leaves every tool unverified, since its code may
+  be in a module no tool lists.
 - Volta checks one workgroup of each launch. The capture records no element
   types, so each array is a whole allocation of 32-bit words: pointers into
   one allocation reach one array (an interior pointer is passed as its
   address), and an access past a tensor but inside its allocation is not out
-  of bounds there. Each array starts at a 64 KiB boundary; offsets inside an
-  allocation are kept, and GPU allocations are at least 256-byte aligned, so
-  a branch on alignment up to 256 bytes takes the GPU's path, while one on
-  coarser alignment may not. A global address in a finding's location is
-  named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
+  of bounds there. Each array lies in its own 64 KiB blocks at the offset
+  its captured address had in one (the low 16 bits are kept), so a branch
+  on a pointer's alignment takes the GPU's path; the capture names each
+  allocation by its device address. A global address in a finding's
+  location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
   lifetime), proves no rule; an allocation that is not whole 32-bit words is
@@ -221,7 +228,8 @@ default per-tool deadline is 1200 seconds.
   instruction Volta does not model. Unchanged bytes do not prove a launch
   did not write an allocation: a run that stops writing one described as an
   input is repeated with it as an output, and the scoring process
-  recomputes the description with that allocation as an output. A code
+  recomputes the description with that allocation as an output. What a
+  run found before it stopped stands even when the repeat runs out of time. A code
   object whose metadata names no target (the vendored asm kernels) is
   disassembled for the processor its ELF header names. Lanes of one store writing one LDS word
   (a write/write conflict alone) is unverified, not a finding: Volta cannot

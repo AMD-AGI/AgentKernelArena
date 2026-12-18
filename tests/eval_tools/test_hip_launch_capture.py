@@ -132,14 +132,21 @@ def test_codeobject_rejects_a_file_without_metadata():
 class _FakeRecorder(LaunchRecorder):
     """The recorder over fake device memory: ``memory`` maps an allocation base to its bytes."""
 
-    def __init__(self, tmp_path: Path, memory: dict[int, bytearray], **limits):
+    def __init__(self, tmp_path: Path, memory: dict[int, bytearray], runtime_only: dict[int, int] | None = None,
+                 **limits):
         super().__init__(tmp_path / "capture", arch="gfx950", max_launches=limits.get("max_launches", 8),
                          max_bytes=limits.get("max_bytes", 1 << 20))
         self.memory = memory
+        # Allocations the runtime knows but PyTorch's allocator does not (hipMalloc): base -> size.
+        self.runtime_only = runtime_only or {}
         self._hip = object()  # no HIP runtime: memory is read from ``memory``
 
     def _blocks(self):
         return sorted((base, len(data)) for base, data in self.memory.items())
+
+    def _device_memory(self, address):
+        extents = [(base, len(data)) for base, data in self.memory.items()] + list(self.runtime_only.items())
+        return any(base <= address < base + size for base, size in extents)
 
     def _allocation(self, pointer, blocks):
         for base, size in blocks:
@@ -218,6 +225,30 @@ def test_a_packed_by_value_argument_holding_a_device_pointer_at_offset_four_is_n
     recorder.active = True
     recorder.asm_hook(kernel, "k", (1, 1, 1), (64, 1, 1), 0, bytes(packed[:32]), lambda: None)
     assert recorder.launches == [] and "holds a device pointer" in recorder.skipped[0]
+
+
+def test_a_by_value_pointer_to_memory_no_pointer_argument_reaches_is_not_recorded(tmp_path):
+    scratch = 0x7F0000900000  # hipMalloc'd: not PyTorch's, and no pointer argument names it
+    packed = bytearray(_copy_buffer()) + bytearray(16)
+    struct.pack_into("<Q", packed, 16, scratch + 64)
+    kernel = code_object(kernel_metadata("k", [(0, 8, "global_buffer"), (8, 8, "global_buffer"),
+                                               (16, 8, "by_value")]))
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory, runtime_only={scratch: 4096})
+    recorder.active = True
+    recorder.asm_hook(kernel, "k", (1, 1, 1), (64, 1, 1), 0, bytes(packed[:24]), lambda: None)
+    assert recorder.launches == [] and "holds a device pointer" in recorder.skipped[0]
+
+
+def test_by_value_words_that_are_no_pointer_are_recorded(tmp_path):
+    packed = bytearray(_copy_buffer()) + bytearray(16)
+    struct.pack_into("<Q", packed, 16, 0x3F8000003F800000)  # two floats 1.0: not an address of anything
+    kernel = code_object(kernel_metadata("k", [(0, 8, "global_buffer"), (8, 8, "global_buffer"),
+                                               (16, 8, "by_value")]))
+    recorder = _FakeRecorder(tmp_path, {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)})
+    recorder.active = True
+    recorder.asm_hook(kernel, "k", (1, 1, 1), (64, 1, 1), 0, bytes(packed[:24]), lambda: None)
+    assert recorder.skipped == [] and len(recorder.launches) == 1
 
 
 def test_recording_limits_skip_launches_but_never_the_launch(tmp_path):
@@ -311,6 +342,25 @@ def test_a_launch_through_an_api_that_is_not_recorded_is_listed(tmp_path, monkey
     recorder._on_launch(1, api, 9 if by_stub else 0, dims, 0, None, None, None, 0, 2)
     assert recorder.skipped == [f"{name}: a launch through this API is not recorded"]
     assert recorder.launches == [] and recorder._inflight == {}
+    # A stub's kernel is in the extension's code objects; a graph's kernels are not known to any tool.
+    assert recorder.unidentified == ([] if by_stub else
+                                     [f"{name}: a launch whose code object is not known (the API names no single "
+                                      "kernel)"])
+
+
+def test_the_code_object_of_an_unrecorded_module_launch_is_kept_for_waitcheck(tmp_path, monkeypatch):
+    import src.tools.arena_eval.launch_capture as launch_capture
+
+    recorder = _FakeRecorder(tmp_path, {})
+    recorder.active = True
+    monkeypatch.setattr(launch_capture, "_library_of", lambda address: "/role/runtime.so" if address == 3 else "")
+    data = copy_kernel()
+    monkeypatch.setattr(recorder, "_module_kernel", lambda function: (data, None))
+    dims = (ctypes.c_uint * 6)()
+    recorder._on_launch(0, 11, 7, dims, 0, None, None, None, 0, 3)  # hipModuleLaunchCooperativeKernel
+    recorder._on_launch(1, 11, 7, dims, 0, None, None, None, 0, 3)
+    assert recorder.module_objects == {hashlib.sha256(data).hexdigest(): data}
+    assert recorder.unidentified == [] and recorder.unrecorded_launches == 1 and recorder.launches == []
 
 
 def test_a_failed_launch_is_not_recorded(tmp_path):

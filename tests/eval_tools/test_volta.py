@@ -13,7 +13,7 @@ from src.eval_tools.adapters.aka_v3_capsules import build_capsule
 from src.eval_tools.adapters.replay_capsule import ReplayCapsule
 from src.eval_tools.contracts import CapabilityCheck, CapabilityState, FindingStatus
 from src.eval_tools.plugins import get_plugin
-from src.eval_tools.plugins.volta import VoltaLog, VoltaLogError, judge, judged_result, read_log
+from src.eval_tools.plugins.volta import VoltaLog, VoltaLogError, judge, judged_result, kernel_line, read_log
 from src.tools.arena_eval import codeobject
 from tests.eval_tools.test_hip_launch_capture import (
     _DESTINATION, _SOURCE, _copy_buffer, _record_copy, recorded_copy_capsule)
@@ -219,6 +219,18 @@ def test_a_race_found_before_the_run_stopped_is_still_rejected():
     assert statuses(log, code)["lds_race"] == "rejected"
 
 
+def test_a_witness_line_is_counted_from_the_kernels_label():
+    assert kernel_line("\t.text\n\t.globl k\nk:   ; @k\n\ts_nop 0\n", "k") == 3
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    (near,) = judged_result(judge(read_log(log, code, (), kernel_line=340)), "k").findings
+    # Code added before the kernel moves its lines in the assembly, not the defect.
+    shifted = _READ_AFTER_WRITE.replace("line 348", "line 448").replace("line 352", "line 452")
+    log, code = volta_log({"memory-conflict freedom": shifted})
+    (far,) = judged_result(judge(read_log(log, code, (), kernel_line=440)), "k").findings
+    assert near.location == far.location and "`line +8: ds_write_b32 v1, v2`" in near.location
+    assert "line 448: ds_write_b32" in far.metadata["detail"]  # the detail keeps the analysed assembly's line
+
+
 def test_a_run_without_a_conclusion_is_a_failure_and_a_contradiction_is_an_error():
     unsupported = read_log("error: unknown instruction v_foo\n", 1, ())
     assert unsupported.failure.startswith("unsupported: unknown instruction")
@@ -262,6 +274,15 @@ def _copy_capsule(tmp_path: Path, packed: bytes) -> ReplayCapsule:
 
 def _info(capsule: ReplayCapsule):
     return codeobject.kernels(capsule.resolve(capsule.code_object.path).read_bytes())[capsule.code_object.kernel_name]
+
+
+def test_an_array_keeps_the_low_bits_of_its_captured_address():
+    arrays = [{"name": "a0", "shape": [4]}, {"name": "a1", "shape": [0x8000]}]
+    # A kernel that branches on a pointer's alignment takes the path it took on the GPU.
+    assert [item["base"] for item in volta_adapter.lay_out(arrays, [0x7F0000101100, 0xFF00])] == ["0x11100", "0x2ff00"]
+    assert volta_adapter._captured_offset("a7f0000101100") == 0x1100
+    with pytest.raises(volta_adapter.VoltaInputError, match="device address"):
+        volta_adapter._captured_offset("buffer")
 
 
 def test_an_interior_pointer_is_its_address_into_the_whole_allocation(tmp_path):
@@ -412,7 +433,8 @@ def test_llvm_tools_get_only_the_time_that_remains(monkeypatch):
 
 
 def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failure: str = "",
-                     captured_sha: str | None = None, edit_config=None, written=(), recorded_written=None):
+                     captured_sha: str | None = None, edit_config=None, written=(), recorded_written=None,
+                     attempts=()):
     context = v3_context(tmp_path / "workspace", "hip", "hip")
     output = Path(context.artifact_dir) / "v3-volta"
     capsule_path = recorded_copy_capsule(output)
@@ -436,6 +458,17 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
     def digest(name: str) -> str:
         return hashlib.sha256((runs / name).read_bytes()).hexdigest()
 
+    earlier = []
+    for number, (attempt_log, attempt_code, attempt_written, *recorded) in enumerate(attempts):
+        (runs / f"volta-{number}.log").write_text(attempt_log)
+        (runs / f"launch-{number}.json").write_text(json.dumps(volta_adapter.launch_config(
+            capsule, _info(capsule), {**volta_adapter.changed_allocations(capsule),
+                                      **dict.fromkeys(attempt_written, True)})))
+        earlier.append({"returncode": attempt_code, "failure": "", "log": f"volta/{directory}/volta-{number}.log",
+                        "launch_config": f"volta/{directory}/launch-{number}.json",
+                        "launch_config_sha256": digest(f"launch-{number}.json"),
+                        "written_allocations": list(recorded[0] if recorded else attempt_written)})
+
     (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "volta_version": "volta 0.1.0",
                                                    "entries": [{
         "directory": directory, "kernel_name": capsule.code_object.kernel_name,
@@ -445,7 +478,8 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
         "seconds": 1.5, "log": f"volta/{directory}/volta.log", "launch_config": f"volta/{directory}/launch.json",
         "launch_config_sha256": digest("launch.json"), "isa": f"volta/{directory}/kernel.s",
         "isa_sha256": digest("kernel.s"),
-        "written_allocations": list(written if recorded_written is None else recorded_written)}]}))
+        "written_allocations": list(written if recorded_written is None else recorded_written),
+        "attempts": earlier}]}))
     return context
 
 
@@ -494,6 +528,27 @@ def test_volta_reads_the_launch_as_the_entry_point_described_it_again(tmp_path):
     assert unrecorded.finding == FindingStatus.INCONCLUSIVE and "not the capsule's launch" in unrecorded.summary
 
 
+def test_what_a_repeated_run_found_before_it_stopped_stands_when_the_repeat_fails(tmp_path):
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path / "probe"), verify_files=True)
+    source = next(key for key, changed in volta_adapter.changed_allocations(capsule).items() if not changed)
+    stop = "wave 0 aborted at instruction 6: 4-byte write at 0x10000 is not an element of an output array"
+    first, first_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE}, abort=stop)
+    result = get_plugin("volta").parse(_volta_artifacts(
+        tmp_path / "timeout", "", None, failure="timeout: volta ran 360 s", written=[source],
+        attempts=[(first, first_code, [])]), execution())
+    assert result.finding == FindingStatus.FOUND and result.findings[0].kind == "volta-lds_race"
+    # Found again by the repeat, it is one finding.
+    again, again_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    result = get_plugin("volta").parse(_volta_artifacts(
+        tmp_path / "again", again, again_code, written=[source], attempts=[(first, first_code, [])]), execution())
+    assert [item.kind for item in result.findings] == ["volta-lds_race"]
+    # An earlier run is read only for the description it records.
+    result = get_plugin("volta").parse(_volta_artifacts(
+        tmp_path / "other", again, again_code, written=[source], attempts=[(first, first_code, [], [source])]),
+        execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE
+
+
 def test_written_input_finds_the_input_array_a_run_stopped_writing():
     config = {"arrays": [{"name": "a0", "kind": "in", "base": "0x10000", "shape": [4]},
                          {"name": "a1", "kind": "out", "base": "0x20000", "shape": [4]}]}
@@ -525,6 +580,10 @@ def test_volta_describes_an_unchanged_allocation_it_wrote_as_an_output_and_runs_
     (entry,) = entrypoint._volta(args, tmp_path / "out", manifest)
     assert kinds == [["in", "out"], ["out", "out"]]
     assert len(entry["written_allocations"]) == 1
+    (earlier,) = entry["attempts"]
+    assert earlier["written_allocations"] == [] and "aborted at instruction 6" in (
+        tmp_path / "out" / earlier["log"]).read_text()
+    assert json.loads((tmp_path / "out" / earlier["launch_config"]).read_text())["arrays"][0]["kind"] == "in"
     assert json.loads((tmp_path / "out" / entry["launch_config"]).read_text())["arrays"][0]["kind"] == "out"
     assert (tmp_path / "out" / entry["log"]).read_text() == "verified"
 

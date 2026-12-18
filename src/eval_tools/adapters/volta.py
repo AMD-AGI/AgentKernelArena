@@ -219,13 +219,27 @@ def kernel_arguments(info: Any, grid: Sequence[int], block: Sequence[int], dynam
     return params
 
 
-def lay_out(arrays: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """``arrays`` with bases: each starts at the first alignment boundary past the one before."""
-    laid_out, base = [], ARRAY_ALIGNMENT
-    for array in arrays:
+def lay_out(arrays: Sequence[Mapping[str, Any]], offsets: Sequence[int] | None = None) -> list[dict[str, Any]]:
+    """``arrays`` with bases: each in the first alignment block past the one before, at its offset in it.
+
+    ``offsets`` are the low bits of each array's captured device address, so
+    a kernel that branches on a pointer's alignment (up to the 64 KiB block)
+    takes the path it took on the GPU.
+    """
+    laid_out, block = [], ARRAY_ALIGNMENT
+    for array, offset in zip(arrays, offsets or [0] * len(arrays)):
+        base = block + offset % ARRAY_ALIGNMENT
         laid_out.append({**array, "base": f"0x{base:x}"})
-        base = ((base + 4 * array["shape"][0]) // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT
+        block = ((base + 4 * array["shape"][0]) // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT
     return laid_out
+
+
+def _captured_offset(allocation_id: str) -> int:
+    """The low bits of the device address the capture read an allocation from (its id is ``a`` + the address)."""
+    match = re.fullmatch(r"a([0-9a-f]+)", allocation_id)
+    if match is None:
+        raise VoltaInputError(f"allocation {allocation_id} does not name its device address")
+    return int(match[1], 16) % ARRAY_ALIGNMENT
 
 
 def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]) -> dict[str, Any]:
@@ -245,13 +259,15 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
     words), which Volta resolves by address like any other global access.
     ``changed`` says, per allocation, whether the launch wrote it on the GPU:
     a written allocation is an output array, the others are inputs. Arrays
-    are 32-bit words: the capture does not record element types.
+    are 32-bit words: the capture does not record element types. Each array's
+    base keeps the low 16 bits of the address the capture read it from.
     """
     explicit = info.explicit
     if len(explicit) != len(capsule.abi):
         raise VoltaInputError(f"the capsule has {len(capsule.abi)} arguments; the kernel takes {len(explicit)}")
     allocations = {item.id: item for item in capsule.allocations}
     arrays: dict[str, dict[str, Any]] = {}
+    offsets: dict[str, int] = {}
     references: list[tuple[int, str, int]] = []
     values: dict[int, bytes] = {}
     scratch_sizes = {"scratch:global": capsule.scratch.global_bytes, "scratch:profile": capsule.scratch.profile_bytes}
@@ -272,6 +288,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
                     blob += b"\0" * (4 * words - len(blob))
                     array["contents"] = list(struct.unpack(f"<{words}i", blob))
                 arrays[allocation.id] = array
+                offsets[allocation.id] = _captured_offset(allocation.id)
             references.append((declared.offset, allocation.id, argument.byte_offset))
         elif argument.kind == "implicit":
             size = scratch_sizes.get(argument.ref or "", 0)
@@ -283,7 +300,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
             from .native_launcher import _scalar_bytes
 
             values[declared.offset] = _scalar_bytes(argument)
-    laid_out = dict(zip(arrays, lay_out(list(arrays.values()))))
+    laid_out = dict(zip(arrays, lay_out(list(arrays.values()), [offsets.get(key, 0) for key in arrays])))
     pointers: dict[int, str] = {}
     for offset, key, byte_offset in references:
         if byte_offset:

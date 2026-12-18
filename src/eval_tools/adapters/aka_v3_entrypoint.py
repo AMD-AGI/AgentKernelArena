@@ -320,9 +320,13 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         run = volta.run(str(args.volta), isa, config, cpu_seconds=args.cpu_seconds, deadline=deadline)
         # A run that stopped writing an allocation described as an input (its
         # bytes did not change) is repeated with it as an output, once each.
+        # Each earlier run is kept: what it found before it stopped stands
+        # even if the repeat runs out of time.
         written: list[str] = []
+        attempts: list[dict] = []
         while ((stored := volta.written_input(run.log, description, keys)) is not None and stored not in written
                and len(written) < 4 and time.monotonic() < deadline - 10):
+            attempts.append(_volta_attempt(output, directory, len(attempts), run, config, written))
             written.append(stored)
             description, keys = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)})
             isa, config = volta.write_inputs(assemblies[sha], description, directory)
@@ -335,8 +339,18 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
                         "seconds": round(run.seconds, 3), "log": log.relative_to(output).as_posix(),
                         "launch_config": config.relative_to(output).as_posix(),
                         "launch_config_sha256": _sha256(config), "isa": isa.relative_to(output).as_posix(),
-                        "isa_sha256": _sha256(isa), "written_allocations": written})
+                        "isa_sha256": _sha256(isa), "written_allocations": written, "attempts": attempts})
     return entries
+
+
+def _volta_attempt(output: Path, directory: Path, number: int, run, config: Path, written: list[str]) -> dict:
+    """Keep one run that a repeat with another description replaces: its log and launch description."""
+    log, kept = directory / f"volta-{number}.log", directory / f"launch-{number}.json"
+    log.write_text(run.log, encoding="utf-8")
+    kept.write_bytes(config.read_bytes())
+    return {"returncode": run.returncode, "failure": run.failure, "log": log.relative_to(output).as_posix(),
+            "launch_config": kept.relative_to(output).as_posix(), "launch_config_sha256": _sha256(kept),
+            "written_allocations": list(written)}
 
 
 def main(argv: Sequence[str] | None = None) -> int:
