@@ -190,7 +190,10 @@ default per-tool deadline is 1200 seconds.
   does not decode (cooperative, multi-device, `hipLaunchKernelExC`,
   `hipDrvLaunchKernelEx`, `hipGraphLaunch`). Launches of
   PyTorch's and ROCm's own libraries (rocBLAS, hipBLASLt, MIOpen and others)
-  are not the role's kernels and are not recorded. Each skipped launch leaves
+  are not the role's kernels and are not recorded, nor is a launch from an
+  offload bundle with several different gfx950 images (feature variants such
+  as `xnack+` and `xnack-`), since the runtime picks one by the device's
+  settings. Each skipped launch leaves
   rocJITsu and Volta unverified, and so does a launch the tool's deadline left
   no time to replay. Waitcheck reads code objects, not launches: a launch the
   recorder skipped leaves it short only when its code object is missing too.

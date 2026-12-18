@@ -107,6 +107,20 @@ def test_codeobject_unbundles_the_requested_architecture():
         codeobject.elf_for_arch(bundle, "gfx1100")
 
 
+def test_codeobject_does_not_guess_between_feature_variants():
+    # The runtime picks xnack+ or xnack- by the device's mode; the capture
+    # cannot tell which ran, so it takes neither.
+    plus, minus = code_object(kernel_metadata("k", [])), code_object(kernel_metadata("k", [(0, 8, "global_buffer")]))
+    bundle = offload_bundle({"hipv4-amdgcn-amd-amdhsa--gfx950:xnack+": plus,
+                             "hipv4-amdgcn-amd-amdhsa--gfx950:xnack-": minus})
+    with pytest.raises(codeobject.CodeObjectError, match="which one ran is not known"):
+        codeobject.elf_for_arch(bundle, "gfx950")
+    # The same image listed twice is not ambiguous.
+    same = offload_bundle({"hipv4-amdgcn-amd-amdhsa--gfx950:xnack+": plus,
+                           "hipv4-amdgcn-amd-amdhsa--gfx950:xnack-": plus})
+    assert codeobject.elf_for_arch(same, "gfx950") == plus
+
+
 def test_codeobject_rejects_a_file_without_metadata():
     with pytest.raises(codeobject.CodeObjectError):
         codeobject.kernels(b"\x7fELF" + bytes(60))
@@ -369,3 +383,19 @@ def test_a_hip_launch_record_that_disagrees_with_its_code_object_is_rejected(tmp
     _edit_record(directory, change)
     with pytest.raises(CapsuleValidationError, match=message):
         build_capsule(directory, manifest={}, task_id="t", image_digest="d", rocm_version="r", framework_version="f")
+
+
+@pytest.mark.parametrize("language", ["flydsl", "asm"])
+def test_module_loads_supply_the_code_a_language_observer_missed(tmp_path, language):
+    from src.tools.arena_eval.sanitize import _add_module_code_objects
+
+    data = copy_kernel()
+    digest = hashlib.sha256(data).hexdigest()
+    manifest = {"code_objects": [], "skipped": []}
+    _add_module_code_objects(manifest, {digest: data}, tmp_path, language)
+    # Every launched module's code is there: nothing is missing.
+    assert manifest["skipped"] == [] and [item["sha256"] for item in manifest["code_objects"]] == [digest]
+    assert (tmp_path / manifest["code_objects"][0]["code_object"]).read_bytes() == data
+    empty = {"code_objects": [], "skipped": []}
+    _add_module_code_objects(empty, {}, tmp_path, language)
+    assert len(empty["skipped"]) == 1

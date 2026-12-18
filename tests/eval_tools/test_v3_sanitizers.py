@@ -827,6 +827,25 @@ def test_volta_verdicts_are_written_before_the_version_query(tmp_path, monkeypat
     assert json.loads(index.read_text())["volta_version"] == "volta 0.1.0"
 
 
+def test_the_recorder_build_keeps_to_a_quarter_of_the_time_left(tmp_path, monkeypatch):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    timeouts = []
+
+    def run(argv, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        raise aka_v3_entrypoint.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(aka_v3_entrypoint.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(aka_v3_entrypoint.subprocess, "run", run)
+    library, problem = aka_v3_entrypoint._recorder_library(tmp_path, aka_v3_entrypoint.time.monotonic() + 40)
+    assert library is None and "timed out" in problem
+    assert timeouts and all(timeout <= 10 for timeout in timeouts)
+    timeouts.clear()
+    library, problem = aka_v3_entrypoint._recorder_library(tmp_path, aka_v3_entrypoint.time.monotonic())
+    assert library is None and timeouts == [] and "no time left" in problem
+
+
 def test_a_short_tool_timeout_leaves_time_for_the_analysis(tmp_path, monkeypatch):
     from src.eval_tools.adapters import aka_v3_entrypoint
 

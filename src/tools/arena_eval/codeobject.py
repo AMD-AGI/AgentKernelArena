@@ -210,13 +210,19 @@ def image_size(data: bytes) -> int:
 
 
 def elf_for_arch(data: bytes, arch: str) -> bytes:
-    """The ELF code object for ``arch``: ``data`` itself, or its entry in an uncompressed offload bundle."""
+    """The ELF code object for ``arch``: ``data`` itself, or its entry in an uncompressed offload bundle.
+
+    A bundle with different images for ``arch`` (feature variants such as
+    ``xnack+`` and ``xnack-``) is ambiguous: the runtime picks one by the
+    device's settings, so none is taken as the one that ran.
+    """
     if data[:4] == _ELF_MAGIC:
         return bytes(data)
     if data[:len(_BUNDLE_MAGIC)] != _BUNDLE_MAGIC or len(data) < 32:
         raise CodeObjectError("neither an ELF code object nor an uncompressed offload bundle")
     count = struct.unpack_from("<Q", data, 24)[0]
     at = 32
+    found: dict[bytes, str] = {}
     for _ in range(min(count, 4096)):
         if at + 24 > len(data):
             break
@@ -227,7 +233,12 @@ def elf_for_arch(data: bytes, arch: str) -> bytes:
         if triple.startswith("hip") and triple.split(":")[0].endswith(f"-{arch}"):
             entry = data[offset:offset + size]
             if entry[:4] == _ELF_MAGIC:
-                return bytes(entry)
+                found.setdefault(bytes(entry), triple)
+    if len(found) > 1:
+        raise CodeObjectError(f"the offload bundle has {len(found)} different {arch} code objects "
+                              f"({', '.join(sorted(found.values()))}); which one ran is not known")
+    if found:
+        return next(iter(found))
     raise CodeObjectError(f"the offload bundle has no {arch} code object")
 
 

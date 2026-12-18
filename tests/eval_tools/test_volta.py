@@ -77,9 +77,9 @@ def test_a_read_after_write_lds_conflict_rejects_vr1_with_a_stable_location():
     assert statuses(log, code) == dict.fromkeys(_RULES, "proved") | {"lds_race": "rejected"}
     result = judged_result(judge(read_log(log, code, ())), "k")
     (finding,) = result.findings
-    # The location names the defect (addresses masked: they move with the layout), not just the rule.
+    # The location names the defect, its LDS offset included, not just the rule.
     assert finding.kind == "volta-lds_race" and finding.kernel == "k"
-    assert finding.location == ("VR1@WriteRead conflict at Shared 0x? between `line 348: ds_write_b32 v1, v2`"
+    assert finding.location == ("VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2`"
                                 " and `line 352: ds_read_b32 v0, v0`")
     assert "WriteRead conflict at Shared 0x100" in finding.message
     assert "ds_write_b32 v1, v2" in finding.metadata["detail"]
@@ -91,8 +91,23 @@ def test_every_distinct_conflict_is_its_own_finding():
     result = judged_result(judge(read_log(log, code, ())), "k")
     # A baseline that shares the first conflict cannot excuse the second.
     assert [item.location for item in result.findings] == [
-        "VR1@WriteRead conflict at Shared 0x? between `line 348: ds_write_b32 v1, v2` and `line 352: ds_read_b32 v0, v0`",
-        "VR1@WriteRead conflict at Shared 0x? between `line 348: ds_write_b32 v1, v2` and `line 360: ds_read_b32 v0, v0`"]
+        "VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2` and `line 352: ds_read_b32 v0, v0`",
+        "VR1@WriteRead conflict at Shared 0x200 between `line 348: ds_write_b32 v1, v2` and `line 360: ds_read_b32 v0, v0`"]
+
+
+def test_conflicts_of_one_instruction_pair_on_different_lds_words_are_apart():
+    other_word = _READ_AFTER_WRITE.replace("addr: 256", "addr: 512")
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + other_word})
+    locations = [item.location for item in judged_result(judge(read_log(log, code, ())), "k").findings]
+    assert len(locations) == 2 and len(set(locations)) == 2
+
+
+def test_only_global_addresses_are_masked():
+    from src.eval_tools.plugins.volta import Verdict, finding_location
+
+    assert finding_location(Verdict("lds_race", 1, "rejected", site="WriteRead conflict at Global 0x10010 between "
+                                    "`line 9: global_store_dword v1, v2, s[0:1] offset:0x40`")) == (
+        "VR1@WriteRead conflict at Global 0x? between `line 9: global_store_dword v1, v2, s[0:1] offset:0x40`")
 
 
 def test_a_conflict_keeps_its_location_when_the_run_also_stopped():

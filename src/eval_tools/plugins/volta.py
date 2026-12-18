@@ -268,7 +268,8 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
     return verdicts
 
 
-_GLOBAL_ACCESS = re.compile(r"(\d+-byte (?:read|write) at )0x[0-9a-fA-F]+")
+# A global address in an abort ("4-byte read at 0x...") or a conflict ("at Global 0x...").
+_GLOBAL_ACCESS = re.compile(r"(\d+-byte (?:read|write) at |\bGlobal )0x[0-9a-fA-F]+")
 
 
 def finding_location(item: Verdict) -> str:
@@ -276,13 +277,13 @@ def finding_location(item: Verdict) -> str:
 
     The instruction a run stopped at with what it did there (the register and
     lane of a pending read, the LDS offset of an access outside the
-    allocation), or else the witness. Global addresses are masked, since they
-    move with the allocation layout; the assembly (and so its line and
-    instruction numbers) and LDS offsets are the code object's.
+    allocation), or else the witness. Only global addresses are masked, since
+    they move with the allocation layout; the assembly (and so its line and
+    instruction numbers, and immediates) and LDS offsets are the code object's.
     """
-    if re.match(r"instruction \d+: ", item.detail) is not None and not item.site:
-        return f"VR{item.number}@" + _GLOBAL_ACCESS.sub(r"\g<1>0x?", item.detail)[:400]
-    return f"VR{item.number}@" + re.sub(r"0x[0-9a-fA-F]+", "0x?", item.site or item.detail)[:400]
+    text = item.detail if re.match(r"instruction \d+: ", item.detail) is not None and not item.site \
+        else item.site or item.detail
+    return f"VR{item.number}@" + _GLOBAL_ACCESS.sub(r"\g<1>0x?", text)[:400]
 
 
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:

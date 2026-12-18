@@ -135,12 +135,14 @@ class LaunchRecorder:
             raise RuntimeError(f"{RECORDER_ENV} is not set: the launch recorder was not preloaded")
         lib = ctypes.CDLL(path)
         lib.aka_launch_recorder_version.restype = ctypes.c_int
-        if lib.aka_launch_recorder_version() != 1:
+        if lib.aka_launch_recorder_version() != 2:
             raise RuntimeError("the preloaded launch recorder has an unexpected version")
         lib.aka_launch_recorder_function.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
                                                      ctypes.POINTER(ctypes.c_size_t),
-                                                     ctypes.POINTER(ctypes.c_char_p)]
+                                                     ctypes.POINTER(ctypes.c_void_p)]
         lib.aka_launch_recorder_function.restype = ctypes.c_int
+        lib.aka_launch_recorder_release.argtypes = [ctypes.c_void_p]
+        lib.aka_launch_recorder_release.restype = None
         lib.aka_launch_recorder_install.argtypes = [_CALLBACK]
         self._lib = lib
         self._hip = _hip_runtime()
@@ -154,12 +156,17 @@ class LaunchRecorder:
 
     # -- launch identification ------------------------------------------------------------------------
     def _module_kernel(self, function: int) -> tuple[bytes, codeobject.KernelInfo]:
-        image, size, name = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_char_p()
+        image, size, name = ctypes.c_void_p(), ctypes.c_size_t(), ctypes.c_void_p()
         if not self._lib.aka_launch_recorder_function(ctypes.c_void_p(function), ctypes.byref(image),
                                                       ctypes.byref(size), ctypes.byref(name)):
             raise CaptureSkip("a module launch whose code object was loaded before recording began")
-        data = codeobject.elf_for_arch(ctypes.string_at(image.value, size.value), self.arch)
-        kernel_name = (name.value or b"").decode(errors="replace")
+        try:  # the recorder's own copies, made under its lock
+            raw = ctypes.string_at(image.value, size.value)
+            kernel_name = ctypes.string_at(name.value).decode(errors="replace") if name.value else ""
+        finally:
+            self._lib.aka_launch_recorder_release(image)
+            self._lib.aka_launch_recorder_release(name)
+        data = codeobject.elf_for_arch(raw, self.arch)
         info = codeobject.kernels(data).get(kernel_name)
         if info is None:
             raise CaptureSkip(f"{kernel_name} is not described by its code object's metadata")

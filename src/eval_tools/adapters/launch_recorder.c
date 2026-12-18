@@ -76,7 +76,7 @@ static size_t function_count, function_capacity;
 void aka_launch_recorder_install(aka_launch_callback_t value) { callback = value; }
 
 /* 1 when this library is loaded; lets the runner tell "not preloaded" from "no launch". */
-int aka_launch_recorder_version(void) { return 1; }
+int aka_launch_recorder_version(void) { return 2; }
 
 static uint64_t read_u64(const unsigned char *at) {
   uint64_t value;
@@ -182,18 +182,27 @@ static void remember_function(void *function, void *module, const char *name) {
   pthread_mutex_unlock(&table_lock);
 }
 
-/* The code object image and kernel name a hipFunction_t came from; 0 when it is unknown. */
-int aka_launch_recorder_function(const void *function, const unsigned char **image, size_t *size,
-                                 const char **name) {
+/* Copies of the code object image and kernel name a hipFunction_t came from, made under the
+ * table lock (another thread may replace the entries); 0 when it is unknown. The caller frees
+ * both with aka_launch_recorder_release. */
+int aka_launch_recorder_function(const void *function, unsigned char **image, size_t *size, char **name) {
   int found = 0;
   pthread_mutex_lock(&table_lock);
   for (size_t i = 0; i < function_count && !found; ++i) {
     if (functions[i].function != function) continue;
     for (size_t j = 0; j < module_count; ++j) {
       if (modules[j].module == functions[i].module && modules[j].image) {
-        *image = modules[j].image;
+        unsigned char *image_copy = malloc(modules[j].size);
+        char *name_copy = functions[i].name ? strdup(functions[i].name) : NULL;
+        if (!image_copy || (functions[i].name && !name_copy)) {
+          free(image_copy);
+          free(name_copy);
+          break;
+        }
+        memcpy(image_copy, modules[j].image, modules[j].size);
+        *image = image_copy;
         *size = modules[j].size;
-        *name = functions[i].name;
+        *name = name_copy;
         found = 1;
         break;
       }
@@ -202,6 +211,8 @@ int aka_launch_recorder_function(const void *function, const unsigned char **ima
   pthread_mutex_unlock(&table_lock);
   return found;
 }
+
+void aka_launch_recorder_release(void *pointer) { free(pointer); }
 
 #define NEXT(symbol, type)                                                                         \
   static __typeof__(type) next_##symbol;                                                          \

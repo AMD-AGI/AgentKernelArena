@@ -74,8 +74,12 @@ def run_bounded(argv: Sequence[str], *, timeout: float, **kwargs) -> tuple[int |
         return None, stdout or "", (stderr or "") + f"\ntimed out after {timeout:.0f} s; the process group was killed"
 
 
-def _recorder_library(output: Path) -> tuple[Path | None, str]:
-    """Build the HIP launch recorder; (None, reason) when no C compiler can."""
+def _recorder_library(output: Path, deadline: float = float("inf")) -> tuple[Path | None, str]:
+    """Build the HIP launch recorder; (None, reason) when no C compiler can.
+
+    The build gets at most a quarter of the time left before ``deadline``
+    (and 120 seconds), so the capture and the index keep the rest.
+    """
     source = _ADAPTERS / "launch_recorder.c"
     library = output / "libaka_launch_recorder.so"
     errors = []
@@ -83,8 +87,16 @@ def _recorder_library(output: Path) -> tuple[Path | None, str]:
         path = shutil.which(compiler)
         if path is None:
             continue
-        built = subprocess.run([path, "-shared", "-fPIC", "-O2", "-o", str(library), str(source), "-ldl",
-                                "-lpthread"], capture_output=True, text=True, check=False, timeout=120)
+        budget = min(120.0, (deadline - time.monotonic()) / 4)
+        if budget < 1:
+            errors.append("no time left to build the launch recorder")
+            break
+        try:
+            built = subprocess.run([path, "-shared", "-fPIC", "-O2", "-o", str(library), str(source), "-ldl",
+                                    "-lpthread"], capture_output=True, text=True, check=False, timeout=budget)
+        except subprocess.TimeoutExpired:
+            errors.append(f"{compiler}: timed out after {budget:.0f} s")
+            continue
         if built.returncode == 0 and library.is_file():
             return library, ""
         errors.append(f"{compiler}: {built.stderr.strip()[-400:]}")
@@ -100,7 +112,7 @@ def _capture(args, output: Path) -> tuple[dict | None, str | None]:
            "AKA_SANITIZE_OUTPUT_DIR": str(capture_dir), "TRITON_CACHE_DIR": str(cache)}
     # The recorder forwards every HIP call unchanged; it is preloaded into the
     # capture process only, never into the evaluation's timed runs.
-    library, problem = _recorder_library(output)
+    library, problem = _recorder_library(output, args.deadline)
     if library is not None:
         env["LD_PRELOAD"] = ":".join(item for item in (str(library), os.environ.get("LD_PRELOAD", "")) if item)
         env["AKA_LAUNCH_RECORDER"] = str(library)

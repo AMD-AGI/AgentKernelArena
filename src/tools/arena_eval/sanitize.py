@@ -953,6 +953,24 @@ def _flydsl_observer(observed: list):
     return profile
 
 
+def _add_module_code_objects(manifest: dict, module_objects: dict, output: Path, language: str) -> None:
+    """List the modules the role loaded at run time (hipModuleLoadData), which are its code too.
+
+    Code is missing only when neither the language's own source nor the
+    runtime's module loads gave any. A HIP extension's kernels are launched
+    through its unbundled code objects, so those are checked on their own.
+    """
+    listed = {item["sha256"] for item in manifest["code_objects"]}
+    for digest, data in module_objects.items():
+        if digest not in listed:
+            path = output / f"module-{len(manifest['code_objects']):02d}.co"
+            path.write_bytes(data)
+            manifest["code_objects"].append({"code_object": path.name, "sha256": digest, "kernels": None})
+    if language != "hip" and not manifest["code_objects"]:
+        manifest["skipped"].append({"asm": "no assembly code object was loaded"}.get(
+            language, "no FlyDSL code object was observed"))
+
+
 def _asm_code_objects(output: Path) -> list[dict]:
     """Every code object ``aka_asm`` loaded for the role (vendored or assembled), as HIP received it."""
     from . import asm
@@ -1046,19 +1064,9 @@ def capture(contract, role: str) -> dict:
                     manifest["skipped"].append("no device code object could be unbundled from the HIP extension")
             elif language == "asm":
                 manifest["code_objects"] = _asm_code_objects(output)
-                if not manifest["code_objects"]:
-                    manifest["skipped"].append("no assembly code object was loaded")
             else:
                 manifest["code_objects"] = _flydsl_code_objects(observed, output)
-                if not manifest["code_objects"]:
-                    manifest["skipped"].append("no FlyDSL code object was observed")
-            # Modules the role loaded at run time (hipModuleLoadData) are its code too.
-            listed = {item["sha256"] for item in manifest["code_objects"]}
-            for digest, data in runtime.module_objects.items():
-                if digest not in listed:
-                    path = output / f"module-{len(manifest['code_objects']):02d}.co"
-                    path.write_bytes(data)
-                    manifest["code_objects"].append({"code_object": path.name, "sha256": digest, "kernels": None})
+            _add_module_code_objects(manifest, runtime.module_objects, output, language)
             manifest["launches"] = runtime.launches
             manifest["replay_skipped"].extend(runtime.skipped)
         if check is not None:
