@@ -204,6 +204,47 @@ def test_recording_limits_skip_launches_but_never_the_launch(tmp_path):
     assert ran == [True] and recorder.launches == [] and "memory limit" in recorder.skipped[0]
 
 
+def test_launches_overlapping_on_two_threads_are_not_recorded(tmp_path):
+    import threading
+
+    memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+    first_running, second_done = threading.Event(), threading.Event()
+
+    def first_launch():
+        first_running.set()
+        assert second_done.wait(10)  # another thread launches while this one is in flight
+
+    thread = threading.Thread(target=recorder.asm_hook, args=(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1),
+                                                              (64, 1, 1), 0, _copy_buffer(), first_launch))
+    thread.start()
+    assert first_running.wait(10)
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(),
+                      lambda: memory[_DESTINATION].__setitem__(slice(None), memory[_SOURCE]))
+    second_done.set()
+    thread.join(10)
+    # Either snapshot could hold the other launch's writes: neither is recorded, and both say why.
+    assert recorder.launches == []
+    assert any("launched while another thread's launch was in flight" in item for item in recorder.skipped)
+    assert any("was launched on another thread while it ran" in item for item in recorder.skipped)
+    # The recorder is usable again once nothing is in flight.
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    assert len(recorder.launches) == 1
+
+
+def test_a_failed_launch_is_not_recorded(tmp_path):
+    recorder = _FakeRecorder(tmp_path, {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)})
+    recorder.active = True
+
+    def fail():
+        raise RuntimeError("launch failed")
+
+    with pytest.raises(RuntimeError):
+        recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(), fail)
+    assert recorder.launches == [] and "the launch raised RuntimeError" in recorder.skipped[0]
+
+
 def test_an_inactive_recorder_only_runs_the_launch(tmp_path):
     recorder = _FakeRecorder(tmp_path, {})
     assert recorder.asm_hook(b"", "k", (1, 1, 1), (1, 1, 1), 0, b"", lambda: "ran") == "ran"

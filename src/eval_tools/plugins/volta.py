@@ -93,6 +93,7 @@ class VoltaLog:
     abort: str = ""
     deadlock: str = ""
     arrays: tuple[tuple[int, int], ...] = ()
+    conclusion: str = ""
 
     @property
     def incomplete(self) -> str:
@@ -142,7 +143,8 @@ def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ..
         raise VoltaLogError(f"volta concluded {conclusion[1]} with the checks {failed} failed")
     aborted = re.search(r"aborted at (instruction \d+: .*)", log)
     return VoltaLog(checks=checks, abort=aborted[1].strip() if aborted else "",
-                    deadlock=f"the trace deadlocked, {deadlock[1].strip()}" if deadlock else "", arrays=arrays)
+                    deadlock=f"the trace deadlocked, {deadlock[1].strip()}" if deadlock else "", arrays=arrays,
+                    conclusion=conclusion[1])
 
 
 def conflict_text(text: str, events: tuple[str, ...], sources: tuple[str, ...]) -> str:
@@ -235,7 +237,7 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
         vr5 = Verdict(names[4], 5, "unchecked", run.incomplete)
     else:
         vr5 = Verdict(names[4], 5, "proved")
-    return (
+    verdicts = (
         _graph_rule(run, 1, names[0], "memory-conflict freedom"),
         _graph_rule(run, 2, names[1], "barrier epochs (named barriers)"),
         _abort_rule(run, 3, names[2], pending is not None),
@@ -243,17 +245,36 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
         vr5,
         _abort_rule(run, 6, names[5], global_defect),
     )
+    if run.conclusion == "UNKNOWN":
+        # Volta did not finish verifying the launch (a check it could not
+        # decide, possibly one no rule reads): nothing it left is proved.
+        verdicts = tuple(Verdict(item.rule, item.number, "unchecked", "unknown: volta concluded UNKNOWN")
+                         if item.status == "proved" else item for item in verdicts)
+    return verdicts
+
+
+def finding_location(item: Verdict) -> str:
+    """Where a rejected rule's defect is, stably across runs of the same code.
+
+    The instruction a run stopped at, or else the witness with its addresses
+    masked: global addresses move with the allocation layout, but the
+    assembly (and so its line and instruction numbers) is the code object's.
+    """
+    at = re.match(r"instruction (\d+)\b", item.detail)
+    if at is not None:
+        return f"VR{item.number}@instruction {at[1]}"
+    return f"VR{item.number}@" + re.sub(r"0x[0-9a-fA-F]+", "0x?", item.detail)[:400]
 
 
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
-    # A finding's location is its rule: the witness text names addresses that
-    # move with the allocation layout, and the baseline comparison matches on
-    # kind, kernel and location.
+    # The baseline comparison matches on kind, kernel and location, so the
+    # location names the defect, not just its rule: a baseline defect must not
+    # excuse a different one of the same rule in the candidate.
     rejected = [item for item in verdicts if item.status == "rejected"]
     if rejected:
         findings = tuple(
             FindingRecord(kind=f"volta-{item.rule}", message=f"Volta VR{item.number} {item.rule}: {item.detail}"[:2000],
-                          kernel=kernel, location=f"VR{item.number}",
+                          kernel=kernel, location=finding_location(item),
                           metadata={"rule": f"VR{item.number}", "detail": item.detail[:2000]})
             for item in rejected)
         return ParseResult(FINDING, findings, "volta_rejected", attested=True)
@@ -344,5 +365,6 @@ class VoltaPlugin:
                                     metadata=metadata)
 
 
-__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "judge", "judged_result", "read_log",
+__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "judge", "judged_result",
+           "read_log",
            "volta_engine"]

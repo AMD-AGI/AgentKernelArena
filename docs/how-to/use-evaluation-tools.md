@@ -109,7 +109,9 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   implementation does the same thing. A finding that names a kernel or a
   location (Waitcheck, rocJITsu, Volta, TileLens) must match a baseline
   finding in kind, kernel and location (a Volta finding's location is its
-  rule, VR1 to VR6: its witness addresses move with the allocation layout); one with neither (a page fault, an
+  rule, VR1 to VR6, and its site: the instruction the run stopped at, or the
+  witness with its addresses masked, since global addresses move with the
+  allocation layout); one with neither (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the
@@ -163,26 +165,31 @@ default per-tool deadline is 1200 seconds.
   program ids, tuple values, `@triton.jit` helpers called from Gluon), so a
   Gluon role is reported `unsupported` rather than run.
 - rocJITsu replays only what the capture recorded: up to 16 launches and
-  256 MiB of reachable memory per call. A replay counts when the simulator
-  dispatched the capsule's exact code object and ran the whole launch, which
-  the launcher shows by comparing every output with the bytes the GPU wrote.
-  The outputs need not match: emulated matrix (MFMA) and conversion
-  instructions need not round like the hardware, and the race check covered
-  the same code object, arguments and input memory either way. The record's
-  `replay_outputs` counts replays whose outputs matched exactly, differed, or
-  did not complete; a race reported by a replay that did not complete is
-  recorded as inconclusive, not as a finding. Tensor-descriptor arguments and
+  256 MiB of reachable memory per call. A replay counts only when the
+  simulator dispatched the capsule's exact code object, ran the whole launch
+  and reproduced every output byte the GPU wrote. A replay whose outputs
+  differ is unverified: emulated matrix (MFMA) and conversion instructions
+  need not round like the hardware, and once such a value feeds a branch or
+  an address the replay can take a path the GPU did not. The races such a
+  replay reports are listed in the record's `unattested_races`, never as
+  findings. `replay_outputs` counts replays whose outputs matched exactly,
+  differed, or did not complete. Tensor-descriptor arguments and
   non-zero global scratch cannot be lowered yet. A HIP-runtime launch is not
   recorded when its code object was loaded before recording began, when a
   by-value argument holds a device pointer (it cannot be relocated for
   replay), or when its code object is a compressed offload bundle. Launches of
   PyTorch's and ROCm's own libraries (rocBLAS, hipBLASLt, MIOpen and others)
-  are not the role's kernels and are not recorded. Each skipped launch is
-  recorded as unverified, and so is a launch the tool's deadline left no time
-  to replay.
+  are not the role's kernels and are not recorded. Each skipped launch leaves
+  rocJITsu and Volta unverified, and so does a launch the tool's deadline left
+  no time to replay. Waitcheck reads code objects, not launches: a launch the
+  recorder skipped leaves it short only when its code object is missing too.
 - Volta checks one workgroup of each launch. The capture records no element
-  types, so each array is a whole allocation of 32-bit words: an access past
-  a tensor but inside its allocation is not out of bounds there. Volta's AMD
+  types, so each array is a whole allocation of 32-bit words: pointers into
+  one allocation reach one array (an interior pointer is passed as its
+  address), and an access past a tensor but inside its allocation is not out
+  of bounds there. A launch is analysed once per distinct code object and
+  launch description, the contents of small input arrays included. A run
+  Volta concludes `UNKNOWN` proves no rule. Volta's AMD
   model has only input and output arrays; an allocation the launch changed is
   an output whose elements can be read only after the workgroup wrote them,
   so an in-place update stops the run, which is then unverified, as is any

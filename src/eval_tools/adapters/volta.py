@@ -13,8 +13,8 @@ the exact code object and arguments the GPU ran:
 * :func:`assembly` rebuilds an assemblable ``.s`` from the code object (the
   disassembled text with branch labels, each kernel descriptor and the
   metadata note);
-* :func:`launch_config` lays out one array per distinct pointer argument and
-  writes the kernel-argument segment, with the hidden arguments a HIP launch
+* :func:`launch_config` lays out one array per allocation the arguments point
+  into and writes the kernel-argument segment, with the hidden arguments a HIP launch
   fills (block counts, group sizes, grid dimensions, dynamic LDS size);
 * :func:`run` runs Volta with an address-space and CPU-time limit, retrying
   under a larger memory tier when it runs out of memory.
@@ -24,6 +24,7 @@ Volta's verdict is judged by the scoring process (``plugins/volta.py``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -101,7 +102,9 @@ def assembly(code_object: bytes) -> str:
             raise VoltaInputError("the metadata names no amdhsa.target")
         target = target_match[1].strip("'\"")
         mcpu = f"--mcpu={target.rpartition('--')[2].partition(':')[0]}"
-        text = _run_tool(_tool("llvm-objdump"), "-d", mcpu, str(path))
+        # ``-z``: a run of zero bytes is code like any other (0x00000000 is an
+        # instruction); without it objdump prints "..." and the words vanish.
+        text = _run_tool(_tool("llvm-objdump"), "-d", "-z", mcpu, str(path))
         rodata = _run_tool(_tool("llvm-objdump"), "-d", "-j", ".rodata", mcpu, str(path))
     lines = [f'\t.amdgcn_target "{target}"', "\t.text"]
     for function in re.split(r"\n(?=[0-9a-f]{16} <)", text)[1:]:
@@ -112,8 +115,10 @@ def assembly(code_object: bytes) -> str:
         name = name_match[1]
         instructions, targets = [], set()
         for line in body:
-            if not line.strip() or line.strip() == "...":
+            if not line.strip():
                 continue
+            if line.strip() == "...":
+                raise VoltaInputError(f"{name}: the disassembly skipped bytes")
             found = _INSTRUCTION.match(line)
             if found is None:
                 raise VoltaInputError(f"{name}: cannot read the disassembly line {line.strip()!r}")
@@ -199,6 +204,11 @@ def lay_out(arrays: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]) -> dict[str, Any]:
     """Volta's launch description of ``capsule`` (``info``: the kernel's metadata from ``codeobject``).
 
+    Each allocation is one array, whole: arguments that point into the same
+    allocation reach the same array, so aliasing and accesses before an
+    interior pointer behave as on the GPU. A pointer to an allocation's start
+    is passed as the array; an interior pointer as its address (two 32-bit
+    words), which Volta resolves by address like any other global access.
     ``changed`` says, per allocation, whether the launch wrote it on the GPU:
     a written allocation is an output array, the others are inputs. Arrays
     are 32-bit words: the capture does not record element types.
@@ -207,39 +217,50 @@ def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]
     if len(explicit) != len(capsule.abi):
         raise VoltaInputError(f"the capsule has {len(capsule.abi)} arguments; the kernel takes {len(explicit)}")
     allocations = {item.id: item for item in capsule.allocations}
-    arrays: dict[tuple[str, int], dict[str, Any]] = {}
-    pointers: dict[int, str] = {}
+    arrays: dict[str, dict[str, Any]] = {}
+    references: list[tuple[int, str, int]] = []
     values: dict[int, bytes] = {}
     scratch_sizes = {"scratch:global": capsule.scratch.global_bytes, "scratch:profile": capsule.scratch.profile_bytes}
     for argument, declared in zip(capsule.abi, explicit):
         if argument.kind == "pointer":
             allocation = allocations[argument.ref]
-            key = (allocation.id, argument.byte_offset)
-            if key not in arrays:
-                words = -(-(allocation.byte_size - argument.byte_offset) // 4)
+            if allocation.id not in arrays:
+                words = -(-allocation.byte_size // 4)
                 array = {"name": f"a{len(arrays)}", "kind": "out" if changed.get(allocation.id) else "in",
                          "dtype": "i32", "shape": [words]}
                 if array["kind"] == "in" and words <= CONTENTS_LIMIT_WORDS:
-                    blob = capsule.resolve(allocation.before_blob).read_bytes()[argument.byte_offset:]
+                    blob = capsule.resolve(allocation.before_blob).read_bytes()[:4 * words]
                     blob += b"\0" * (4 * words - len(blob))
                     array["contents"] = list(struct.unpack(f"<{words}i", blob))
-                arrays[key] = array
-            pointers[declared.offset] = arrays[key]["name"]
+                arrays[allocation.id] = array
+            references.append((declared.offset, allocation.id, argument.byte_offset))
         elif argument.kind == "implicit":
             size = scratch_sizes.get(argument.ref or "", 0)
             if size:
-                key = (argument.ref, 0)
-                arrays.setdefault(key, {"name": f"a{len(arrays)}", "kind": "out", "dtype": "i32",
-                                        "shape": [-(-size // 4)]})
-                pointers[declared.offset] = arrays[key]["name"]
+                arrays.setdefault(str(argument.ref), {"name": f"a{len(arrays)}", "kind": "out", "dtype": "i32",
+                                                      "shape": [-(-size // 4)]})
+                references.append((declared.offset, str(argument.ref), 0))
         else:
             from .native_launcher import _scalar_bytes
 
             values[declared.offset] = _scalar_bytes(argument)
+    laid_out = dict(zip(arrays, lay_out(list(arrays.values()))))
+    pointers: dict[int, str] = {}
+    for offset, key, byte_offset in references:
+        if byte_offset:
+            values[offset] = (int(laid_out[key]["base"], 16) + byte_offset).to_bytes(8, "little")
+        else:
+            pointers[offset] = laid_out[key]["name"]
     launch = capsule.launch
     return {"kernel": capsule.code_object.kernel_name, "grid": list(launch.grid), "block": list(launch.block),
-            "dynamic_shared_bytes": launch.dynamic_smem_bytes, "arrays": lay_out(list(arrays.values())),
+            "dynamic_shared_bytes": launch.dynamic_smem_bytes, "arrays": list(laid_out.values()),
             "params": kernel_arguments(info, launch.grid, launch.block, launch.dynamic_smem_bytes, pointers, values)}
+
+
+def launch_key(code_sha256: str, config: Mapping[str, Any]) -> str:
+    """What Volta's verdict depends on: the code object and the whole launch description."""
+    text = json.dumps(config, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(f"{code_sha256}\n{text}".encode()).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -298,16 +319,16 @@ def describe(binary: str) -> str:
     return version.stdout.strip() or "volta"
 
 
-def write_inputs(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool], directory: Path) -> tuple[Path, Path]:
-    """Write ``kernel.s`` and ``launch.json`` for one capsule into ``directory``."""
+def write_inputs(capsule: ReplayCapsule, config: Mapping[str, Any], directory: Path) -> tuple[Path, Path]:
+    """Write ``kernel.s`` and ``launch.json`` (``config``, from :func:`launch_config`) into ``directory``."""
     directory.mkdir(parents=True, exist_ok=True)
     code = capsule.resolve(capsule.code_object.path).read_bytes()
     isa = directory / "kernel.s"
     isa.write_text(assembly(code), encoding="utf-8")
-    config = directory / "launch.json"
-    config.write_text(json.dumps(launch_config(capsule, info, changed), indent=1), encoding="utf-8")
-    return isa, config
+    path = directory / "launch.json"
+    path.write_text(json.dumps(config, indent=1), encoding="utf-8")
+    return isa, path
 
 
 __all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "describe",
-           "kernel_arguments", "launch_config", "lay_out", "run", "write_inputs"]
+           "kernel_arguments", "launch_config", "launch_key", "lay_out", "run", "write_inputs"]

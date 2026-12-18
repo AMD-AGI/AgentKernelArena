@@ -16,6 +16,7 @@ import socketserver
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
@@ -43,6 +44,9 @@ TRITON_ASAN_VERSIONS = {
     TRITON_FPSAN_VERSION,
 }
 POSITIVE_CONTROL_TIMEOUT_SECONDS = 120
+# A control of several steps shares one budget: the runner waits five minutes
+# for a sidecar's socket, which appears only after the control finished.
+POSITIVE_CONTROL_BUDGET_SECONDS = 240
 POSITIVE_CONTROL_LOG_LIMIT_BYTES = 2 * 1024 * 1024
 IMAGE_FRAMEWORK_ROOT = Path("/opt/aka-eval-tools")
 FRAMEWORK_ROOT_ENV = "AKA_EVAL_TOOL_FRAMEWORK_ROOT"
@@ -203,16 +207,28 @@ def _run_probe_step(
     cwd: Path,
     environment: Mapping[str, str],
     artifact_dir: Path,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
+    """Run one control step, within ``deadline`` (a ``time.monotonic()`` value) when one is given."""
     artifact_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = artifact_dir / f"{name}.stdout.log"
     stderr_path = artifact_dir / f"{name}.stderr.log"
+    timeout = POSITIVE_CONTROL_TIMEOUT_SECONDS
+    if deadline is not None:
+        timeout = min(timeout, int(deadline - time.monotonic()))
+        if timeout < 5:
+            stdout_path.write_text("", encoding="utf-8")
+            stderr_path.write_text("not run: the positive control's budget ran out", encoding="utf-8")
+            return {"command": argv, "returncode": None, "timed_out": True, "duration_ms": 0,
+                    "stdout_path": str(stdout_path), "stderr_path": str(stderr_path), "stdout_excerpt": "",
+                    "stderr_excerpt": "not run: the positive control's budget ran out", "_stdout": "",
+                    "_stderr": "not run: the positive control's budget ran out"}
     try:
         execution = execute_command(
             argv,
             cwd=str(cwd),
             env=environment,
-            timeout_seconds=POSITIVE_CONTROL_TIMEOUT_SECONDS,
+            timeout_seconds=timeout,
             stdout_path=stdout_path,
             stderr_path=stderr_path,
             stdout_limit_bytes=POSITIVE_CONTROL_LOG_LIMIT_BYTES,
@@ -507,13 +523,13 @@ def _gpu_asan_positive(
     )
 
 
-def _race_reports(step: Mapping[str, Any]) -> list[str]:
-    """The ``RACE`` report blocks a probe step printed, in the race plugin's header format."""
+def _race_reports(step: Mapping[str, Any], kind: str | None = "lds-race") -> list[str]:
+    """The ``RACE`` report blocks a probe step printed (of ``kind``, or every kind when None)."""
     from .plugins.parsers import parse_rocjitsu
 
     text = str(step.get("_stdout", "")) + "\n" + str(step.get("_stderr", ""))
     parsed = parse_rocjitsu(text, "", step.get("returncode"), attested=True)
-    return [item.raw or "" for item in parsed.findings if item.kind == "lds-race"]
+    return [item.raw or "" for item in parsed.findings if kind is None or item.kind == kind]
 
 
 def _rocjitsu_positive(
@@ -525,6 +541,7 @@ def _rocjitsu_positive(
     ``require_all_plugins``), so a run that loads no detector fails instead of
     passing silently; the summary banner shows the plugin ran on the safe runs.
     """
+    deadline = time.monotonic() + POSITIVE_CONTROL_BUDGET_SECONDS
     binary = work_dir / "rocjitsu_race_probe"
     hipcc = shutil.which("hipcc") or "/opt/rocm/bin/hipcc"
     steps: dict[str, dict[str, Any]] = {}
@@ -534,6 +551,7 @@ def _rocjitsu_positive(
         cwd=work_dir,
         environment={},
         artifact_dir=artifact_dir,
+        deadline=deadline,
     )
     tool_binary = str(evidence.get("rocjitsu_binary") or "")
     config = str(evidence.get("config_path") or "")
@@ -548,7 +566,8 @@ def _rocjitsu_positive(
         base = [tool_binary, "--config", config, "--", str(binary)]
         for mode in modes:
             steps[mode] = _run_probe_step(
-                mode, [*base, mode], cwd=work_dir, environment=environment, artifact_dir=artifact_dir
+                mode, [*base, mode], cwd=work_dir, environment=environment, artifact_dir=artifact_dir,
+                deadline=deadline,
             )
     controls: dict[str, Any] = {}
     for mode in modes:
@@ -561,12 +580,15 @@ def _rocjitsu_positive(
             "detector_ran": "ROCJITSU RACE DETECTION SUMMARY" in text,
             "lds_reports": len(reports),
             "direct_to_lds_reports": sum("load into LDS" in report for report in reports),
+            "reports": len(_race_reports(step, None)) if step else 0,
         }
+    # A safe control must be clean of every report: a register wait hazard on
+    # it would be a false positive the gate also blocks on.
     passed = (
         all(controls[mode]["returncode"] == 0 and controls[mode]["completed"] and controls[mode]["detector_ran"]
             for mode in modes)
-        and controls["safe"]["lds_reports"] == 0
-        and controls["dma_safe"]["lds_reports"] == 0
+        and controls["safe"]["reports"] == 0
+        and controls["dma_safe"]["reports"] == 0
         and controls["racy"]["lds_reports"] > 0
         and controls["dma_racy"]["direct_to_lds_reports"] > 0
     )
@@ -594,6 +616,7 @@ def _volta_positive(
     from .adapters import volta
     from .plugins.volta import judge, judged_result, read_log
 
+    deadline = time.monotonic() + POSITIVE_CONTROL_BUDGET_SECONDS
     hipcc = shutil.which("hipcc") or "/opt/rocm/bin/hipcc"
     binary = str(evidence.get("volta_binary") or "")
     code_object = work_dir / "volta_probe.co"
@@ -602,7 +625,7 @@ def _volta_positive(
         "compile",
         [hipcc, "-O2", "--genco", "--no-gpu-bundle-output", "--offload-arch=gfx950",
          str(probe_root / "volta_probe.hip"), "-o", str(code_object)],
-        cwd=work_dir, environment={}, artifact_dir=artifact_dir,
+        cwd=work_dir, environment={}, artifact_dir=artifact_dir, deadline=deadline,
     )
     controls: dict[str, Any] = {}
     if steps["compile"]["returncode"] == 0 and binary:
@@ -622,7 +645,7 @@ def _volta_positive(
                                                        {info.explicit[0].offset: "output"}, {})}
             config = work_dir / f"{kernel}.json"
             config.write_text(json.dumps(launch), encoding="utf-8")
-            run = volta.run(binary, isa, config, cpu_seconds=120)
+            run = volta.run(binary, isa, config, cpu_seconds=60, deadline=deadline)
             (artifact_dir / f"{kernel}.volta.log").write_text(run.log, encoding="utf-8")
             try:
                 base = int(arrays[0]["base"], 16)
@@ -1495,6 +1518,7 @@ class EvalToolServer(socketserver.UnixStreamServer):
                     "rocjitsu_waitcheck",
                     "rocjitsu_consan",
                     "hip_fpsan",
+                    "volta",
                 }
                 or control_passed
                 else "degraded"

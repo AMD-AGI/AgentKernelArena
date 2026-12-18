@@ -126,6 +126,8 @@ def _adapter_options(tool: str, value: Any, *, field: str) -> dict[str, Any]:
                 raise ValueError(f"{field}.kernel_entry must be a non-negative integer") from error
             if isinstance(parsed, bool) or not isinstance(parsed, int) or parsed < 0:
                 raise ValueError(f"{field}.kernel_entry must be a non-negative integer")
+        elif key == "analysis_budget_s":
+            _timeout(item, field=f"{field}.analysis_budget_s")
         elif not isinstance(item, str) or not item.strip() or "\x00" in item:
             raise ValueError(f"{field}.{key} must be a nonempty NUL-free string")
     return dict(value)

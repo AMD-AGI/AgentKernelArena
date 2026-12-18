@@ -9,12 +9,14 @@ from pathlib import Path
 import pytest
 
 from src.eval_tools.adapters import volta as volta_adapter
+from src.eval_tools.adapters.aka_v3_capsules import build_capsule
 from src.eval_tools.adapters.replay_capsule import ReplayCapsule
 from src.eval_tools.contracts import CapabilityCheck, CapabilityState, FindingStatus
 from src.eval_tools.plugins import get_plugin
 from src.eval_tools.plugins.volta import VoltaLog, VoltaLogError, judge, judged_result, read_log
 from src.tools.arena_eval import codeobject
-from tests.eval_tools.test_hip_launch_capture import _DESTINATION, _SOURCE, recorded_copy_capsule
+from tests.eval_tools.test_hip_launch_capture import (
+    _DESTINATION, _SOURCE, _copy_buffer, _record_copy, recorded_copy_capsule)
 from tests.eval_tools.test_v3_sanitizers import execution, v3_context
 
 # The check table `volta solve` prints for an AMD kernel, then its conclusion.
@@ -40,17 +42,19 @@ _EPOCH = """\
 """
 
 
-def volta_log(failed: dict[str, str] | None = None, abort: str = "", deadlock: bool = False) -> tuple[str, int]:
+def volta_log(failed: dict[str, str] | None = None, abort: str = "", deadlock: bool = False,
+              unknown: tuple[str, ...] = ()) -> tuple[str, int]:
     failed = failed or {}
     lines = ["kernel.s: AMD gfx950 kernel", f"  no outputs: {abort}" if abort else "  output 'a1': 4 element(s)",
              "kernel: graph verification"]
     for check in _CHECKS:
         witness = next((text for name, text in failed.items() if check.startswith(name)), None)
-        lines.append(f"  {check:<55} {'PASS' if witness is None else 'FAIL'}")
+        status = "FAIL" if witness is not None else "UNKNOWN" if any(check.startswith(n) for n in unknown) else "PASS"
+        lines.append(f"  {check:<55} {status}")
         lines += (witness or "").splitlines()
     if deadlock:
         lines.append("  trace: deadlock, 2 blocked thread(s)")
-    conclusion = "REJECTED" if failed or deadlock else "UNKNOWN" if abort else "VERIFIED"
+    conclusion = "REJECTED" if failed or deadlock else "UNKNOWN" if abort or unknown else "VERIFIED"
     lines.append(f"GRAPH VERIFICATION: {conclusion} (no equivalence check requested)")
     return "\n".join(lines) + "\n", {"VERIFIED": 0, "REJECTED": 1, "UNKNOWN": 2}[conclusion]
 
@@ -73,7 +77,10 @@ def test_a_read_after_write_lds_conflict_rejects_vr1_with_a_stable_location():
     assert statuses(log, code) == dict.fromkeys(_RULES, "proved") | {"lds_race": "rejected"}
     result = judged_result(judge(read_log(log, code, ())), "k")
     (finding,) = result.findings
-    assert finding.kind == "volta-lds_race" and finding.kernel == "k" and finding.location == "VR1"
+    # The location names the defect (addresses masked: they move with the layout), not just the rule.
+    assert finding.kind == "volta-lds_race" and finding.kernel == "k"
+    assert finding.location == ("VR1@WriteRead conflict at Shared 0x? between `line 348: ds_write_b32 v1, v2`"
+                                " and `line 352: ds_read_b32 v0, v0`")
     assert "WriteRead conflict at Shared 0x100" in finding.message
     assert "ds_write_b32 v1, v2" in finding.metadata["detail"]
 
@@ -104,6 +111,21 @@ def test_a_barrier_epoch_violation_or_a_deadlock_rejects_vr2():
 def test_a_run_stopped_at_a_defect_rejects_its_rule_and_leaves_the_others_unverified(abort, rule):
     log, code = volta_log(abort=abort)
     assert statuses(log, code) == dict.fromkeys(_RULES, "unchecked") | {rule: "rejected"}
+
+
+def test_a_defect_a_run_stopped_at_is_located_at_its_instruction():
+    log, code = volta_log(abort="wave 1 aborted at instruction 6: 4-byte read at 0x10010 is not an element of an "
+                                "input array")
+    (finding,) = judged_result(judge(read_log(log, code, ((0x10000, 0x10010),))), "k").findings
+    assert finding.kind == "volta-global_bounds" and finding.location == "VR6@instruction 6"
+
+
+def test_an_unknown_conclusion_proves_nothing():
+    # A check no rule reads (resource lifetime) stayed undecided: Volta did not verify the launch.
+    log, code = volta_log(unknown=("resource lifetime",))
+    assert set(statuses(log, code).values()) == {"unchecked"}
+    result = judged_result(judge(read_log(log, code, ())), "k")
+    assert result.status == "inconclusive" and "VR1 unknown" in result.details
 
 
 @pytest.mark.parametrize("abort", [
@@ -156,6 +178,48 @@ def test_a_hip_launch_is_described_as_the_hip_runtime_passes_it(tmp_path):
     assert params[6:12] == [{"int": 2}, {"int": 1}, {"int": 1}, {"int": 64 | 1 << 16}, {"int": 1}, {"int": 0}]
     assert params[14] == {"int": 3} and params[18] == {"int": 0}
     assert sum(8 if "ptr" in item else 4 for item in params) == 256
+
+
+def _copy_capsule(tmp_path: Path, packed: bytes) -> ReplayCapsule:
+    recorder = _record_copy(tmp_path, packed)
+    directory = recorder.output / recorder.launches[0]["directory"]
+    return ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 3, "role": "candidate"},
+                                            task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                            framework_version="hip"), verify_files=True)
+
+
+def _info(capsule: ReplayCapsule):
+    return codeobject.kernels(capsule.resolve(capsule.code_object.path).read_bytes())[capsule.code_object.kernel_name]
+
+
+def test_an_interior_pointer_is_its_address_into_the_whole_allocation(tmp_path):
+    capsule = _copy_capsule(tmp_path, _copy_buffer(destination=_DESTINATION + 4))
+    config = volta_adapter.launch_config(capsule, _info(capsule), {f"a{_DESTINATION:x}": True})
+    source, destination = config["arrays"]
+    # The whole 16-byte allocation is the array, so an access before the pointer is still inside it.
+    assert (destination["kind"], destination["base"], destination["shape"]) == ("out", "0x20000", [4])
+    assert config["params"][0] == {"ptr": source["name"]}
+    assert config["params"][1:3] == [{"int": 0x20004}, {"int": 0}]
+
+
+def test_pointers_into_one_allocation_reach_one_array(tmp_path):
+    capsule = _copy_capsule(tmp_path, _copy_buffer(destination=_SOURCE + 8))
+    config = volta_adapter.launch_config(capsule, _info(capsule), {f"a{_SOURCE:x}": True})
+    (array,) = config["arrays"]
+    assert (array["kind"], array["base"], array["shape"]) == ("out", "0x10000", [4])
+    assert config["params"][0] == {"ptr": array["name"]}
+    assert config["params"][1:3] == [{"int": 0x10008}, {"int": 0}]
+
+
+def test_launches_are_the_same_for_volta_only_when_their_descriptions_are(tmp_path):
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path), verify_files=True)
+    config = volta_adapter.launch_config(capsule, _info(capsule), {f"a{_DESTINATION:x}": True})
+    key = volta_adapter.launch_key(capsule.code_object.sha256, config)
+    assert volta_adapter.launch_key(capsule.code_object.sha256, json.loads(json.dumps(config))) == key
+    other = json.loads(json.dumps(config))
+    other["arrays"][0]["contents"][0] += 1  # the same arguments over other input values
+    assert volta_adapter.launch_key(capsule.code_object.sha256, other) != key
+    assert volta_adapter.launch_key("0" * 64, config) != key
 
 
 def test_a_launch_whose_arguments_disagree_with_the_kernel_is_not_described(tmp_path):

@@ -28,10 +28,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   metadata, so rocJITsu now replays them as it replays Triton and Gluon
   launches. The rocJITsu image moves to `rocm-systems` commit `32557c8c`: the
   race detector runs with register wait checking and LDS write-after-write
-  checking on, and reports races of direct-to-LDS loads. A replay now counts
-  when it ran the whole launch, whether or not its outputs matched the GPU's
-  bytes: in a trial run on MI355X, 27 of 28 replayed kernels that use MFMA
-  instructions had differing outputs and were recorded as unverified.
+  checking on, and reports races of direct-to-LDS loads. A replay still
+  counts only when it reproduced every output byte the GPU wrote. One whose
+  outputs differ is unverified, and the races it reports are listed in the
+  record but do not block: in a trial run on MI355X, 27 of 28 replayed
+  kernels that use MFMA instructions had differing outputs.
   `volta` (new, on by default) symbolically executes each distinct captured
   launch's ISA and reports LDS races, barrier-epoch violations, reads of a
   register with a load pending, and out-of-bounds LDS and global accesses.

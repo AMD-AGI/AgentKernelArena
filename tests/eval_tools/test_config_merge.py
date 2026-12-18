@@ -321,3 +321,17 @@ def test_activating_dormant_adapter_applies_the_run_deadline():
     assert merge_task_tool_config(EvalToolsConfig.disabled(), task).enabled == ()
     with pytest.raises(ValueError, match="must be in"):
         merge_task_tool_config(_run_config(), task)
+
+
+@pytest.mark.parametrize("budget", [0, -5, True, "900", 9.5, 10**9])
+def test_volta_analysis_budget_must_be_a_positive_integer(budget):
+    with pytest.raises(ValueError, match="analysis_budget_s"):
+        merge_task_tool_config(EvalToolsConfig.disabled(), {
+            "evaluation_tools": {"tools": {"volta": {"options": {"analysis_budget_s": budget}}}},
+        })
+
+
+def test_volta_analysis_budget_accepts_a_positive_integer():
+    merge_task_tool_config(EvalToolsConfig.disabled(), {
+        "evaluation_tools": {"tools": {"volta": {"options": {"analysis_budget_s": 600}}}},
+    })

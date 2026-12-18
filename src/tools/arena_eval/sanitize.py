@@ -982,8 +982,12 @@ def capture(contract, role: str) -> dict:
         raise evaluate.ActionFailure(f"Capture does not support {language}", "unsupported")
     device = evaluate._device()
     case = smallest_case(contract)
+    # ``skipped``: what no analysis covers. ``replay_skipped``: launches the
+    # HIP-runtime recorder could not record; their code objects are still
+    # listed from the extension, assembly or module loads, so only the
+    # launch replays (rocJITsu, Volta) miss them, not Waitcheck.
     manifest = {"schema_version": CAPTURE_SCHEMA, "role": role, "language": language, "case": case.case_id,
-                "seed": case.seeds[0], "code_objects": [], "launches": [], "skipped": []}
+                "seed": case.seeds[0], "code_objects": [], "launches": [], "skipped": [], "replay_skipped": []}
     # The recording hooks go in before the integrity snapshot that _load_role
     # takes and stay until after its last check, so the evaluator's bindings
     # are identical at every comparison.
@@ -1004,7 +1008,7 @@ def capture(contract, role: str) -> dict:
             try:
                 runtime.install()
             except (OSError, RuntimeError, AttributeError) as exc:
-                manifest["skipped"].append(f"launch recording unavailable: {exc}")
+                manifest["replay_skipped"].append(f"launch recording unavailable: {exc}")
         if language == "flydsl":
             previous_profile = sys.getprofile()
             sys.setprofile(_flydsl_observer(observed))
@@ -1056,7 +1060,7 @@ def capture(contract, role: str) -> dict:
                     path.write_bytes(data)
                     manifest["code_objects"].append({"code_object": path.name, "sha256": digest, "kernels": None})
             manifest["launches"] = runtime.launches
-            manifest["skipped"].extend(runtime.skipped)
+            manifest["replay_skipped"].extend(runtime.skipped)
         if check is not None:
             check("sanitize")
     finally:
@@ -1074,7 +1078,7 @@ def capture(contract, role: str) -> dict:
             sys.setprofile(previous_profile)
     (output / "capture.json").write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
     metadata = {"code_objects": len(manifest["code_objects"]), "launches": len(manifest["launches"]),
-                "skipped": manifest["skipped"][:8]}
+                "skipped": manifest["skipped"][:8], "replay_skipped": manifest["replay_skipped"][:8]}
     return _report(role, "PASS", [case.identity() | {"status": "PASS"}], "capture", metadata)
 
 

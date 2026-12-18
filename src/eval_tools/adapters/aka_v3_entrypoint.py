@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -45,6 +46,32 @@ INDEX_SCHEMA = 1
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run_bounded(argv: Sequence[str], *, timeout: float, **kwargs) -> tuple[int | None, str, str]:
+    """Run ``argv`` in its own process group; on timeout the whole group is killed and the return code is None.
+
+    A replay or capture starts helpers of its own (the race detector, the
+    native launcher, compilers); killing only the direct child would leave
+    them running on the GPU after the tool gave up on them.
+    """
+    process = subprocess.Popen(list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               start_new_session=True, **kwargs)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        return process.returncode, stdout, stderr
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:  # a helper left the group and holds the pipes
+            process.kill()
+            process.wait()
+            stdout, stderr = "", ""
+        return None, stdout or "", (stderr or "") + f"\ntimed out after {timeout:.0f} s; the process group was killed"
 
 
 def _recorder_library(output: Path) -> tuple[Path | None, str]:
@@ -79,17 +106,19 @@ def _capture(args, output: Path) -> tuple[dict | None, str | None]:
         env["AKA_LAUNCH_RECORDER"] = str(library)
     else:
         (output / "launch-recorder.log").write_text(problem, encoding="utf-8")
-    completed = subprocess.run(
+    returncode, stdout, stderr = run_bounded(
         [args.python, "-m", "_aka_eval.evaluate", args.role, "sanitize", "capture"],
-        cwd=args.workspace, env=env, capture_output=True, text=True, timeout=args.capture_timeout, check=False)
-    (output / "capture.stdout.log").write_text(completed.stdout, encoding="utf-8")
-    (output / "capture.stderr.log").write_text(completed.stderr, encoding="utf-8")
+        cwd=args.workspace, env=env, timeout=args.capture_timeout)
+    (output / "capture.stdout.log").write_text(stdout, encoding="utf-8")
+    (output / "capture.stderr.log").write_text(stderr, encoding="utf-8")
+    if returncode is None:
+        return None, f"capture failed: timed out after {args.capture_timeout:.0f} s"
     report = None
-    for line in completed.stdout.splitlines():
+    for line in stdout.splitlines():
         if line.startswith("ARENA_EVAL_RESULT="):
             report = json.loads(line[len("ARENA_EVAL_RESULT="):])
-    if completed.returncode != 0 or not report or report.get("status") != "PASS":
-        reason = (report or {}).get("reason") or completed.stderr[-2000:] or f"rc={completed.returncode}"
+    if returncode != 0 or not report or report.get("status") != "PASS":
+        reason = (report or {}).get("reason") or stderr[-2000:] or f"rc={returncode}"
         return None, f"capture failed: {reason}"
     from src.eval_tools.adapters.aka_v3_capsules import load_manifest
 
@@ -130,17 +159,17 @@ def _waitcheck(args, output: Path, manifest: dict) -> list[dict]:
         for record in selected:
             log = output / "kernels" / f"{number:02d}-{len(entries):03d}.log"
             log.parent.mkdir(parents=True, exist_ok=True)
-            completed = subprocess.run(
+            returncode, stdout, stderr = run_bounded(
                 [args.python, "-I", str(_ADAPTERS / "waitcheck_entrypoint.py"), "--waitcheck", str(args.waitcheck),
                  "--capi-wrapper", str(args.capi_wrapper), "--code-object", str(code_object),
                  "--expected-sha256", item["sha256"], "--target", args.target,
                  "--expected-kernel", str(record["kernel_name"]), "--kernel-entry", str(record["kernel_entry"])],
-                capture_output=True, text=True, check=False, timeout=args.kernel_timeout)
-            log.write_text(completed.stdout + ("\n" + completed.stderr if completed.stderr else ""), encoding="utf-8")
+                timeout=args.kernel_timeout)
+            log.write_text(stdout + ("\n" + stderr if stderr else ""), encoding="utf-8")
             entries.append({"code_object": item["code_object"], "code_object_sha256": item["sha256"],
                             "kernel_name": record["kernel_name"], "kernel_entry": record["kernel_entry"],
                             "kernels_in_code_object": len(inventory),
-                            "returncode": completed.returncode, "log": log.relative_to(output).as_posix()})
+                            "returncode": returncode, "log": log.relative_to(output).as_posix()})
     return entries
 
 
@@ -201,18 +230,13 @@ def _rocjitsu(args, output: Path, manifest: dict) -> list[dict]:
         config = replay_dir / "rocjitsu-config.json"
         config.write_text(json.dumps(race_config(args.config, report_dir), indent=1), encoding="utf-8")
         started = time.monotonic()
-        try:
-            completed = subprocess.run(
-                [args.python, "-I", str(_ADAPTERS / "rocjitsu_replay_entrypoint.py"), "--capsule", str(capsule),
-                 "--output-dir", str(replay_dir / "launcher"), "--rocjitsu", str(args.rocjitsu), "--config",
-                 str(config), "--hipcc", args.hipcc, "--expected-adapter", adapter, "--expected-arch",
-                 args.target, "--expected-kernel", launch["kernel_name"], "--expected-capsule-sha256",
-                 _sha256(capsule)],
-                capture_output=True, text=True, check=False, timeout=min(args.kernel_timeout, remaining))
-            returncode, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
-        except subprocess.TimeoutExpired as error:
-            returncode, stdout = None, error.stdout if isinstance(error.stdout, str) else ""
-            stderr = f"replay timed out after {min(args.kernel_timeout, remaining):.0f} s"
+        returncode, stdout, stderr = run_bounded(
+            [args.python, "-I", str(_ADAPTERS / "rocjitsu_replay_entrypoint.py"), "--capsule", str(capsule),
+             "--output-dir", str(replay_dir / "launcher"), "--rocjitsu", str(args.rocjitsu), "--config",
+             str(config), "--hipcc", args.hipcc, "--expected-adapter", adapter, "--expected-arch",
+             args.target, "--expected-kernel", launch["kernel_name"], "--expected-capsule-sha256",
+             _sha256(capsule)],
+            timeout=min(args.kernel_timeout, remaining))
         log = replay_dir / "replay.log"
         log.write_text(stdout + "\n" + stderr, encoding="utf-8")
         race_log = report_dir / "race.log"
@@ -238,10 +262,20 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         except Exception as error:
             entries.append({**entry, "error": f"capsule: {type(error).__name__}: {error}"[:2000]})
             continue
-        # Volta's verdict depends on the code, the geometry and the arguments,
-        # not on the data, so a repeated launch is analysed once.
-        key = (capsule.code_object.sha256, capsule.code_object.kernel_name, capsule.launch,
-               tuple((arg.kind, arg.bytes_hex, arg.value) for arg in capsule.abi))
+        directory = output / "volta" / launch["directory"]
+        try:
+            data = capsule.resolve(capsule.code_object.path).read_bytes()
+            info = codeobject.kernels(data)[capsule.code_object.kernel_name]
+            record = json.loads((capsule_path.parent / "launch.json").read_text(encoding="utf-8"))
+            changed = {item["id"]: bool(item.get("changed", True)) for item in record.get("allocations", [])}
+            description = volta.launch_config(capsule, info, changed)
+        except Exception as error:
+            entries.append({**entry, "error": f"volta input: {type(error).__name__}: {error}"[:2000]})
+            continue
+        # Volta's verdict depends on the code and on everything the launch
+        # description gives it (geometry, arguments, layout and the contents
+        # of small input arrays), so only an identical launch is analysed once.
+        key = volta.launch_key(capsule.code_object.sha256, description)
         if key in seen:
             continue
         seen.add(key)
@@ -252,13 +286,8 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         if time.monotonic() > deadline - 10:
             entries.append({**entry, "error": "not analysed: the analysis budget ran out"})
             continue
-        directory = output / "volta" / launch["directory"]
         try:
-            data = capsule.resolve(capsule.code_object.path).read_bytes()
-            info = codeobject.kernels(data)[capsule.code_object.kernel_name]
-            record = json.loads((capsule_path.parent / "launch.json").read_text(encoding="utf-8"))
-            changed = {item["id"]: bool(item.get("changed", True)) for item in record.get("allocations", [])}
-            isa, config = volta.write_inputs(capsule, info, changed, directory)
+            isa, config = volta.write_inputs(capsule, description, directory)
         except Exception as error:
             entries.append({**entry, "error": f"volta input: {type(error).__name__}: {error}"[:2000]})
             continue
@@ -313,6 +342,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         index["language"] = manifest.get("language")
         index["skipped"] = list(manifest.get("skipped") or [])
+        if args.tool != "waitcheck":
+            # Waitcheck reads code objects, not launches: an unrecorded launch
+            # leaves only the replays short.
+            index["skipped"] += list(manifest.get("replay_skipped") or [])
         analyse = {"waitcheck": _waitcheck, "rocjitsu": _rocjitsu, "volta": _volta}[args.tool]
         index["entries"] = analyse(args, output, manifest)
         if args.tool == "volta":

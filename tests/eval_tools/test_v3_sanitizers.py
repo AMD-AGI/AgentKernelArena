@@ -736,25 +736,30 @@ def _rocjitsu_artifacts(tmp_path: Path, *, replay: str):
     return context
 
 
-def test_rocjitsu_v3_reports_a_race_from_a_replay_that_ran_the_whole_launch(tmp_path):
+def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(tmp_path):
     exact = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "pass", replay="pass"), execution())
     assert exact.finding == FindingStatus.FOUND and exact.findings[0].kind == "lds-race"
     assert exact.metadata["replay_outputs"] == {"exact": 1, "differs": 0, "incomplete": 0}
-    # Outputs that differ from the GPU's (emulated matrix instructions need not
-    # round like the hardware) still come from the launch the GPU ran.
+    assert exact.metadata["unattested_races"] == []
+    # A replay whose outputs differ from the GPU's took another path somewhere;
+    # its race is kept as a signal, not reported as a finding.
     differs = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "differs", replay="differs"), execution())
-    assert differs.finding == FindingStatus.FOUND
+    assert differs.finding == FindingStatus.INCONCLUSIVE and not differs.findings
+    assert "rocjitsu_v3_race_on_differing_replay" in differs.summary
     assert differs.metadata["replay_outputs"] == {"exact": 0, "differs": 1, "incomplete": 0}
+    assert differs.metadata["unattested_races"] == ["launch-00 copy_kernel: lds-race wave=0,lane=0"]
     # A replay that stopped before the launch completed is not evidence either way.
     crashed = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "crashed", replay="crashed"), execution())
     assert crashed.finding == FindingStatus.INCONCLUSIVE
     assert "rocjitsu_v3_race_on_unattested_replay" in crashed.summary
 
 
-def test_rocjitsu_v3_is_clean_on_a_completed_replay_with_differing_outputs(tmp_path):
+def test_rocjitsu_v3_is_unverified_on_a_replay_with_differing_outputs(tmp_path):
     context = _rocjitsu_artifacts(tmp_path, replay="differs")
     (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text('[rocjitsu] Kernel dispatch: "copy_kernel"\n')
-    assert get_plugin("rocjitsu").parse(context, execution()).finding == FindingStatus.CLEAN
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE
+    assert "rocjitsu_v3_replay_output_differs" in result.summary
 
 
 def test_code_object_target_reads_the_elf_header():
@@ -781,6 +786,57 @@ def test_race_config_enables_the_race_plugin_and_keeps_the_base_settings(tmp_pat
     assert config["arch"] == "gfx950" and config["wait_checking"] == "on" and config["require_all_plugins"] is True
     assert config["plugins"] == {"throughput": {}, "race": {"trace_context": 64, "lds_waw": True}}
     assert config["sinks"] == {"types": ["stderr", "file"], "dir": str(tmp_path / "reports")}
+
+
+@pytest.mark.parametrize("tool,expected", [
+    ("waitcheck", ["no code object"]),
+    ("rocjitsu", ["no code object", "a launch was not recorded"]),
+    ("volta", ["no code object", "a launch was not recorded"]),
+])
+def test_an_unrecorded_launch_leaves_only_the_replays_short(tmp_path, monkeypatch, tool, expected):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    manifest = {"language": "hip", "code_objects": [], "launches": [], "skipped": ["no code object"],
+                "replay_skipped": ["a launch was not recorded"]}
+    monkeypatch.setattr(aka_v3_entrypoint, "_capture", lambda args, output: (manifest, None))
+    for name in ("_waitcheck", "_rocjitsu", "_volta"):
+        monkeypatch.setattr(aka_v3_entrypoint, name, lambda args, output, manifest: [])
+    monkeypatch.setattr("src.eval_tools.adapters.volta.describe", lambda binary: "volta")
+    assert aka_v3_entrypoint.main([tool, "--workspace", str(tmp_path), "--role", "candidate",
+                                   "--output-dir", str(tmp_path / "out")]) == 0
+    assert json.loads((tmp_path / "out" / "index.json").read_text())["skipped"] == expected
+
+
+def test_a_timed_out_helper_is_killed_with_everything_it_started(tmp_path):
+    import os
+    import sys
+    import time
+
+    from src.eval_tools.adapters.aka_v3_entrypoint import run_bounded
+
+    marker = tmp_path / "grandchild.pid"
+    script = ("import subprocess, sys, time; "
+              f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+              f"open({str(marker)!r}, 'w').write(str(child.pid)); time.sleep(60)")
+    started = time.monotonic()
+    returncode, _, stderr = run_bounded([sys.executable, "-c", script], timeout=2)
+    assert returncode is None and "process group was killed" in stderr and time.monotonic() - started < 30
+    grandchild = int(marker.read_text())
+
+    def alive() -> bool:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            return False
+        stat = Path(f"/proc/{grandchild}/stat")  # a killed orphan nobody reaped yet is a zombie
+        return not (stat.is_file() and stat.read_text().rpartition(")")[2].split()[0] == "Z")
+
+    for _ in range(50):
+        if not alive():
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the helper's own child outlived the timeout")
 
 
 def _hip_rocjitsu_artifacts(tmp_path: Path, *, adapter: str = "hip_launch", entry_adapter: str | None = None):

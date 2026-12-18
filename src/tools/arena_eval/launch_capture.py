@@ -29,6 +29,7 @@ import ctypes
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 
 from . import codeobject
@@ -100,7 +101,10 @@ class LaunchRecorder:
         self.module_objects: dict[str, bytes] = {}   # SHA256 -> code object of a recorded module launch
         self.bytes = 0
         self.active = False
-        self._pending: dict | None = None
+        # The launch each thread has between its two callbacks; one lock
+        # serialises the bookkeeping, since HIP calls arrive on any thread.
+        self._inflight: dict[int, dict] = {}
+        self._lock = threading.RLock()
         self._kernels: dict[str, tuple[bytes, codeobject.KernelInfo]] = {}
         self._hip = None
         self._lib = None
@@ -234,6 +238,40 @@ class LaunchRecorder:
         return {"api": api, "data": data, "info": info, "dims": dims, "shared": shared, "arguments": arguments,
                 "allocations": allocations, "before": before, "total": total}
 
+    def _enter(self, name: str, begin) -> dict:
+        """Start recording a launch on this thread; ``begin()`` snapshots the memory it can reach.
+
+        The snapshot after a launch would include whatever a concurrent launch
+        wrote, so launches from different threads are recorded only one at a
+        time: a launch that starts while another thread's is in flight is not
+        recorded, and neither is the one in flight.
+        """
+        thread = threading.get_ident()
+        with self._lock:
+            self._inflight.pop(thread, None)
+            others = [pending for owner, pending in self._inflight.items() if owner != thread]
+            if others:
+                for pending in others:
+                    pending.setdefault("tainted", f"{name} was launched on another thread while it ran")
+                raise CaptureSkip(f"{name}: launched while another thread's launch was in flight")
+            pending = begin()
+            self._inflight[thread] = pending
+            return pending
+
+    def _leave(self, failure: str = "") -> None:
+        """Finish this thread's launch, if it is being recorded: ``failure`` says why the launch failed."""
+        with self._lock:
+            pending = self._inflight.pop(threading.get_ident(), None)
+            if pending is None:
+                return
+            name = pending["info"].name
+            if pending.get("tainted"):
+                self.skipped.append(f"{name}: {pending['tainted']}")
+            elif failure:
+                self.skipped.append(f"{name}: {failure}")
+            else:
+                self._finish(pending)
+
     def _finish(self, pending: dict) -> None:
         self._sync()
         after = {key: self._read(base, size) for key, (base, size) in pending["allocations"].items()}
@@ -295,13 +333,8 @@ class LaunchRecorder:
     def _on_launch(self, phase, api, function, dims, shared, stream, args, extra, status, caller):
         try:
             if phase == 1:
-                pending, self._pending = self._pending, None
-                if pending is not None and status == 0:
-                    self._finish(pending)
-                elif pending is not None:
-                    self.skipped.append(f"{pending['info'].name}: the launch failed with hipError {status}")
+                self._leave(f"the launch failed with hipError {status}" if status else "")
                 return
-            self._pending = None
             if not self.active:
                 return
             if api == 0:
@@ -314,8 +347,8 @@ class LaunchRecorder:
                 data, info = self._module_kernel(function or 0)
                 self.module_objects.setdefault(hashlib.sha256(data).hexdigest(), data)
             grid, block = self._geometry(api, dims)
-            self._pending = self._begin(_APIS[api], data, info, (grid, block), int(shared),
-                                        self._values(info, args, extra))
+            values = self._values(info, args, extra)
+            self._enter(info.name, lambda: self._begin(_APIS[api], data, info, (grid, block), int(shared), values))
         except CaptureSkip as exc:
             self.skipped.append(str(exc))
         except Exception as exc:  # a recording failure must never break the role's launch
@@ -333,16 +366,22 @@ class LaunchRecorder:
             info = codeobject.kernels(data).get(symbol)
             if info is None:
                 raise CaptureSkip(f"{symbol} is not described by its code object's metadata")
-            pending = self._begin("aka_asm", data, info, (tuple(grid), tuple(block)), shared_bytes,
-                                  _from_buffer(info.explicit, packed))
+            values = _from_buffer(info.explicit, packed)
+            pending = self._enter(info.name, lambda: self._begin("aka_asm", data, info, (tuple(grid), tuple(block)),
+                                                                 shared_bytes, values))
         except CaptureSkip as exc:
             self.skipped.append(str(exc))
         except Exception as exc:
             self.skipped.append(f"recorder error: {type(exc).__name__}: {exc}"[:400])
-        result = run()
+        try:
+            result = run()
+        except BaseException as exc:
+            if pending is not None:
+                self._leave(f"the launch raised {type(exc).__name__}")
+            raise
         if pending is not None:
             try:
-                self._finish(pending)
+                self._leave()
             except Exception as exc:
                 self.skipped.append(f"recorder error: {type(exc).__name__}: {exc}"[:400])
         return result

@@ -556,6 +556,12 @@ def test_rocjitsu_positive_control_needs_both_races_and_both_clean_twins(tmp_pat
     _, run_step = _rocjitsu_probe({"racy": _LDS_RACE, "dma_racy": _DMA_RACE, "dma_safe": _DMA_RACE})
     monkeypatch.setattr(worker, "_run_probe_step", run_step)
     assert worker._rocjitsu_positive(evidence, tmp_path / "probes", tmp_path, tmp_path / "a3")["passed"] is False
+    # So is a register wait hazard on one: the gate blocks on every kind of report.
+    _, run_step = _rocjitsu_probe({"racy": _LDS_RACE, "dma_racy": _DMA_RACE,
+                                   "safe": _LDS_RACE.replace("type=LDS", "type=VGPR")})
+    monkeypatch.setattr(worker, "_run_probe_step", run_step)
+    result = worker._rocjitsu_positive(evidence, tmp_path / "probes", tmp_path, tmp_path / "a4")
+    assert result["passed"] is False and result["controls"]["safe"] == {**result["controls"]["safe"], "reports": 1}
 
 
 def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path, monkeypatch) -> None:
@@ -592,3 +598,9 @@ def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path
     monkeypatch.setattr(volta, "run", lambda *a, **k: volta.VoltaRun(0, volta_log()[0], 1 << 30, 0.5))
     assert worker._volta_positive({"volta_binary": "/opt/volta/bin/volta"}, tmp_path / "probes", tmp_path,
                                   tmp_path / "a2")["passed"] is False
+
+
+def test_a_probe_step_past_the_controls_budget_is_not_run(tmp_path: Path) -> None:
+    step = worker._run_probe_step("late", ["true"], cwd=tmp_path, environment={}, artifact_dir=tmp_path / "a",
+                                  deadline=worker.time.monotonic() + 1)
+    assert step["returncode"] is None and step["timed_out"] is True and "budget ran out" in step["_stderr"]
