@@ -40,7 +40,7 @@ from typing import Any, Mapping, Sequence
 
 from .replay_capsule import ReplayCapsule
 
-ARRAY_ALIGNMENT = 0x10000
+ARRAY_ALIGNMENT = 1 << 32
 # Concrete values are given for small input arrays, so loaded indices and
 # offsets stay concrete instead of making every dependent access symbolic.
 CONTENTS_LIMIT_WORDS = 1 << 16
@@ -134,13 +134,14 @@ def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
         text = _run_tool(_tool("llvm-objdump"), "-d", "-z", mcpu, str(path), deadline=deadline)
         rodata = _run_tool(_tool("llvm-objdump"), "-d", "-j", ".rodata", mcpu, str(path), deadline=deadline)
     lines = [f'\t.amdgcn_target "{target}"', "\t.text"]
+    functions: list[tuple[str, list[tuple[int, str]]]] = []
     for function in re.split(r"\n(?=[0-9a-f]{16} <)", text)[1:]:
         head, *body = function.strip("\n").splitlines()
         name_match = re.match(r"[0-9a-f]{16} <(.*)>:$", head)
         if name_match is None:
             raise VoltaInputError(f"cannot read the disassembly heading {head!r}")
         name = name_match[1]
-        instructions, targets = [], set()
+        instructions = []
         for line in body:
             if not line.strip():
                 continue
@@ -149,17 +150,34 @@ def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
             found = _INSTRUCTION.match(line)
             if found is None:
                 raise VoltaInputError(f"{name}: cannot read the disassembly line {line.strip()!r}")
-            address, instruction = int(found[2], 16), found[1]
+            instructions.append((int(found[2], 16), found[1]))
+        functions.append((name, instructions))
+    # A branch or call may land in another function (a device function the
+    # kernel calls): its label is defined there, or the target is its symbol.
+    owner = {address: name for name, instructions in functions for address, _ in instructions}
+    entries = {instructions[0][0]: name for name, instructions in functions if instructions}
+    targets: dict[str, set[int]] = {name: set() for name, _ in functions}
+    rewritten = []
+    for name, instructions in functions:
+        body = []
+        for address, instruction in instructions:
             branch = _BRANCH.match(instruction)
             if branch is not None:
                 offset = int(branch[2])
                 target_address = address + 4 + 4 * (offset - (0x10000 if offset >= 0x8000 else 0))
-                targets.add(target_address)
-                instruction = f"{branch[1]} .L{name}_{target_address:x}"
-            instructions.append((address, instruction))
+                if branch[1].startswith("s_call") and target_address in entries:
+                    label = entries[target_address]
+                else:
+                    holder = owner.get(target_address, name)
+                    targets[holder].add(target_address)
+                    label = f".L{holder}_{target_address:x}"
+                instruction = f"{branch[1]} {label}"
+            body.append((address, instruction))
+        rewritten.append((name, body))
+    for name, body in rewritten:
         lines += [f"\t.globl {name}", f"\t.type {name},@function", f"{name}:"]
-        for address, instruction in instructions:
-            if address in targets:
+        for address, instruction in body:
+            if address in targets[name]:
                 lines.append(f".L{name}_{address:x}:")
             lines.append(f"\t{instruction}")
         lines.append(f".Lfunc_end_{name}:")
@@ -222,9 +240,10 @@ def kernel_arguments(info: Any, grid: Sequence[int], block: Sequence[int], dynam
 def lay_out(arrays: Sequence[Mapping[str, Any]], offsets: Sequence[int] | None = None) -> list[dict[str, Any]]:
     """``arrays`` with bases: each in the first alignment block past the one before, at its offset in it.
 
-    ``offsets`` are the low bits of each array's captured device address, so
-    a kernel that branches on a pointer's alignment (up to the 64 KiB block)
-    takes the path it took on the GPU.
+    ``offsets`` are the low 32 bits of each array's captured device address,
+    so a kernel that branches on a pointer's alignment (up to 4 GiB) takes
+    the path it took on the GPU, and an access past an array's end stays
+    outside every array up to the next block.
     """
     laid_out, block = [], ARRAY_ALIGNMENT
     for array, offset in zip(arrays, offsets or [0] * len(arrays)):
@@ -260,7 +279,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
     ``changed`` says, per allocation, whether the launch wrote it on the GPU:
     a written allocation is an output array, the others are inputs. Arrays
     are 32-bit words: the capture does not record element types. Each array's
-    base keeps the low 16 bits of the address the capture read it from.
+    base keeps the low 32 bits of the address the capture read it from.
     """
     explicit = info.explicit
     if len(explicit) != len(capsule.abi):

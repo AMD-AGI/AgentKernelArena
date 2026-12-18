@@ -148,6 +148,23 @@ def _output_dir(context: ToolContext, tool: str) -> Path:
     return Path(context.artifact_dir) / f"v3-{tool}"
 
 
+def capsule_mismatch(output: Path, entry: dict, capsule: ReplayCapsule) -> str:
+    """Why ``capsule`` is not the capsule of the entry's own captured launch, or an empty string when it is.
+
+    Launches of one code object differ in kernel, geometry, arguments and
+    memory, so the capsule must be the one built beside that launch's record
+    (its files resolve inside that directory) for the record's kernel and grid.
+    """
+    launch_dir = (output / "capture" / str(entry.get("directory", ""))).resolve()
+    if (output / str(entry.get("capsule", ""))).resolve() != launch_dir / "capsule.json":
+        return "the capsule is not the one built beside its launch's record"
+    record = json.loads((launch_dir / "launch.json").read_text(encoding="utf-8"))
+    if record.get("kernel_name") != capsule.code_object.kernel_name or \
+            [int(value) for value in record.get("grid") or ()] != list(capsule.launch.grid):
+        return "the capsule is not its launch's kernel and grid"
+    return ""
+
+
 def entrypoint_invocation(plugin, context: ToolContext, tool: str, extra: list[str]) -> ToolInvocation:
     output = _output_dir(context, tool)
     output.mkdir(parents=True, exist_ok=True)
@@ -265,6 +282,13 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
             continue
         if captured.get(entry["directory"]) != capsule.code_object.sha256:
             unverified.append(f"{entry['directory']}: capsule code object is not the captured one")
+            continue
+        try:
+            mismatch = capsule_mismatch(output, entry, capsule)
+        except (OSError, ValueError, TypeError) as error:
+            mismatch = f"the launch record cannot be read: {error}"
+        if mismatch:
+            unverified.append(f"{entry['directory']}: {mismatch}")
             continue
         log = (output / entry["log"]).read_text(encoding="utf-8", errors="replace")
         report = (output / entry["race_log"]).read_text(encoding="utf-8", errors="replace") \

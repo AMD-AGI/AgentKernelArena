@@ -6,6 +6,7 @@ Run with ``AKA_RUN_GPU_EVAL_TOOLS=1``.  rocJITsu additionally requires
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -63,7 +64,7 @@ def test_rocjitsu_safe_and_racy(tmp_path):
         done = run([binary_path, "--config", str(config), "--", str(probe), mode])
         assert done.returncode == 0, done.stderr[-2000:]
         assert f"{mode}_RUN_COMPLETED" in done.stdout + done.stderr
-        assert "ROCJITSU RACE DETECTION SUMMARY" in done.stdout + done.stderr
+        assert re.search(r'^\[rocjitsu\]\s+Kernel dispatch:\s+"lds_(?:dma_)?exchange<', done.stdout + done.stderr, re.M)
         race_log = (tmp_path / mode / "race.log").read_text() if (tmp_path / mode / "race.log").exists() else ""
         reports[mode] = parse_rocjitsu(done.stdout, done.stderr, 0, attested=True, report_text=race_log).findings
     assert reports["safe"] == () and reports["dma_safe"] == ()

@@ -64,7 +64,7 @@ from .base import (
     sidecar_path,
 )
 
-ARRAY_ALIGNMENT = 0x10000
+ARRAY_ALIGNMENT = 1 << 32
 _CHECK = re.compile(r"^  (\S.*?) \([^()\n]*\)\s+(PASS|FAIL|UNKNOWN)\n((?: {6}.*\n)*)", re.MULTILINE)
 _EVENT = re.compile(r"^\s+e\d+\s+(t\d+|async op \d+|generation \d+)\s+(.*)$")
 _CONFLICT = re.compile(r"MemoryConflict \{ kind: (\w+), location: ByteLocation \{ space: (\w+), addr: (\d+) \}")
@@ -189,12 +189,20 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
     if check is None:
         return (Verdict(rule, number, "unchecked", f"volta did not run its check of {check_name}"),)
     aborted = f"; the run aborted at {run.abort}" if run.abort else ""
+    # Where the run itself stopped on this rule's defect: a site of its own.
+    if rule == "lds_race":
+        stopped = run.abort if re.search(r": LDS race at ", run.abort) and not _LANES_WRITE_ONE_WORD.search(run.abort) \
+            else ""
+    else:
+        stopped = run.deadlock
+    also = (Verdict(rule, number, "rejected", stopped),) if stopped else ()
     status, witness = "", ""
     if check.status == "FAIL":
         if rule == "lds_race":
             read_writes = _distinct(conflict_text(*w) for w in check.witnesses if _WRITE_WRITE.match(w[0]) is None)
             if read_writes:
-                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text) for text in read_writes)
+                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text)
+                             for text in read_writes) + also
             if check.witnesses:
                 first = conflict_text(*check.witnesses[0])
                 status = "unchecked"
@@ -211,17 +219,13 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
                             f" is not separated from generation {violation[3]}")
                 texts.append(text + (": " + ", ".join(f"`{e}`" for e in events) if events else ""))
             if texts:
-                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text) for text in _distinct(texts))
+                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text)
+                             for text in _distinct(texts)) + also
             status, witness = "rejected", f"volta failed {check_name} without a witness"
         if status == "rejected":
-            return (Verdict(rule, number, status, witness + aborted, site=witness),)
-    if rule == "lds_race":
-        stopped = run.abort if re.search(r": LDS race at ", run.abort) and not _LANES_WRITE_ONE_WORD.search(run.abort) \
-            else ""
-    else:
-        stopped = run.deadlock
+            return (Verdict(rule, number, status, witness + aborted, site=witness),) + also
     if stopped:
-        return (Verdict(rule, number, "rejected", stopped),)
+        return also
     if status:
         return (Verdict(rule, number, status, witness + aborted),)
     if rule == "lds_race" and _LANES_WRITE_ONE_WORD.search(run.abort):
@@ -466,6 +470,13 @@ class VoltaPlugin:
             if captured.get(entry["directory"]) != capsule.code_object.sha256 or \
                     entry.get("code_object_sha256") != capsule.code_object.sha256:
                 unverified.append(f"{entry['directory']}: the analysed code object is not the captured one")
+                continue
+            try:
+                mismatch = v3_tools.capsule_mismatch(output, entry, capsule)
+            except (OSError, ValueError, TypeError) as error:
+                mismatch = f"the launch record cannot be read: {error}"
+            if mismatch:
+                unverified.append(f"{entry['directory']}: {mismatch}")
                 continue
             seconds += float(entry.get("seconds") or 0)
             kernel = capsule.code_object.kernel_name

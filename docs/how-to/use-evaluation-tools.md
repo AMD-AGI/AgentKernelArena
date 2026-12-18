@@ -121,7 +121,7 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   global address in either is named by its array and the offset into it,
   since absolute addresses move with the allocation layout (one outside
   every array is masked); each distinct conflict or epoch witness is a
-  finding of its own. One with neither (a page fault, an
+  finding of its own, and so is a deadlock the run stopped at. One with neither (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the
@@ -205,23 +205,27 @@ default per-tool deadline is 1200 seconds.
   from it (every kernel when a launch went through an API the recorder does
   not decode); a kernel its deadline left no time for is unverified. A
   launch of the role's that names no single module kernel (`hipGraphLaunch`,
-  the multi-device APIs) leaves every tool unverified, since its code may
-  be in a module no tool lists.
+  the multi-device APIs), or a module launch whose code object the recorder
+  cannot recover, leaves every tool unverified, since its code may be in a
+  module no tool lists.
 - Volta checks one workgroup of each launch. The capture records no element
   types, so each array is a whole allocation of 32-bit words: pointers into
   one allocation reach one array (an interior pointer is passed as its
   address), and an access past a tensor but inside its allocation is not out
-  of bounds there. Each array lies in its own 64 KiB blocks at the offset
-  its captured address had in one (the low 16 bits are kept), so a branch
-  on a pointer's alignment takes the GPU's path; the capture names each
-  allocation by its device address. A global address in a finding's
+  of bounds there. Each array lies in a 4 GiB block of its own at the
+  offset its captured address had in one (the low 32 bits are kept), so a
+  branch on a pointer's alignment takes the GPU's path, and an access past
+  an array's end reaches no other array; the capture names each allocation
+  by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
   lifetime), proves no rule; an allocation that is not whole 32-bit words is
   not described and stays unverified. The scoring process checks that the
   analysed capsule, assembly and launch description are the entry point's
-  files and recomputes the description from the capsule. Volta's AMD
+  files, that the capsule is the one built beside its launch's record (for
+  that record's kernel and grid; rocJITsu checks the same), and recomputes
+  the description from the capsule. Volta's AMD
   model has only input and output arrays; an allocation the launch changed is
   an output whose elements can be read only after the workgroup wrote them,
   so an in-place update stops the run, which is then unverified, as is any

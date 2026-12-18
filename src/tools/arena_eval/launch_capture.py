@@ -413,7 +413,12 @@ class LaunchRecorder:
             else:
                 if not self._ours_by_caller(caller):
                     return  # rocBLAS, hipBLASLt, MIOpen, ... launched on the role's behalf
-                data, info = self._module_kernel(function or 0)
+                try:
+                    data, info = self._module_kernel(function or 0)
+                except (CaptureSkip, codeobject.CodeObjectError) as exc:
+                    # Its code is in no list Waitcheck reads either.
+                    self.unidentified.append(f"{_APIS[api]}: a launch whose code object is not known ({exc})")
+                    raise CaptureSkip(str(exc)) from exc
                 digest = hashlib.sha256(data).hexdigest()
                 self.module_objects.setdefault(digest, data)
                 self.module_kernels.setdefault(digest, set()).add(info.name)

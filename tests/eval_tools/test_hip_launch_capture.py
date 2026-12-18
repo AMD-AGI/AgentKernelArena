@@ -348,6 +348,25 @@ def test_a_launch_through_an_api_that_is_not_recorded_is_listed(tmp_path, monkey
                                       "kernel)"])
 
 
+def test_a_module_launch_whose_code_object_is_unknown_leaves_every_tool_unverified(tmp_path, monkeypatch):
+    import src.tools.arena_eval.launch_capture as launch_capture
+
+    recorder = _FakeRecorder(tmp_path, {})
+    recorder.active = True
+    monkeypatch.setattr(launch_capture, "_library_of", lambda address: "/role/runtime.so" if address == 3 else "")
+
+    def unknown(function):
+        raise CaptureSkip("a module launch whose code object was loaded before recording began")
+
+    monkeypatch.setattr(recorder, "_module_kernel", unknown)
+    dims = (ctypes.c_uint * 6)()
+    recorder._on_launch(0, 1, 7, dims, 0, None, None, None, 0, 3)  # hipModuleLaunchKernel
+    recorder._on_launch(1, 1, 7, dims, 0, None, None, None, 0, 3)
+    assert recorder.unidentified == ["hipModuleLaunchKernel: a launch whose code object is not known (a module "
+                                     "launch whose code object was loaded before recording began)"]
+    assert recorder.launches == [] and len(recorder.skipped) == 1
+
+
 def test_the_code_object_of_an_unrecorded_module_launch_is_kept_for_waitcheck(tmp_path, monkeypatch):
     import src.tools.arena_eval.launch_capture as launch_capture
 

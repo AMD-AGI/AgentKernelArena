@@ -155,7 +155,7 @@ def test_a_defect_a_run_stopped_at_is_located_at_its_instruction():
 
 
 def test_reads_past_different_arrays_at_one_instruction_are_apart():
-    arrays = ((0x10000, 0x10010), (0x20000, 0x20010))
+    arrays = ((0x100100000, 0x100100010), (0x200200000, 0x200200010))  # each in its own 4 GiB block
 
     def location(address: int) -> str:
         log, code = volta_log(abort=f"wave 1 aborted at instruction 6: 4-byte read at {address:#x} is not an "
@@ -163,8 +163,8 @@ def test_reads_past_different_arrays_at_one_instruction_are_apart():
         (finding,) = judged_result(judge(read_log(log, code, arrays)), "k").findings
         return finding.location
 
-    assert location(0x10010) != location(0x20010)
-    assert location(0x20010).endswith("read at a1+0x10 is not an element of an input array")
+    assert location(0x100100010) != location(0x200200010)
+    assert location(0x200200010).endswith("read at a1+0x10 is not an element of an input array")
 
 
 def test_defects_at_one_instruction_number_on_different_resources_are_apart():
@@ -203,7 +203,7 @@ def test_an_unknown_conclusion_proves_nothing():
 @pytest.mark.parametrize("abort", [
     "wave 0 aborted at instruction 9: LDS access at 0x2 is misaligned or outside the 256-byte allocation",
     "wave 0 aborted at instruction 6: 4-byte write at 0x0 is not an element of an output array",
-    "wave 0 aborted at instruction 7: 4-byte read at 0x20000 is not an element of an input array",
+    "wave 0 aborted at instruction 7: 4-byte read at 0xff00 is not an element of an input array",  # before it
     "wave 0 aborted at instruction 3: unsupported instruction",
     "wave 0 aborted at instruction 10: LDS read at 0x100 of a word no wave has written",
 ])
@@ -231,6 +231,14 @@ def test_a_witness_line_is_counted_from_the_kernels_label():
     assert "line 448: ds_write_b32" in far.metadata["detail"]  # the detail keeps the analysed assembly's line
 
 
+def test_a_deadlock_is_a_finding_next_to_the_epoch_witnesses():
+    log, code = volta_log({"barrier epochs (named barriers)": _EPOCH}, deadlock=True)
+    locations = [item.location for item in judged_result(judge(read_log(log, code, ())), "k").findings
+                 if item.kind == "volta-barrier_epoch"]
+    # A baseline with only the epoch violation does not excuse the deadlock.
+    assert len(locations) == 2 and sum("deadlocked" in item for item in locations) == 1
+
+
 def test_a_run_without_a_conclusion_is_a_failure_and_a_contradiction_is_an_error():
     unsupported = read_log("error: unknown instruction v_foo\n", 1, ())
     assert unsupported.failure.startswith("unsupported: unknown instruction")
@@ -251,9 +259,10 @@ def test_a_hip_launch_is_described_as_the_hip_runtime_passes_it(tmp_path):
     config = volta_adapter.launch_config(capsule, info, {f"a{_SOURCE:x}": False, f"a{_DESTINATION:x}": True})
     assert config["kernel"] == "_Z4copyPKfPfiS_" and config["grid"] == [2, 1, 1] and config["block"] == [64, 1, 1]
     source, destination = config["arrays"]
-    assert (source["kind"], source["base"], source["shape"]) == ("in", "0x10000", [4])
+    # Each array keeps the low 32 bits of its captured address, in a 4 GiB block of its own.
+    assert (source["kind"], source["base"], source["shape"]) == ("in", "0x100100000", [4])
     assert source["contents"] == [0x03020100, 0x07060504, 0x0B0A0908, 0x0F0E0D0C]
-    assert (destination["kind"], destination["base"], "contents" in destination) == ("out", "0x20000", False)
+    assert (destination["kind"], destination["base"], "contents" in destination) == ("out", "0x200200000", False)
     params = config["params"]
     # 256 kernarg bytes: two pointers, the count, padding, a null pointer as two zero words, then the
     # hidden block counts (2, 1, 1), group sizes (64, 1, 1) packed in 16-bit halves and grid dims 3.
@@ -279,8 +288,9 @@ def _info(capsule: ReplayCapsule):
 def test_an_array_keeps_the_low_bits_of_its_captured_address():
     arrays = [{"name": "a0", "shape": [4]}, {"name": "a1", "shape": [0x8000]}]
     # A kernel that branches on a pointer's alignment takes the path it took on the GPU.
-    assert [item["base"] for item in volta_adapter.lay_out(arrays, [0x7F0000101100, 0xFF00])] == ["0x11100", "0x2ff00"]
-    assert volta_adapter._captured_offset("a7f0000101100") == 0x1100
+    assert [item["base"] for item in volta_adapter.lay_out(arrays, [0x7F0000101100, 0xFF00])] == \
+        ["0x100101100", "0x20000ff00"]
+    assert volta_adapter._captured_offset("a7f0000101100") == 0x101100
     with pytest.raises(volta_adapter.VoltaInputError, match="device address"):
         volta_adapter._captured_offset("buffer")
 
@@ -290,18 +300,18 @@ def test_an_interior_pointer_is_its_address_into_the_whole_allocation(tmp_path):
     config = volta_adapter.launch_config(capsule, _info(capsule), {f"a{_DESTINATION:x}": True})
     source, destination = config["arrays"]
     # The whole 16-byte allocation is the array, so an access before the pointer is still inside it.
-    assert (destination["kind"], destination["base"], destination["shape"]) == ("out", "0x20000", [4])
+    assert (destination["kind"], destination["base"], destination["shape"]) == ("out", "0x200200000", [4])
     assert config["params"][0] == {"ptr": source["name"]}
-    assert config["params"][1:3] == [{"int": 0x20004}, {"int": 0}]
+    assert config["params"][1:3] == [{"int": 0x200004}, {"int": 2}]
 
 
 def test_pointers_into_one_allocation_reach_one_array(tmp_path):
     capsule = _copy_capsule(tmp_path, _copy_buffer(destination=_SOURCE + 8))
     config = volta_adapter.launch_config(capsule, _info(capsule), {f"a{_SOURCE:x}": True})
     (array,) = config["arrays"]
-    assert (array["kind"], array["base"], array["shape"]) == ("out", "0x10000", [4])
+    assert (array["kind"], array["base"], array["shape"]) == ("out", "0x100100000", [4])
     assert config["params"][0] == {"ptr": array["name"]}
-    assert config["params"][1:3] == [{"int": 0x10008}, {"int": 0}]
+    assert config["params"][1:3] == [{"int": 0x100008}, {"int": 1}]
 
 
 def test_an_allocation_of_a_partial_word_is_not_described(tmp_path):
@@ -363,6 +373,37 @@ def test_volta_assembles_a_code_object_whose_metadata_names_no_target(monkeypatc
     source = volta_adapter.assembly(_ASM_CODE_OBJECTS[0].read_bytes())
     assert source.startswith('\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"')
     assert all("--mcpu=gfx950" in argv for argv in calls[1:])
+
+
+def test_a_call_into_another_function_names_that_function(monkeypatch):
+    disassembly = """
+kernel.co:\tfile format elf64-amdgpu
+
+Disassembly of section .text:
+
+0000000000001000 <helper>:
+\ts_nop 0                                                    // 000000001000: BF800000
+\ts_setpc_b64 s[30:31]                                      // 000000001004: BE801D1E
+
+0000000000001100 <kernel>:
+\ts_call_b64 s[30:31], 65471                                // 000000001100: BA9EFFBF
+\ts_cbranch_scc0 65matching                                 // 000000001104: BF840000
+"""
+    # The call's target is helper's entry (0x1104 - 4 * 65); the branch below goes to helper's second word.
+    disassembly = disassembly.replace("65471", str(0x10000 - (0x1104 - 0x1000) // 4))
+    disassembly = disassembly.replace("65matching", str(0x10000 - (0x1108 - 0x1004) // 4))
+
+    def run_tool(*argv, deadline=None):
+        if "--notes" in argv:
+            return "---\namdhsa.target: amdgcn-amd-amdhsa--gfx950\n...\n"
+        return disassembly if "-j" not in argv else ""
+
+    monkeypatch.setattr(volta_adapter, "_tool", lambda name: name)
+    monkeypatch.setattr(volta_adapter, "_run_tool", run_tool)
+    monkeypatch.setattr(volta_adapter, "_descriptors", lambda data: {})
+    source = volta_adapter.assembly(b"")
+    assert "\ts_call_b64 s[30:31], helper\n" in source
+    assert "\ts_cbranch_scc0 .Lhelper_1004\n" in source and ".Lhelper_1004:\n\ts_setpc_b64" in source
 
 
 def _entrypoint_args(tmp_path: Path, monkeypatch, launches: int, *, budget: float = 900):
@@ -512,6 +553,17 @@ def test_volta_reads_a_verdict_only_for_the_capsules_own_launch(tmp_path):
     (next((Path(context.artifact_dir) / "v3-volta" / "volta").iterdir()) / "kernel.s").write_text("changed\n")
     changed = get_plugin("volta").parse(context, execution())
     assert changed.finding == FindingStatus.INCONCLUSIVE and "the analysed isa changed" in changed.summary
+
+
+def test_volta_reads_a_verdict_only_for_its_own_launch_record(tmp_path):
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    context = _volta_artifacts(tmp_path, log, code)
+    record_path = next((Path(context.artifact_dir) / "v3-volta" / "capture").glob("*/launch.json"))
+    record = json.loads(record_path.read_text())
+    record["grid"] = [9, 1, 1]  # another launch of the same code object
+    record_path.write_text(json.dumps(record))
+    result = get_plugin("volta").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and "kernel and grid" in result.summary
 
 
 def test_volta_reads_the_launch_as_the_entry_point_described_it_again(tmp_path):

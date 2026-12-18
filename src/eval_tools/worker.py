@@ -577,7 +577,9 @@ def _rocjitsu_positive(
         controls[mode] = {
             "returncode": step.get("returncode"),
             "completed": f"{mode}_RUN_COMPLETED" in text,
-            "detector_ran": "ROCJITSU RACE DETECTION SUMMARY" in text,
+            # rocJITsu reports each dispatch it instruments (32557c8c prints no summary banner).
+            "detector_ran": re.search(r'^\[rocjitsu\]\s+Kernel dispatch:\s+"lds_(?:dma_)?exchange<', text, re.M)
+            is not None,
             "lds_reports": len(reports),
             "direct_to_lds_reports": sum("load into LDS" in report for report in reports),
             "reports": len(_race_reports(step, None)) if step else 0,
