@@ -727,6 +727,11 @@ def test_volta_is_clean_only_when_every_launch_was_proved(tmp_path):
     state = {"capability": {"effective": {"state": "ready"}}}
     assert not tool_evidence_allows_promotion(
         {"tool_evaluation": {**plan, "tools": {"volta": {**state, "result": timed_out.to_dict()}}}})
+    # A launch whose run at the captured addresses timed out has no confirmed verdict either.
+    unconfirmed = get_plugin("volta").parse(
+        _volta_artifacts(tmp_path / "unconfirmed", log, code, confirm=("", None, "timeout: volta ran 360 s")),
+        execution())
+    assert unconfirmed.finding == FindingStatus.INCONCLUSIVE and unconfirmed.execution == ExecutionStatus.TIMEOUT
     # A launch Volta could not describe is unverified without a timeout.
     other = get_plugin("volta").parse(
         _volta_artifacts(tmp_path / "other", "", None, failure="report: volta wrote more than 4096 bytes"), execution())

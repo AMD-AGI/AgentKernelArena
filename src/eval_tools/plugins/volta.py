@@ -758,26 +758,11 @@ class VoltaPlugin:
                 repeats += 1
         metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1), "repeated_launches": repeats}
-        # When no launch has a verdict because Volta ran out of time, the tool
-        # timed out: that blocks a baseline promotion, which a completed but
-        # inconclusive analysis does not.
-        timed_out = sum(1 for entry in index.get("entries", []) if "duplicate_of" not in entry and _ran_out(entry))
-        if timed_out and not parsed and not repeats:
-            execution = replace(execution, timed_out=True)
-            metadata["timed_out_launches"] = timed_out
+        # When time limits left no launch with a verdict (in both layouts), the
+        # tool timed out: that blocks a baseline promotion.
+        execution = v3_tools.with_timeout(execution, parsed, index.get("entries", []), metadata)
         return parsed_to_run_result(self.name, v3_tools.aggregate("volta", parsed, unverified), execution,
                                     metadata=metadata)
-
-
-def _ran_out(entry: dict) -> bool:
-    """Whether an index entry, one of its earlier runs or a confirming run stopped at a time limit."""
-    texts = [str(entry.get("error") or "")]
-    runs = [entry, *[item for item in entry.get("attempts") or [] if isinstance(item, dict)]]
-    for run in runs:
-        texts.append(str(run.get("failure") or ""))
-        if isinstance(run.get("confirm"), dict):
-            texts.append(str(run["confirm"].get("failure") or ""))
-    return any(text.startswith("timeout") or "analysis budget ran out" in text for text in texts)
 
 
 __all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "judge", "judged_result",

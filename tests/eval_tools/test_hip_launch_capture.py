@@ -243,6 +243,42 @@ def test_an_assembly_launch_while_the_role_loads_is_noted_like_a_warm_up_launch(
     assert len(manifest["launches"]) == 1
 
 
+@pytest.mark.parametrize("language", ["hip", "flydsl"])
+def test_a_runtime_launch_while_the_role_loads_is_noted_like_a_warm_up_launch(tmp_path, monkeypatch, language):
+    from types import SimpleNamespace
+
+    from src.tools.arena_eval import launch_capture, sanitize
+
+    recorders, during_load = [], []
+
+    class Recorder(_FakeRecorder):
+        def __init__(self, output, **limits):
+            super().__init__(tmp_path, {}, **limits)
+            recorders.append(self)
+
+        def install(self):
+            return None
+
+    def load_role(contract, role, *, enforce):
+        during_load.append(recorders[0].warmup)  # a module's import-time dispatch is noted, not dropped
+        return (lambda: None), {}, None
+
+    output = tmp_path / "out"
+    output.mkdir()
+    monkeypatch.setenv(sanitize.OUTPUT_ENV, str(output))
+    monkeypatch.setattr(sanitize, "_evaluate", lambda: SimpleNamespace(ActionFailure=RuntimeError, _device=lambda: None,
+                                                                 _report=lambda *args, **kwargs: {}))
+    monkeypatch.setattr(sanitize, "smallest_case",
+                        lambda contract: SimpleNamespace(case_id="c", seeds=[0], identity=lambda: {"case": "c"}))
+    monkeypatch.setattr(sanitize, "_device_arch", lambda: "gfx950")
+    monkeypatch.setattr(sanitize, "_load_role", load_role)
+    monkeypatch.setattr(sanitize, "_run_once", lambda contract, call, case, device: call())
+    monkeypatch.setattr(sanitize, "_flydsl_code_objects", lambda observed, output: [])
+    monkeypatch.setattr(launch_capture, "LaunchRecorder", Recorder)
+    sanitize.capture(SimpleNamespace(implementation=lambda role: SimpleNamespace(language=language)), "candidate")
+    assert during_load == [True] and recorders[0].warmup is False
+
+
 def test_a_kernel_launched_only_in_the_warm_up_call_is_noted(tmp_path):
     memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
     recorder = _FakeRecorder(tmp_path, memory)

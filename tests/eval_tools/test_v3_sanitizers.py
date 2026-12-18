@@ -718,6 +718,24 @@ def test_a_triton_bf16_scalar_becomes_the_payload_the_kernel_receives(tmp_path, 
     assert _scalar_bytes(scalar) == payload.to_bytes(2, "little")
 
 
+def test_a_triton_bf16_scalar_capsule_matches_its_launch_record(tmp_path):
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    path = directory / "launch.json"
+    record = json.loads(path.read_text())
+    record["signature"]["n"] = "bf16"
+    record["arguments"][2]["value"] = 1.5
+    path.write_text(json.dumps(record))
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    # Validation lowers the recorded number as the capsule builder did.
+    assert v3_tools._record_mismatch(directory, record, capsule) == ""
+    record["arguments"][2]["value"] = 2.5
+    assert "argument arg2" in v3_tools._record_mismatch(directory, record, capsule)
+
+
 def test_a_changed_captured_hsaco_is_rejected(tmp_path):
     directory = _launch_dir(tmp_path)
     (directory / "copy_kernel.hsaco").write_bytes(_hsaco(abi_version=4))
@@ -767,12 +785,12 @@ def _rocjitsu_artifacts(tmp_path: Path, *, replay: str):
                  "adapter=triton_aot arch=gfx950 kernel=copy_kernel",
                  *{"pass": ["AKA_REPLAY_RESULT pass"],
                    "differs": ["AKA_REPLAY_OUTPUT allocation=a2 bytes=16 differing=3", "AKA_REPLAY_RESULT differs"],
-                   "crashed": []}[replay]]
+                   "crashed": [], "timeout": []}[replay]]
     (output / "replay.log").write_text("\n".join(log_lines) + "\n")
     (output / "race.log").write_text(_RACE_REPORT)
     (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "entries": [{
         "directory": "launch-00", "kernel_name": "copy_kernel", "capsule": capsule.relative_to(output).as_posix(),
-        "capsule_sha256": capsule_sha, "returncode": {"pass": 0, "differs": 4, "crashed": 245}[replay],
+        "capsule_sha256": capsule_sha, "returncode": {"pass": 0, "differs": 4, "crashed": 245, "timeout": None}[replay],
         "log": "replay.log", "race_log": "race.log"}]}))
     return context
 
@@ -793,6 +811,32 @@ def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(t
     crashed = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "crashed", replay="crashed"), execution())
     assert crashed.finding == FindingStatus.INCONCLUSIVE
     assert "rocjitsu_v3_race_on_unattested_replay" in crashed.summary
+    assert crashed.execution == ExecutionStatus.COMPLETED
+
+
+def test_v3_replay_and_waitcheck_timeouts_are_timeouts_when_nothing_has_a_verdict(tmp_path):
+    # A replay killed at its deadline: no launch has a verdict, so the tool timed
+    # out, which blocks a baseline promotion (a completed inconclusive run does not).
+    timed_out = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "timeout", replay="timeout"),
+                                             execution())
+    assert timed_out.finding == FindingStatus.INCONCLUSIVE and timed_out.execution == ExecutionStatus.TIMEOUT
+    assert timed_out.metadata["timed_out_launches"] == 1
+    sha = "a" * 64
+    context = _waitcheck_artifacts(tmp_path / "waitcheck", [""], sha=sha)
+    index_path = Path(context.artifact_dir) / "v3-waitcheck" / "index.json"
+    index = json.loads(index_path.read_text())
+    index["entries"][0]["returncode"] = None
+    index_path.write_text(json.dumps(index))
+    waited = get_plugin("rocjitsu_waitcheck").parse(context, execution())
+    assert waited.finding == FindingStatus.INCONCLUSIVE and waited.execution == ExecutionStatus.TIMEOUT
+    # One kernel with a verdict: what timed out is unverified, the run completed.
+    context = _waitcheck_artifacts(tmp_path / "partial", [_waitcheck_payload(sha, "k"), ""], sha=sha)
+    index_path = Path(context.artifact_dir) / "v3-waitcheck" / "index.json"
+    index = json.loads(index_path.read_text())
+    index["entries"][1]["returncode"] = None
+    index_path.write_text(json.dumps(index))
+    partial = get_plugin("rocjitsu_waitcheck").parse(context, execution())
+    assert partial.finding == FindingStatus.INCONCLUSIVE and partial.execution == ExecutionStatus.COMPLETED
 
 
 @pytest.mark.parametrize("index, change, message", [

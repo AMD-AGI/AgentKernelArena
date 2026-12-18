@@ -216,8 +216,13 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
                 # itself there, and -0.0 is not +0.0.
                 value = source.get("value")
                 try:
-                    same = source.get("kind") == "value" and _scalar_bytes(replace(
-                        argument, value=int(value) if isinstance(value, bool) else value)) == _scalar_bytes(argument)
+                    value = int(value) if isinstance(value, bool) else value
+                    if argument.c_type == "bf16":  # recorded as a Python number, lowered as the capsule's was
+                        from ..adapters.triton_aot import bf16_payload
+
+                        value = bf16_payload(value, argument.index)
+                    same = source.get("kind") == "value" and \
+                        _scalar_bytes(replace(argument, value=value)) == _scalar_bytes(argument)
                 except (TypeError, ValueError, OverflowError, struct.error, CapsuleValidationError):
                     same = False
             if not same:
@@ -351,6 +356,38 @@ def aggregate(tool: str, parsed: list[ParseResult], unverified: list[str]) -> Pa
     return ParseResult(PASS, reason_code=f"{tool}_v3_clean", attested=True)
 
 
+def ran_out_of_time(entry: dict) -> bool:
+    """Whether an index entry's run stopped at a time limit, or was not run for lack of time.
+
+    A rocJITsu replay or Waitcheck run killed at its deadline has no return
+    code; a Volta run, an earlier attempt or a confirming run names the limit
+    in its failure.
+    """
+    if "returncode" in entry and entry["returncode"] is None and "failure" not in entry and "error" not in entry:
+        return True
+    texts = [str(entry.get("error") or "")]
+    for run in [entry, *[item for item in entry.get("attempts") or [] if isinstance(item, dict)]]:
+        texts.append(str(run.get("failure") or ""))
+        if isinstance(run.get("confirm"), dict):
+            texts.append(str(run["confirm"].get("failure") or ""))
+    return any(text.startswith("timeout") or "budget ran out" in text or "deadline was reached" in text
+               for text in texts)
+
+
+def with_timeout(execution, parsed: list[ParseResult], entries: list, metadata: dict):
+    """``execution``, marked as timed out when a time limit left every launch without a verdict.
+
+    A timeout blocks a baseline promotion, which a completed but inconclusive
+    analysis does not; neither blocks scoring.
+    """
+    timed = sum(1 for entry in entries if isinstance(entry, dict) and "duplicate_of" not in entry
+                and ran_out_of_time(entry))
+    if timed and not any(result.status in (PASS, FINDING) for result in parsed):
+        metadata["timed_out_launches"] = timed
+        return replace(execution, timed_out=True)
+    return execution
+
+
 def _metadata(index: dict | None, parsed: list[ParseResult]) -> dict:
     return {"adapter": aka_v3.ADAPTER, "analyzed": len(parsed),
             "skipped": list((index or {}).get("skipped") or [])[:8],
@@ -379,8 +416,9 @@ def waitcheck_parse(plugin, context: ToolContext, execution):
                                       expected_target=SUPPORTED_ARCH, expected_kernel=entry["kernel_name"],
                                       expected_entry=int(entry["kernel_entry"]),
                                       expected_discovered=int(entry.get("kernels_in_code_object", 1))))
-    return parsed_to_run_result(plugin.name, aggregate("waitcheck", parsed, unverified), execution,
-                                metadata=_metadata(index, parsed))
+    metadata = _metadata(index, parsed)
+    execution = with_timeout(execution, parsed, index.get("entries", []), metadata)
+    return parsed_to_run_result(plugin.name, aggregate("waitcheck", parsed, unverified), execution, metadata=metadata)
 
 
 def rocjitsu_parse(plugin, context: ToolContext, execution):
@@ -455,6 +493,7 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
             result = ParseResult(INCONCLUSIVE, reason_code="rocjitsu_v3_replay_output_differs",
                                  details=f"{entry['directory']} {kernel}: the replay's outputs differ from the GPU's")
         parsed.append(result)
-    return parsed_to_run_result(plugin.name, aggregate("rocjitsu", parsed, unverified), execution,
-                                metadata={**_metadata(index, parsed), "replay_outputs": replays,
-                                          "unattested_races": unattested[:16], "other_kernel_races": helpers[:16]})
+    metadata = {**_metadata(index, parsed), "replay_outputs": replays, "unattested_races": unattested[:16],
+                "other_kernel_races": helpers[:16]}
+    execution = with_timeout(execution, parsed, index.get("entries", []), metadata)
+    return parsed_to_run_result(plugin.name, aggregate("rocjitsu", parsed, unverified), execution, metadata=metadata)
