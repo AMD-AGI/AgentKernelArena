@@ -55,9 +55,9 @@ def test_v2_symbols_and_protection_are_unchanged_without_a_contract():
     assert "_aka_eval" not in protected_paths(config)
 
 
-# page_fault_guard, csan and tilelens exist only through the schema-v3 runner;
-# test_v3_sanitizers covers their language handling.
-V3_ONLY_TOOLS = {"page_fault_guard", "csan", "tilelens"}
+# page_fault_guard, csan, tilelens and volta exist only through the schema-v3
+# runner; test_v3_sanitizers covers their language handling.
+V3_ONLY_TOOLS = {"page_fault_guard", "csan", "tilelens", "volta"}
 
 
 @pytest.mark.parametrize("language", [KernelLanguage.GLUON, KernelLanguage.UNKNOWN])

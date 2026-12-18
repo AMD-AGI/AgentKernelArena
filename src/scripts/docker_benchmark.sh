@@ -72,7 +72,7 @@ EVAL_TOOL_ARTIFACT_SCORING_ROOT=""
 EVAL_TOOL_SELECTED=""
 eval_tool_docker_args=()
 # Every built-in evaluation tool (src/eval_tools/defaults.py ALL_TOOLS).
-EVAL_TOOL_ALL="triton_fpsan gpu_asan rocjitsu rocjitsu_waitcheck rocjitsu_consan hip_fpsan page_fault_guard csan tilelens"
+EVAL_TOOL_ALL="triton_fpsan gpu_asan rocjitsu rocjitsu_waitcheck rocjitsu_consan hip_fpsan page_fault_guard csan tilelens volta"
 eval_tool_container_names=()
 eval_tool_ids=()
 
@@ -964,7 +964,7 @@ normalize_eval_tool_id() {
     local tool="${1//-/_}"
     tool="$(printf '%s' "$tool" | tr '[:upper:]' '[:lower:]')"
     case "$tool" in
-        triton_fpsan|gpu_asan|rocjitsu|rocjitsu_waitcheck|rocjitsu_consan|hip_fpsan|page_fault_guard|csan|tilelens) printf '%s\n' "$tool" ;;
+        triton_fpsan|gpu_asan|rocjitsu|rocjitsu_waitcheck|rocjitsu_consan|hip_fpsan|page_fault_guard|csan|tilelens|volta) printf '%s\n' "$tool" ;;
         *) die "Unsupported evaluation tool '$1'" ;;
     esac
 }

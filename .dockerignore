@@ -9,9 +9,11 @@
 !src/
 !src/eval_tools/
 !src/eval_tools/**
-# The TileLens image's startup control runs the lane's concrete bounds check.
+# The TileLens image's startup control runs the lane's concrete bounds check;
+# the rocJITsu, Waitcheck/ConSan and Volta images read code-object metadata.
 !src/tools/
 !src/tools/arena_eval/
 !src/tools/arena_eval/sanitize.py
+!src/tools/arena_eval/codeobject.py
 **/__pycache__/
 **/*.py[cod]

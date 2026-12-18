@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Sequence
 
+from ..contracts import BASELINE_EXCUSABLE
 from .base import FINDING, INCONCLUSIVE, PASS, TOOL_ERROR, FindingRecord, ParseResult
 
 
@@ -63,24 +64,111 @@ def parse_gpu_asan(
     return ParseResult(PASS, reason_code="gpu_asan_clean", attested=True)
 
 
-_RACE_START_RE = re.compile(
-    r"^RACE\s+type=(?P<type>\S+)\s+reg=(?P<reg>\d+)\s+wave=(?P<wave>\d+)\s+"
-    r"lane=(?P<lane>\d+)\s+wg=(?P<wg>[^\s]+)(?:\s+conflict=(?P<conflict>\S+))?",
-    re.M,
-)
-_KERNEL_RE = re.compile(r'^\[rocjitsu\]\s+Kernel dispatch:\s+"(?P<kernel>[^"]+)"', re.M)
+# rocJITsu race reports. A report starts with a structured header line,
+#   RACE kernel=K symbol=S dispatch=D type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown
+# (register hazards add producer_pc=, consumer_pc=, counter=, required_wait=, width=,
+# lanes= and bytes=; an older release wrote only type=, reg=, wave=, lane=, wg= and
+# conflict=), continues with a human-readable explanation and trace, and ends
+# with END_RACE. A sink may prefix each line with a bracketed tag.
+_RACE_START_RE = re.compile(r"^[ \t]*(?:\[[^\]\n]*\][ \t]*)?RACE[ \t]+(?P<fields>\S[^\n]*)$", re.M)
+_RACE_FIELD_RE = re.compile(r"(\w+)=(\S*)")
+_RACE_KIND_RE = re.compile(r"\((RAW|WAR|WAW)\)")
+_KERNEL_RE = re.compile(
+    r'^\[rocjitsu\]\s+Kernel dispatch:\s+"(?P<kernel>[^"]+)"(?:\s+symbol="(?P<symbol>[^"]*)")?', re.M)
 
 
-def rocjitsu_dispatch_kernels(text: str) -> tuple[str, ...]:
-    """Return kernels from canonical rocJITsu dispatch records only."""
+def _kernel_symbol(name: Optional[str]) -> Optional[str]:
+    if not name or name == "?":
+        return None
+    return name[:-3] if name.endswith(".kd") else name
 
-    return tuple(match.group("kernel") for match in _KERNEL_RE.finditer(text))
+
+def rocjitsu_dispatch_kernels(text: str, *, symbols: bool = False) -> tuple[str, ...]:
+    """Return kernels (display names and ELF symbols) from canonical rocJITsu dispatch records only.
+
+    With ``symbols``, a record that names its ELF symbol gives only that symbol;
+    its display name counts only when the record names no symbol. A capsule's
+    kernel is an ELF symbol, so a record whose display name matches it but whose
+    symbol is another kernel's does not attest its dispatch.
+    """
+
+    names: list[str] = []
+    for match in _KERNEL_RE.finditer(text):
+        symbol = _kernel_symbol(match.group("symbol"))
+        values = (symbol,) if symbols and symbol else (match.group("kernel"), match.group("symbol"))
+        for value in values:
+            value = _kernel_symbol(value)
+            if value and value not in names:
+                names.append(value)
+    return tuple(names)
 
 
-def _race_blocks(text: str) -> Iterable[tuple[re.Match[str], str]]:
+# A display name may hold spaces (``copy<float, int>``): it runs to the next field.
+_RACE_KERNEL_RE = re.compile(r"(?:^|\s)kernel=(.*?)(?=\s+\w+=|\s*$)")
+
+
+def _race_blocks(text: str) -> Iterable[tuple[re.Match[str], dict[str, str], str]]:
     for match in _RACE_START_RE.finditer(text):
+        fields = dict(_RACE_FIELD_RE.findall(match.group("fields")))
+        if (kernel := _RACE_KERNEL_RE.search(match.group("fields"))) is not None:
+            fields["kernel"] = kernel.group(1)
+        if "type" not in fields:
+            continue  # prose that happens to start with RACE
         end = text.find("END_RACE", match.end())
-        yield match, text[match.start() : (end + len("END_RACE") if end >= 0 else len(text))]
+        yield match, fields, text[match.start() : (end + len("END_RACE") if end >= 0 else len(text))]
+
+
+_TRACE_ROW_RE = re.compile(r"^[ \t]*(?:==>)?[ \t]*0x([0-9a-fA-F]+)[ \t]+([^;\n]*?)[ \t]*(?:;[^\n]*)?$", re.M)
+_CURRENT_PC_RE = re.compile(r"Current access:[^\n]*? at PC 0x([0-9a-fA-F]+)")
+_CONFLICT_PC_RE = re.compile(r"Conflict:[^\n]*? at PC 0x([0-9a-fA-F]+)")
+_CONFLICT_WAVE_RE = re.compile(r"Conflict:[^\n]*?\bwave (\d+)")
+
+
+_LOADED_RE = re.compile(r"^AKA_REPLAY_LOADED base=0x([0-9a-fA-F]+) size=0x([0-9a-fA-F]+) delta=(-?\d+)\s*$", re.M)
+
+
+def _loaded_code_objects(text: str) -> tuple[tuple[int, int, int], ...]:
+    """(start, end, delta) of each code object the replay launcher found loaded."""
+    return tuple((int(base, 16), int(base, 16) + int(size, 16), int(delta))
+                 for base, size, delta in _LOADED_RE.findall(text))
+
+
+def _race_site(fields: dict[str, str], raw: str, loaded: Sequence[tuple[int, int, int]] = ()) -> str:
+    """Where a report's two accesses are, stably across runs of the same code object.
+
+    PCs are absolute and move with the load address, so each access is named
+    by its instruction and its offset in the code object it was loaded from
+    (the replay launcher prints where each code object lies). Two copies of
+    one instruction sequence stay apart. Without that, the PCs stay absolute:
+    such a site matches a baseline's only at the same address.
+    """
+    def pc(name: str, pattern: re.Pattern[str]) -> Optional[int]:
+        value = _int_field(fields, name)
+        if value is None and (found := pattern.search(raw)) is not None:
+            value = int(found.group(1), 16)
+        return value
+
+    current, conflict = pc("consumer_pc", _CURRENT_PC_RE), pc("producer_pc", _CONFLICT_PC_RE)
+    rows = {int(row.group(1), 16): " ".join(row.group(2).split()) for row in _TRACE_ROW_RE.finditer(raw)}
+    if current is None:
+        return "?"
+    pcs = [current] if conflict is None else [current, conflict]
+    region = next((item for item in loaded if all(item[0] <= value < item[1] for value in pcs)), None)
+
+    def where(value: int) -> str:
+        return f"@{value - region[2]:#x}" if region is not None else f"@pc={value:#x}"
+
+    site = rows.get(current, "?") + where(current)
+    if conflict is not None:
+        site += f"<-{rows.get(conflict, '?')}{where(conflict)}"
+    return site
+
+
+def _int_field(fields: dict[str, str], name: str) -> Optional[int]:
+    try:
+        return int(fields[name], 0)
+    except (KeyError, ValueError):
+        return None
 
 
 def parse_rocjitsu(
@@ -91,52 +179,105 @@ def parse_rocjitsu(
     attested: bool,
     report_text: str = "",
     timed_out: bool = False,
+    only_kernel: Optional[str] = None,
 ) -> ParseResult:
+    """``only_kernel``: the ELF symbol of the one kernel whose reports count. A
+    report of another kernel (a ROCm helper the run dispatched, such as a fill)
+    is not a finding of it. A report that names only a display name is
+    resolved through the dispatch records; one that cannot be attributed
+    leaves a run with no attributed finding inconclusive."""
     combined = "\n".join(part for part in (stdout, stderr, report_text) if part)
     kernel_matches = list(_KERNEL_RE.finditer(combined))
+    symbols_of: dict[str, set[str]] = {}   # display name -> the ELF symbols dispatched under it
+    for record in kernel_matches:
+        display, symbol = _kernel_symbol(record.group("kernel")), _kernel_symbol(record.group("symbol"))
+        if display and symbol:
+            symbols_of.setdefault(display, set()).add(symbol)
+    loaded = _loaded_code_objects(combined)
     findings = []
+    unattributed = 0
     seen_findings: set[tuple[object, ...]] = set()
-    for match, raw in _race_blocks(combined):
-        kernel = None
-        for candidate in kernel_matches:
-            if candidate.start() < match.start():
-                kernel = candidate.group("kernel")
-            else:
-                break
-        finding_key = (
-            match.group("type").lower(),
-            int(match.group("reg")),
-            int(match.group("wave")),
-            int(match.group("lane")),
-            match.group("wg"),
-            match.group("conflict"),
-            kernel,
-        )
+    for match, fields, raw in _race_blocks(combined):
+        kernel = _kernel_symbol(fields.get("symbol")) or _kernel_symbol(fields.get("kernel"))
+        if only_kernel is not None:
+            # The report's own fields only: the log and the report are separate
+            # files, so the dispatch printed before it says nothing.
+            kernel = _kernel_symbol(fields.get("symbol"))
+            display = _kernel_symbol(fields.get("kernel"))
+            if kernel is None and display is not None:
+                # The dispatch records' mapping first; a display name that
+                # several symbols share is not attributed. One no record maps
+                # counts only when it is the symbol itself.
+                symbols = symbols_of.get(display, set())
+                kernel = (next(iter(symbols)) if len(symbols) == 1 else None) if symbols else \
+                    (display if display == only_kernel else None)
+            if kernel is None:
+                unattributed += 1
+            if kernel != only_kernel:
+                continue
+        if kernel is None:
+            for candidate in kernel_matches:
+                if candidate.start() < match.start():
+                    kernel = _kernel_symbol(candidate.group("symbol")) or _kernel_symbol(candidate.group("kernel"))
+                else:
+                    break
+        memory = fields.get("type", "unknown")
+        reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
+        hazard = _RACE_KIND_RE.search(raw)
+        site = _race_site(fields, raw, loaded)
+        # The wave on the other side of the race, when the report names it.
+        against = (found.group(1) if (found := _CONFLICT_WAVE_RE.search(raw)) is not None else None)
+        # The identity the baseline comparison matches on: the workgroup, wave and lane, the byte or
+        # register (and the wait counter of a register hazard), and the site of
+        # the two accesses as offsets into their code object.
+        location = (f"wg=({fields.get('wg', '?')}),wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
+                    f"{memory.lower()}={fields.get('reg', '?')}"
+                    + (f",counter={fields['counter']}" if fields.get("counter") else "")
+                    + (f",against_wave={against}" if against is not None else "")
+                    + f",site={site}")
+        finding_key = (memory.lower(), fields.get("access"), reg, wave, lane, fields.get("wg"), kernel,
+                       fields.get("counter"), site, against)
         if finding_key in seen_findings:
             continue
         seen_findings.add(finding_key)
+        register = memory.upper() != "LDS"
         findings.append(
             FindingRecord(
-                kind=f"{match.group('type').lower()}-race",
+                kind=f"{memory.lower()}-race",
                 message=(
-                    f"rocJITsu reported a {match.group('type')} race at register/byte "
-                    f"{match.group('reg')} in workgroup {match.group('wg')}"
+                    f"rocJITsu reported a{' ' + hazard.group(1) if hazard else ''} {memory} "
+                    f"{'register' if register else 'byte'} {fields.get('reg', '?')} "
+                    f"{fields.get('access', 'access')} hazard in workgroup {fields.get('wg', '?')}"
                 ),
                 kernel=kernel,
-                location=f"wave={match.group('wave')},lane={match.group('lane')}",
+                location=location,
                 raw=raw,
                 metadata={
-                    "memory": match.group("type"),
-                    "register_or_byte": int(match.group("reg")),
-                    "wave": int(match.group("wave")),
-                    "lane": int(match.group("lane")),
-                    "workgroup": match.group("wg"),
-                    "conflict": match.group("conflict"),
+                    "memory": memory,
+                    "access": fields.get("access"),
+                    "hazard": hazard.group(1) if hazard else None,
+                    "register_or_byte": reg,
+                    "wave": wave,
+                    "lane": lane,
+                    "workgroup": fields.get("wg"),
+                    "conflict": fields.get("conflict"),
+                    "counter": fields.get("counter"),
+                    "required_wait": fields.get("required_wait"),
+                    "dispatch": fields.get("dispatch"),
+                    # Without both accesses' sites, a baseline race on the same
+                    # byte and lane could come from other instructions (another
+                    # write racing with the same read): it excuses nothing.
+                    **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site else {}),
                 },
             )
         )
     if findings:
-        return ParseResult(FINDING, tuple(findings), "rocjitsu_race", attested=attested)
+        # A report that could not be attributed does not erase an attributed one.
+        return ParseResult(FINDING, tuple(findings), "rocjitsu_race", attested=attested,
+                           details=f"{unattributed} other report(s) could not be attributed" if unattributed else "")
+    if unattributed:
+        return ParseResult(INCONCLUSIVE, reason_code="rocjitsu_race_not_attributed",
+                           details=f"{unattributed} report(s) could not be attributed to a kernel", attested=attested)
     if timed_out:
         return ParseResult(TOOL_ERROR, reason_code="rocjitsu_timeout", details=combined, attested=attested)
     if not attested:

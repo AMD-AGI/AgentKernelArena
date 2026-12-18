@@ -43,9 +43,11 @@ Lanes:
     (bare-metal hosts only: the ASan runtime needs XNACK host-memory access).
 ``capture``
     One call on the smallest case that records each kernel the role dispatched:
-    its final code object and, for Triton and Gluon, a replay record (launch
-    geometry, arguments and memory before and after) from which the framework
-    builds rocJITsu replay capsules.
+    its final code object and a replay record (launch geometry, arguments and
+    memory before and after) from which the framework builds rocJITsu replay
+    capsules and Volta launch descriptions. Triton and Gluon launches are
+    recorded at Triton's launcher, the others at the HIP runtime
+    (``launch_capture``).
 """
 from __future__ import annotations
 
@@ -71,6 +73,7 @@ FPSAN_PREFIX = "AKA_FPSAN_RESULT "
 CAPTURE_SCHEMA = 1
 # Capture is bounded: a replay record holds every allocation a launch touches.
 CAPTURE_MAX_LAUNCHES = 16
+CODE_ONLY_ENV = "AKA_SANITIZE_CODE_ONLY"
 CAPTURE_MAX_BYTES = 256 << 20
 
 
@@ -759,25 +762,92 @@ def gpu_asan(contract, role: str) -> dict:
 # capture
 
 
+def _autotuning_trial() -> bool:
+    """Whether this launch is one of Triton's autotuning trials (``Autotuner._bench``), not a launch the role made."""
+    try:
+        from triton.runtime.autotuner import Autotuner
+    except ImportError:
+        return False
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_name == "_bench" and isinstance(frame.f_locals.get("self"), Autotuner):
+            return True
+        frame = frame.f_back
+    return False
+
+
 class _Capture:
     """Records Triton/Gluon launches: compiled kernel, grid, arguments, memory before and after."""
 
-    def __init__(self, output: Path):
+    def __init__(self, output: Path, code_only: bool = False):
         self.output = output
         self.launches: list[dict] = []
         self.skipped: list[str] = []
         self.bytes = 0
         self.active = False
+        # A code-only capture (Waitcheck's) keeps each launched kernel's code
+        # object and name, with no memory snapshot and no launch or byte limit.
+        self.code_only = code_only
+        self.code_objects: dict[str, dict] = {}   # SHA256 -> code object entry
+        # The warm-up call is not recorded. A compiled kernel (code object and
+        # name) it launched outside an autotuning trial that the recorded call
+        # did not launch (a one-time initialisation, another specialization)
+        # is noted with its function's name.
+        self.warmup = False
+        self.warmup_kernels: dict[tuple[str, str], tuple[str, object]] = {}   # key -> (function, kernel)
+        self.recorded_kernels: set[tuple[str, str]] = set()
+        self._keys: dict[int, tuple[tuple[str, str], object]] = {}   # id(kernel) -> (key, kernel), hashed once
+
+    def _runtime_memory(self):
+        """``address -> bool`` from the HSA runtime HIP loaded (memory it knows), or None without one."""
+        from . import launch_capture
+
+        if not hasattr(self, "_hsa"):
+            try:
+                self._hsa = launch_capture._hsa_runtime()
+            except OSError:
+                self._hsa = None
+        if self._hsa is None:
+            return None
+        return lambda address: launch_capture.runtime_memory(self._hsa, address)
 
     def _storage(self, tensor):
         storage = tensor.untyped_storage()
         return storage.data_ptr(), storage.nbytes(), storage
 
+    def _key(self, kernel, function: str) -> tuple[str, str]:
+        """A compiled kernel's identity: its code object's SHA256 and its name (kept alive, so its id stays its own)."""
+        if id(kernel) in self._keys and self._keys[id(kernel)][1] is kernel:
+            return self._keys[id(kernel)][0]
+        hsaco = kernel.asm.get("hsaco") if kernel is not None and hasattr(kernel, "asm") else None
+        if not isinstance(hsaco, (bytes, bytearray)):
+            return "", f"{function} (no code object)"
+        key = hashlib.sha256(bytes(hsaco)).hexdigest(), str(kernel.name)
+        self._keys[id(kernel)] = (key, kernel)
+        return key
+
     def record(self, jit, args, kwargs, grid, run):
+        function = getattr(jit, "__name__", "?")
+        if not self.active:
+            kernel = run()
+            if self.warmup and not _autotuning_trial():
+                self.warmup_kernels[self._key(kernel, function)] = (function, kernel)
+            return kernel
+        if _autotuning_trial():
+            return run()   # a trial of a configuration the tuner may discard, also when it tunes again
+        launch = run
+
+        def run():
+            kernel = launch()
+            self.recorded_kernels.add(self._key(kernel, function))
+            return kernel
+
+        if self.code_only:
+            kernel = run()
+            self._keep_code(kernel, getattr(jit, "__name__", "?"))
+            return kernel
         import torch
 
-        if not self.active:
-            return run()
         if len(self.launches) >= CAPTURE_MAX_LAUNCHES:
             self.skipped.append(f"launch limit {CAPTURE_MAX_LAUNCHES}")
             return run()
@@ -807,6 +877,18 @@ class _Capture:
             return run()
         torch.cuda.synchronize()
         before = {key: self._bytes(storage, nbytes) for key, (_, nbytes, storage) in storages.items()}
+        from . import launch_capture
+
+        try:
+            held = launch_capture.embedded_address(
+                before, [(base, base + nbytes) for base, nbytes, _ in storages.values()]
+                + [(base, base + size) for base, _, size in launch_capture.allocator_blocks(torch.cuda.memory_snapshot())],
+                self._runtime_memory())
+        except launch_capture.CaptureSkip as exc:
+            held = str(exc)
+        if held:
+            self.skipped.append(f"{function}: {held}, which replay does not relocate")
+            return run()
         kernel = run()
         torch.cuda.synchronize()
         if kernel is None or not hasattr(kernel, "asm"):
@@ -819,6 +901,31 @@ class _Capture:
         launch_grid = tuple(int(item) for item in launch_grid) + (1,) * (3 - len(tuple(launch_grid)))
         self._save(kernel, launch_grid, arguments, before, after)
         return kernel
+
+    def warmup_only(self) -> list[str]:
+        """The compiled kernels only the warm-up call launched; a code-only capture keeps their code."""
+        names = []
+        for key, (function, kernel) in self.warmup_kernels.items():
+            if key not in self.recorded_kernels:
+                names.append(f"{function} ({key[1]}{f', code object {key[0][:12]}' if key[0] else ''})")
+                if self.code_only:
+                    self._keep_code(kernel, function)
+        return sorted(names)
+
+    def _keep_code(self, kernel, function: str) -> None:
+        hsaco = kernel.asm.get("hsaco") if kernel is not None and hasattr(kernel, "asm") else None
+        if not isinstance(hsaco, (bytes, bytearray)):
+            self.skipped.append(f"{function}: the launch returned no compiled kernel")
+            return
+        digest = hashlib.sha256(bytes(hsaco)).hexdigest()
+        name = str(kernel.name)
+        if digest not in self.code_objects:
+            path = self.output / "code" / f"{digest[:16]}.hsaco"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bytes(hsaco))
+            self.code_objects[digest] = {"code_object": f"code/{path.name}", "sha256": digest, "kernels": []}
+        if name not in self.code_objects[digest]["kernels"]:
+            self.code_objects[digest]["kernels"].append(name)
 
     @staticmethod
     def _bytes(storage, nbytes: int) -> bytes:
@@ -951,6 +1058,37 @@ def _flydsl_observer(observed: list):
     return profile
 
 
+def _add_module_code_objects(manifest: dict, module_objects: dict, output: Path, language: str,
+                             module_kernels: dict | None = None) -> None:
+    """List the modules the role loaded at run time (hipModuleLoadData), which are its code too.
+
+    Each lists only the kernels launched from it, including one the
+    language's observer already listed: a module can hold other
+    specializations the case never ran. Code is missing only when neither
+    the language's own source nor the runtime's module loads gave any. A HIP
+    extension's kernels are launched through its unbundled code objects, so
+    those are checked on their own.
+    """
+    module_kernels = module_kernels or {}
+    listed = {item["sha256"] for item in manifest["code_objects"]}
+    # A module the language's observer already listed whole: the recorded
+    # dispatches narrow it too. A HIP extension's unbundled objects are left
+    # whole, since their stub launches are not counted per module.
+    if language != "hip":
+        for item in manifest["code_objects"]:
+            if item["kernels"] is None and module_kernels.get(item["sha256"]):
+                item["kernels"] = sorted(module_kernels[item["sha256"]])
+    for digest, data in module_objects.items():
+        if digest not in listed:
+            path = output / f"module-{len(manifest['code_objects']):02d}.co"
+            path.write_bytes(data)
+            manifest["code_objects"].append({"code_object": path.name, "sha256": digest,
+                                             "kernels": sorted(module_kernels.get(digest, ())) or None})
+    if language != "hip" and not manifest["code_objects"]:
+        manifest["skipped"].append({"asm": "no assembly code object was loaded"}.get(
+            language, "no FlyDSL code object was observed"))
+
+
 def _asm_code_objects(output: Path) -> list[dict]:
     """Every code object ``aka_asm`` loaded for the role (vendored or assembled), as HIP received it."""
     from . import asm
@@ -959,9 +1097,15 @@ def _asm_code_objects(output: Path) -> list[dict]:
     for index, (digest, image, _symbols) in enumerate(asm.opened_code_objects()):
         path = output / f"asm-{index:02d}.co"
         path.write_bytes(image)
-        # Like HIP's unbundled objects: every kernel in the object is analysed.
+        # Every kernel in the object is analysed, unless the recorder saw which ones ran.
         objects.append({"code_object": path.name, "sha256": digest, "kernels": None})
     return objects
+
+
+def _device_arch() -> str:
+    import torch
+
+    return str(torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName).split(":")[0]
 
 
 def capture(contract, role: str) -> dict:
@@ -974,50 +1118,115 @@ def capture(contract, role: str) -> dict:
         raise evaluate.ActionFailure(f"Capture does not support {language}", "unsupported")
     device = evaluate._device()
     case = smallest_case(contract)
+    # ``skipped``: what no analysis covers. ``replay_skipped``: launches the
+    # HIP-runtime recorder could not record; their code objects are still
+    # listed from the extension, assembly or module loads, so only the
+    # launch replays (rocJITsu, Volta) miss them, not Waitcheck.
     manifest = {"schema_version": CAPTURE_SCHEMA, "role": role, "language": language, "case": case.case_id,
-                "seed": case.seeds[0], "code_objects": [], "launches": [], "skipped": []}
+                "seed": case.seeds[0], "code_objects": [], "launches": [], "skipped": [], "replay_skipped": []}
     # The recording hooks go in before the integrity snapshot that _load_role
     # takes and stay until after its last check, so the evaluator's bindings
     # are identical at every comparison.
-    recorder, original, observed, previous_profile = None, None, [], None
+    recorder, original, observed, previous_profile, runtime = None, None, [], None, None
     if language in ("triton", "gluon"):
-        recorder = _Capture(output)
+        recorder = _Capture(output, code_only=os.environ.get(CODE_ONLY_ENV) == "1")
         original = recorder.install()
-    elif language == "flydsl":
-        previous_profile = sys.getprofile()
-        sys.setprofile(_flydsl_observer(observed))
+    else:
+        from . import launch_capture
+
+        # A code-only capture (Waitcheck's) tracks modules and dispatches but
+        # takes no memory snapshot and writes no replay record.
+        code_only = os.environ.get(CODE_ONLY_ENV) == "1"
+        runtime = launch_capture.LaunchRecorder(output, arch=_device_arch(),
+                                                max_launches=0 if code_only else CAPTURE_MAX_LAUNCHES,
+                                                max_bytes=CAPTURE_MAX_BYTES)
+        if language == "asm":
+            from . import asm
+
+            asm.set_launch_hook(runtime.asm_hook)
+        else:
+            try:
+                runtime.install()
+            except (OSError, RuntimeError, AttributeError) as exc:
+                # Without the recorder no module the role loads at run time is
+                # seen, so no tool's list of code objects is known complete.
+                manifest["skipped"].append(f"launch recording unavailable: {exc}")
+        if language == "flydsl":
+            previous_profile = sys.getprofile()
+            sys.setprofile(_flydsl_observer(observed))
     try:
         # FlyDSL's launch audit would replace this lane's profile hook; the
         # call keeps its integrity check and ran audited in correctness.
-        call, implementation, check = _load_role(contract, role, enforce=language != "flydsl")
+        # A HIP-runtime or assembly launch while the role loads is noted like a
+        # warm-up launch: Waitcheck keeps its kernel and the replays list it as
+        # unchecked when the recorded call does not launch it again.
+        if runtime is not None:
+            runtime.warmup = True
+        try:
+            call, implementation, check = _load_role(contract, role, enforce=language != "flydsl")
+        finally:
+            if runtime is not None:
+                runtime.warmup = False
         if recorder is not None:
-            _run_once(contract, call, case, device)  # warm-up: compile and finish any autotuning
+            recorder.warmup = True
+            try:
+                _run_once(contract, call, case, device)  # warm-up: compile and finish any autotuning
+            finally:
+                recorder.warmup = False
             recorder.active = True
             _run_once(contract, call, case, device)
             recorder.active = False
+            # A kernel function only the warm-up call launched was not
+            # recorded, so no replay checked it (Waitcheck's capture keeps its code).
+            manifest["replay_skipped"].extend(
+                f"{name}: launched only in the warm-up call, which is not recorded"
+                for name in recorder.warmup_only())
             manifest["launches"] = recorder.launches
             manifest["skipped"] = recorder.skipped
             manifest["code_objects"] = [{"code_object": item["hsaco"], "sha256": item["hsaco_sha256"],
                                          "kernels": [item["kernel_name"]]} for item in recorder.launches]
-        elif language == "hip":
-            _run_once(contract, call, case, device)
-            library = Path(implementation.get("library") or "")
-            objects = hip_code_objects(library, output) if library.is_file() else []
-            manifest["code_objects"] = [{"code_object": item.name,
-                                         "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
-                                         "kernels": None} for item in objects]
-            if not objects:
-                manifest["skipped"].append("no device code object could be unbundled from the HIP extension")
-        elif language == "asm":
-            _run_once(contract, call, case, device)
-            manifest["code_objects"] = _asm_code_objects(output)
-            if not manifest["code_objects"]:
-                manifest["skipped"].append("no assembly code object was loaded")
+            manifest["code_objects"] += list(recorder.code_objects.values())
         else:
-            _run_once(contract, call, case, device)
-            manifest["code_objects"] = _flydsl_code_objects(observed, output)
-            if not manifest["code_objects"]:
-                manifest["skipped"].append("no FlyDSL code object was observed")
+            objects = []
+            if language == "hip":
+                library = Path(implementation.get("library") or "")
+                objects = hip_code_objects(library, output) if library.is_file() else []
+                if objects:
+                    runtime.use_library(library, objects)
+            runtime.warmup = True
+            try:
+                _run_once(contract, call, case, device)  # warm-up: JIT compilation and module loads
+            finally:
+                runtime.warmup = False
+            runtime.active = True
+            try:
+                _run_once(contract, call, case, device)
+            finally:
+                runtime.active = False
+            # A kernel only the warm-up call launched (a one-time
+            # initialisation) was not recorded, so no replay checked it.
+            manifest["replay_skipped"].extend(
+                f"{name}{f' (code object {digest[:12]})' if digest else ''}: launched only in the warm-up call, "
+                "which is not recorded"
+                for digest, name in sorted(runtime.warmup_kernels - runtime.dispatched_kernels))
+            if language == "hip":
+                manifest["code_objects"] = [{"code_object": item.name,
+                                             "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
+                                             "kernels": None} for item in objects]
+                if not objects:
+                    manifest["skipped"].append("no device code object could be unbundled from the HIP extension")
+            elif language == "asm":
+                manifest["code_objects"] = _asm_code_objects(output)
+            else:
+                manifest["code_objects"] = _flydsl_code_objects(observed, output)
+            # A module launch through an API the recorder does not decode
+            # still names its kernel through its function handle; one that
+            # names none is listed in ``unidentified`` below.
+            _add_module_code_objects(manifest, runtime.module_objects, output, language, runtime.module_kernels)
+            # Code no tool can list (a graph or multi-device launch of a module).
+            manifest["skipped"].extend(runtime.unidentified)
+            manifest["launches"] = runtime.launches
+            manifest["replay_skipped"].extend(runtime.skipped)
         if check is not None:
             check("sanitize")
     finally:
@@ -1025,11 +1234,17 @@ def capture(contract, role: str) -> dict:
             from triton.runtime.jit import JITFunction
 
             JITFunction.run = original
+        if runtime is not None:
+            runtime.uninstall()
+        if language == "asm":
+            from . import asm
+
+            asm.set_launch_hook(None)
         if language == "flydsl":
             sys.setprofile(previous_profile)
     (output / "capture.json").write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
     metadata = {"code_objects": len(manifest["code_objects"]), "launches": len(manifest["launches"]),
-                "skipped": manifest["skipped"][:8]}
+                "skipped": manifest["skipped"][:8], "replay_skipped": manifest["replay_skipped"][:8]}
     return _report(role, "PASS", [case.identity() | {"status": "PASS"}], "capture", metadata)
 
 

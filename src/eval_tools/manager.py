@@ -11,6 +11,7 @@ from typing import Any, Mapping
 
 from .config import EvalToolsConfig, RUNTIME_OPTION_KEYS, build_evaluation_plan
 from .contracts import (
+    BASELINE_EXCUSABLE,
     CapabilityCheck,
     CapabilityState,
     EvaluationPlan,
@@ -49,11 +50,15 @@ def _baseline_reports_every(candidate: tuple, baseline: tuple) -> bool:
 
     A finding with a kernel or a location must match a baseline finding in
     kind, kernel and location. One with neither (a page fault, a CSAN race)
-    matches a baseline finding of the same kind.
+    matches a baseline finding of the same kind. One its tool marks
+    ``BASELINE_EXCUSABLE: False`` (its location does not name the defect) is
+    never excused.
     """
     signatures = {_finding_signature(item) for item in baseline}
     kinds = {item.kind for item in baseline}
     for item in candidate:
+        if (item.metadata or {}).get(BASELINE_EXCUSABLE) is False:
+            return False
         kind, kernel, locations = _finding_signature(item)
         if kernel is None and not locations:
             if kind not in kinds:
@@ -375,7 +380,9 @@ class EvalToolManager:
                 gpu_arch=gpu_arch,
                 runtime_ref=tool_plan.runtime_ref,
                 env=env or {},
-                options=tool_plan.options,
+                # The plan's deadline, so an adapter can bound its own steps
+                # inside it (the invocation's timeout is set from it below).
+                options={**dict(tool_plan.options), "timeout_s": tool_plan.timeout_s},
                 source_evidence=evidence,
             )
 

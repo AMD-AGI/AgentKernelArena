@@ -19,8 +19,8 @@ from .native_launcher import NativeLauncherContract
 from .replay_capsule import CapsuleValidationError, ReplayCapsule
 
 
-SUPPORTED_ADAPTERS = frozenset({"triton_aot", "flydsl_aot"})
-SUPPORTED_ADAPTER_VERSIONS = {"triton_aot": "1", "flydsl_aot": "1"}
+SUPPORTED_ADAPTERS = frozenset({"triton_aot", "flydsl_aot", "hip_launch"})
+SUPPORTED_ADAPTER_VERSIONS = {"triton_aot": "1", "flydsl_aot": "1", "hip_launch": "1"}
 SUPPORTED_ARCH = "gfx950"
 
 
@@ -81,6 +81,7 @@ def execute_replay(
     expected_arch: str,
     expected_kernel: str,
     expected_capsule_sha256: str,
+    captured_addresses: bool = False,
 ) -> int:
     actual_capsule_sha256 = sha256_file(capsule_path)
     if actual_capsule_sha256 != expected_capsule_sha256:
@@ -95,7 +96,7 @@ def execute_replay(
         expected_arch=expected_arch,
         expected_kernel=expected_kernel,
     )
-    plan = NativeLauncherContract().materialize(
+    plan = NativeLauncherContract(captured_addresses=captured_addresses).materialize(
         capsule_path,
         output_dir,
         hipcc=hipcc,
@@ -140,6 +141,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected-arch", required=True)
     parser.add_argument("--expected-kernel", required=True)
     parser.add_argument("--expected-capsule-sha256", required=True)
+    parser.add_argument("--captured-addresses", action="store_true",
+                        help="allocation ids are captured device addresses (capsules built from a capture)")
     return parser
 
 
@@ -156,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             expected_arch=args.expected_arch,
             expected_kernel=args.expected_kernel,
             expected_capsule_sha256=args.expected_capsule_sha256,
+            captured_addresses=args.captured_addresses,
         )
     except (CapsuleValidationError, OSError, ValueError) as error:
         print(f"trusted rocJITsu replay rejected: {error}", file=sys.stderr)

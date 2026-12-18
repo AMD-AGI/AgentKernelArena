@@ -131,6 +131,7 @@ def test_registry_uses_core_plugin_contracts(tmp_path):
         "rocjitsu_waitcheck",
         "tilelens",
         "triton_fpsan",
+        "volta",
     )
     plugin = get_plugin("triton-fpsan")
     capability = plugin.assess(
@@ -155,6 +156,7 @@ def test_builtins_register_in_core_registry():
         "rocjitsu_waitcheck",
         "tilelens",
         "triton_fpsan",
+        "volta",
     )
 
 
@@ -747,16 +749,45 @@ def test_rocjitsu_hip_native_launcher_behavior_is_preserved(tmp_path):
         ),
     )
 
-    assert invocation.command == (
-        "/usr/local/bin/rocjitsu",
-        "--config",
+    # The sidecar writes the run's config, with its file sink in the run's report directory.
+    assert invocation.command[:4] == ("/opt/venv/bin/python", "-I", "-c", invocation.command[3])
+    assert invocation.command[4:] == (
         "/opt/rocjitsu/gfx950.json",
+        str(report),
+        "/usr/local/bin/rocjitsu",
         "--",
         "./hip-launcher",
         "--case",
         "safe",
     )
     assert result.finding == FindingStatus.CLEAN
+
+
+def test_rocjitsu_native_launcher_run_gets_its_own_file_sink(tmp_path):
+    import json
+    import os
+    import subprocess
+    import sys
+
+    from src.eval_tools.plugins.rocjitsu import _NATIVE_RUN
+
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"plugins": {"race": {"enabled": True}}}), encoding="utf-8")
+    report = tmp_path / "report" / "race.log"
+    report.parent.mkdir()
+    binary = tmp_path / "rocjitsu"
+    binary.write_text("#!/bin/sh\necho \"$@\"\n", encoding="utf-8")
+    binary.chmod(0o755)
+    root = str(Path(__file__).resolve().parents[2])
+    done = subprocess.run([sys.executable, "-I", "-c", _NATIVE_RUN, str(base), str(report), str(binary), "--",
+                           "./hip-launcher", "safe"], capture_output=True, text=True, check=False,
+                          env={**os.environ, "AKA_EVAL_TOOL_FRAMEWORK_ROOT": root})
+    assert done.returncode == 0, done.stderr
+    config = report.parent / "rocjitsu-config.json"
+    assert done.stdout.split() == ["--config", str(config), "--", "./hip-launcher", "safe"]
+    written = json.loads(config.read_text(encoding="utf-8"))
+    assert written["sinks"] == {"types": ["stderr", "file"], "dir": str(report.parent)}
+    assert written["plugins"]["race"]["lds_waw"] is True and written["require_all_plugins"] is True
 
 
 @pytest.mark.parametrize(

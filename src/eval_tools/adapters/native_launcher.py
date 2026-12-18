@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from .replay_capsule import AbiArgument, CapsuleValidationError, ReplayCapsule
+
+
+# A replayed buffer sits at the captured address's offset in a block this size.
+REPLAY_ALIGNMENT = 1 << 16
+
+
+def captured_low_bits(allocation_id: str) -> int:
+    """The captured device address's offset in a ``REPLAY_ALIGNMENT`` block (0 when the id names none).
+
+    A captured allocation's id is ``a`` followed by its device address in hex.
+    """
+    match = re.fullmatch(r"a([0-9a-f]+)", allocation_id)
+    address = int(match[1], 16) if match else 0
+    return address % REPLAY_ALIGNMENT if address >= REPLAY_ALIGNMENT else 0
 
 
 def _cpp_string(value: str) -> str:
@@ -67,6 +82,13 @@ class NativeLauncherContract:
 
     version = "3"
 
+    def __init__(self, *, captured_addresses: bool = False):
+        # Whether allocation ids are captured device addresses: true only for
+        # the capsules the framework builds from its own capture records. A
+        # task-provided capsule's ids are its own names, and its buffers stay
+        # where hipMalloc puts them.
+        self.captured_addresses = captured_addresses
+
     def validate(self, capsule: ReplayCapsule) -> None:
         capsule.validate(allow_descriptors=False)
         if capsule.dispatch_count != 1:
@@ -83,6 +105,9 @@ class NativeLauncherContract:
             "// Generated from an AgentKernelArena replay capsule. Do not edit.",
             "#include <hip/hip_runtime.h>",
             "#include <hip/hip_runtime_api.h>",
+            "#include <hsa/hsa.h>",
+            "#include <hsa/hsa_ven_amd_loader.h>",
+            "#include <dlfcn.h>",
             "#include <cstdint>",
             "#include <cstdio>",
             "#include <cstring>",
@@ -97,6 +122,35 @@ class NativeLauncherContract:
             "  return false;",
             "}",
             "#define HIP_OK(expr) do { if (!hip_ok((expr), #expr)) return 2; } while (0)",
+            "",
+            "// Where each code object is loaded, so a race report's PCs can be read",
+            "// as offsets into its code object. Prints nothing when the runtime has",
+            "// no loader extension.",
+            "static hsa_ven_amd_loader_1_03_pfn_t loader_table;",
+            "static hsa_status_t print_loaded(hsa_executable_t, hsa_loaded_code_object_t object, void*) {",
+            "  std::uint64_t base = 0, size = 0;",
+            "  std::int64_t delta = 0;",
+            "  auto info = loader_table.hsa_ven_amd_loader_loaded_code_object_get_info;",
+            "  if (info(object, HSA_VEN_AMD_LOADER_LOADED_CODE_OBJECT_INFO_LOAD_BASE, &base) == HSA_STATUS_SUCCESS &&",
+            "      info(object, HSA_VEN_AMD_LOADER_LOADED_CODE_OBJECT_INFO_LOAD_SIZE, &size) == HSA_STATUS_SUCCESS &&",
+            "      info(object, HSA_VEN_AMD_LOADER_LOADED_CODE_OBJECT_INFO_LOAD_DELTA, &delta) == HSA_STATUS_SUCCESS)",
+            '    std::printf("AKA_REPLAY_LOADED base=0x%llx size=0x%llx delta=%lld\\n", static_cast<unsigned long long>(base),',
+            "                static_cast<unsigned long long>(size), static_cast<long long>(delta));",
+            "  return HSA_STATUS_SUCCESS;",
+            "}",
+            "static hsa_status_t visit_executable(hsa_executable_t executable, void*) {",
+            "  loader_table.hsa_ven_amd_loader_executable_iterate_loaded_code_objects(executable, print_loaded, nullptr);",
+            "  return HSA_STATUS_SUCCESS;",
+            "}",
+            "static void print_loaded_code_objects() {",
+            "  using table_fn = hsa_status_t (*)(std::uint16_t, std::uint16_t, std::size_t, void*);",
+            '  auto get_table = reinterpret_cast<table_fn>(dlsym(RTLD_DEFAULT, "hsa_system_get_major_extension_table"));',
+            "  if (get_table != nullptr &&",
+            "      get_table(HSA_EXTENSION_AMD_LOADER, 1, sizeof(loader_table), &loader_table) == HSA_STATUS_SUCCESS &&",
+            "      loader_table.hsa_ven_amd_loader_iterate_executables != nullptr)",
+            "    loader_table.hsa_ven_amd_loader_iterate_executables(visit_executable, nullptr);",
+            "  std::fflush(stdout);",
+            "}",
             "",
             "static std::string capsule_path(const std::string& root, const char* relative) {",
             '  return root + "/" + relative;',
@@ -136,11 +190,25 @@ class NativeLauncherContract:
             f"  HIP_OK(hipModuleGetFunction(&function, module, {_cpp_string(capsule.code_object.kernel_name)}));",
         ]
 
+        # Each buffer keeps the low bits of the address the capture read it
+        # from, so a kernel that picks a path by a pointer's alignment (up to
+        # 64 KiB) takes the one it took on the GPU.
         for i, allocation in enumerate(capsule.allocations):
+            if self.captured_addresses:
+                low = captured_low_bits(allocation.id)
+                if low % max(int(allocation.alignment or 1), 1):
+                    low = 0   # an address the capsule's declared alignment rules out
+                placed = [
+                    f"  HIP_OK(hipMalloc(&raw_{i}, {allocation.byte_size} + {REPLAY_ALIGNMENT}ULL));",
+                    f"  void* device_{i} = static_cast<unsigned char*>(raw_{i}) +",
+                    f"      ((0x{low:x}ULL - reinterpret_cast<std::uintptr_t>(raw_{i})) % {REPLAY_ALIGNMENT}ULL);",
+                ]
+            else:
+                placed = [f"  HIP_OK(hipMalloc(&raw_{i}, {allocation.byte_size}));", f"  void* device_{i} = raw_{i};"]
             lines.extend(
                 [
-                    f"  void* device_{i} = nullptr;",
-                    f"  HIP_OK(hipMalloc(&device_{i}, {allocation.byte_size}));",
+                    f"  void* raw_{i} = nullptr;",
+                    *placed,
                     f"  auto host_{i} = read_exact(capsule_path(capsule_root, {_cpp_string(allocation.before_blob)}), {allocation.byte_size});",
                     f"  if (host_{i}.size() != {allocation.byte_size}) {{ std::fprintf(stderr, \"invalid input blob {i}\\n\"); return 3; }}",
                 ]
@@ -196,9 +264,15 @@ class NativeLauncherContract:
                 f"      {capsule.launch.block[0]}, {capsule.launch.block[1]}, {capsule.launch.block[2]},",
                 f"      {capsule.launch.dynamic_smem_bytes}, nullptr, params, nullptr));",
                 "  HIP_OK(hipDeviceSynchronize());",
+                "  print_loaded_code_objects();",
             ]
         )
 
+        # Every output is compared with the bytes the GPU wrote. A difference is
+        # reported per allocation (emulated matrix and conversion instructions
+        # need not round like the hardware) and makes the exit status 4 once
+        # the whole launch has been checked; a missing golden blob is status 3.
+        lines.append("  bool outputs_differ = false;")
         for i, allocation in enumerate(capsule.allocations):
             if allocation.expected_blob:
                 lines.extend(
@@ -206,20 +280,30 @@ class NativeLauncherContract:
                         f"  std::vector<unsigned char> actual_{i}({allocation.byte_size});",
                         f"  HIP_OK(hipMemcpy(actual_{i}.data(), device_{i}, {allocation.byte_size}, hipMemcpyDeviceToHost));",
                         f"  auto expected_{i} = read_exact(capsule_path(capsule_root, {_cpp_string(allocation.expected_blob)}), {allocation.byte_size});",
-                        f"  if (expected_{i}.size() != {allocation.byte_size} || actual_{i} != expected_{i}) {{",
-                        f'    std::fprintf(stderr, "output allocation {allocation.id} mismatched golden blob\\n");',
-                        "    return 4;",
+                        f"  if (expected_{i}.size() != {allocation.byte_size}) {{",
+                        f'    std::fprintf(stderr, "invalid golden blob {i}\\n");',
+                        "    return 3;",
+                        "  }",
+                        "  {",
+                        "    std::size_t differing = 0;",
+                        f"    for (std::size_t at = 0; at < {allocation.byte_size}; ++at) differing += actual_{i}[at] != expected_{i}[at];",
+                        "    if (differing) {",
+                        "      outputs_differ = true;",
+                        f'      std::printf("AKA_REPLAY_OUTPUT allocation={allocation.id} bytes={allocation.byte_size} differing=%zu\\n", differing);',
+                        f'      std::fprintf(stderr, "output allocation {allocation.id} mismatched golden blob\\n");',
+                        "    }",
                         "  }",
                     ]
                 )
 
-        for i in range(len(capsule.allocations)):
-            lines.append(f"  HIP_OK(hipFree(device_{i}));")
+        for i in range(len(capsule.allocations)):  # the allocation, not the aligned pointer inside it
+            lines.append(f"  HIP_OK(hipFree(raw_{i}));")
         lines.extend(
             [
                 "  if (global_scratch) HIP_OK(hipFree(global_scratch));",
                 "  if (profile_scratch) HIP_OK(hipFree(profile_scratch));",
                 "  HIP_OK(hipModuleUnload(module));",
+                '  if (outputs_differ) { std::puts("AKA_REPLAY_RESULT differs"); return 4; }',
                 '  std::puts("AKA_REPLAY_RESULT pass");',
                 "  return 0;",
                 "}",
@@ -250,8 +334,8 @@ class NativeLauncherContract:
         )
 
 
-def render_native_launcher(capsule: ReplayCapsule) -> str:
-    return NativeLauncherContract().render(capsule)
+def render_native_launcher(capsule: ReplayCapsule, *, captured_addresses: bool = False) -> str:
+    return NativeLauncherContract(captured_addresses=captured_addresses).render(capsule)
 
 
 __all__ = ["NativeLauncherContract", "NativeLauncherPlan", "render_native_launcher"]

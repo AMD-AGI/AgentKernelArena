@@ -68,7 +68,7 @@ workspace_directory_prefix: workspace
 `evaluation_tools` configures isolated kernel-analysis sidecars. When the
 section is absent, the Docker runner starts the default set from
 `src/eval_tools/defaults.py` on `gfx950` (`page_fault_guard`, `csan`,
-`tilelens`, `triton_fpsan`, `rocjitsu_waitcheck`, `rocjitsu`) and the scoring
+`tilelens`, `triton_fpsan`, `rocjitsu_waitcheck`, `rocjitsu`, `volta`) and the scoring
 process plans it under the `gated` policy with a 1200-second per-tool deadline;
 elsewhere, or without the runner, an absent section is disabled. `null`,
 `false` and an empty `enabled` list disable the stage. A configured mapping with
@@ -76,7 +76,7 @@ no enabled tools is also disabled unless the host runner supplies
 `AKA_EVAL_TOOLS`; for a mapping, that host subset replaces its `enabled` value.
 The built-in IDs are `triton_fpsan`, `gpu_asan`, `rocjitsu`,
 `rocjitsu_waitcheck`, `rocjitsu_consan`, `hip_fpsan`, `page_fault_guard`,
-`csan`, and `tilelens`.
+`csan`, `tilelens`, and `volta`.
 
 Sidecar build locks, integrated positive controls, and end-to-end fixtures
 currently exist only for `gfx950`. GPU ASan's controls pass only on bare-metal
@@ -108,12 +108,13 @@ submount remains writable when the quality-loop repository root is read-only.
 | `evaluation_tools.tools.<id>.runtime_ref` | string or `null` | automatic host image ID | Exact bare local Docker image ID (`sha256:...`) asserted by the plan and compared with worker health. The `image_digest` key is an alias. This field does not select an image; omit it when using automatic host injection. |
 | `evaluation_tools.tools.<id>.timeout_s` | exact integer from 1 through 3600 | top-level timeout | Per-tool timeout; it cannot exceed the top-level timeout. |
 | `evaluation_tools.tools.<id>.role` | `gate` or `signal` | `signal` for `triton_fpsan` and `hip_fpsan`, otherwise `gate` | How the `gated` policy treats the tool's findings. Part of the plan and its fingerprint. |
-| `evaluation_tools.tools.<id>.options` | mapping | `{}` | Adapter options, including argv lists and candidate-evidence paths. Reserved framework keys are rejected at run and task level: `positive_control_required`; GPU ASan runtime/preload/library keys; rocJITsu binary/config keys; Waitcheck CLI/C API keys; ConSan hook keys; and HIP-FpSan include/header keys. |
+| `evaluation_tools.tools.<id>.options` | mapping | `{}` | Adapter options, including argv lists and candidate-evidence paths. Reserved framework keys are rejected at run and task level: `positive_control_required`; GPU ASan runtime/preload/library keys; rocJITsu binary/config keys; the Volta binary key; Waitcheck CLI/C API keys; ConSan hook keys; and HIP-FpSan include/header keys. |
 
 The exact reserved option keys are `positive_control_required` for every tool;
 `asan_runtime_dir`, `hip_asan_runtime`, `host_asan_preload`,
 `host_asan_lib_dir`, and `normal_rocm_lib_dir` for `gpu_asan`;
-`rocjitsu_binary` and `config_path` for `rocjitsu`; `waitcheck_binary` and
+`rocjitsu_binary` and `config_path` for `rocjitsu`; `volta_binary` for
+`volta`; `waitcheck_binary` and
 `waitcheck_capi_wrapper` for `rocjitsu_waitcheck`; `consan_hook` for
 `rocjitsu_consan`; and `include_dir` and `public_header` for `hip_fpsan`. They
 are selected and attested by worker health, not YAML.
@@ -278,7 +279,7 @@ Commands are argv lists, not shell strings. The built-in adapter keys are:
 
 Sidecar health attests and injects runtime-internal assets. Candidate/task
 configuration cannot override or supply ASan preload/library paths, the
-rocJITsu binary/config path, the Waitcheck CLI/C API wrapper, the ConSan hook,
+rocJITsu binary/config path, the Volta binary, the Waitcheck CLI/C API wrapper, the ConSan hook,
 or the HIP-FpSan include path.
 
 Build-attestation JSON must store `artifact_path` relative to the directory

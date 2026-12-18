@@ -97,6 +97,8 @@ class _State:
         self.opened: dict[str, dict[str, Any]] = {}      # SHA256 -> image and symbols of each loaded code object
         self.evidence: dict[str, Any] = {"files": []}
         self.hip = None
+        # The sanitize capture lane's recorder: called with each launch and a callable that performs it.
+        self.launch_hook = None
 
 
 _STATE = _State()
@@ -116,6 +118,11 @@ def register_sources(root: Path, sources: dict[str, str]) -> None:
     for relative, text in sources.items():
         if relative.endswith(SOURCE_SUFFIX):
             _STATE.audited_sources[(root, relative)] = text
+
+
+def set_launch_hook(hook) -> None:
+    """Route every launch through ``hook(image, symbol, grid, block, shared_bytes, packed, run)``; None removes it."""
+    _STATE.launch_hook = hook
 
 
 def launch_count() -> int:
@@ -362,9 +369,17 @@ def _open(image: bytes, symbol: str, label: str) -> types.SimpleNamespace:
         # HIP copies the argument buffer when the launch is enqueued or captured
         # (verified on MI355X), so the buffer need not outlive this call.
         stream = torch.cuda.current_stream().cuda_stream
-        _check(_hip().hipModuleLaunchKernel(function, *grid_, *block_, shared_bytes, ctypes.c_void_p(stream),
-                                            None, ctypes.cast(extra, ctypes.c_void_p)),
-               f"hipModuleLaunchKernel({label}: {symbol})")
+
+        def run() -> None:
+            _check(_hip().hipModuleLaunchKernel(function, *grid_, *block_, shared_bytes, ctypes.c_void_p(stream),
+                                                None, ctypes.cast(extra, ctypes.c_void_p)),
+                   f"hipModuleLaunchKernel({label}: {symbol})")
+
+        hook = _STATE.launch_hook
+        if hook is None:
+            run()
+        else:
+            hook(image, symbol, grid_, block_, shared_bytes, packed, run)
         _STATE.launches.append(symbol)
         _ = buffer      # keep the image alive with the handle
 

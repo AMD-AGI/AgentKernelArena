@@ -4,7 +4,10 @@ ARG BUILDER_IMAGE=lmsysorg/sglang-rocm:v0.5.14-rocm720-mi35x-20260705@sha256:b43
 FROM ${BUILDER_IMAGE} AS builder
 ARG BUILD_JOBS=8
 
+# ConSan keeps the sanitizers-branch build it was qualified with; Waitcheck
+# uses the experimental C API merged upstream (rj_experimental_waitcheck_*).
 ARG ROCJITSU_SANITIZERS_COMMIT=ed35c0b54547c98bab359c8732529d9f5e8fd1ae
+ARG ROCJITSU_WAITCHECK_COMMIT=38accdf9ec047866b681071f15cd14a79579430c
 ARG GOOGLETEST_COMMIT=b514bdc898e2951020cbdca1304b75f5950d1f59
 ARG FLATBUFFERS_COMMIT=595bf0007ab1929570c7671f091313c8fc20644e
 ARG ZSTD_VERSION=1.5.7
@@ -26,6 +29,11 @@ RUN git init /src/rocm-systems \
     && git -C /src/rocm-systems fetch --depth 1 origin ${ROCJITSU_SANITIZERS_COMMIT} \
     && git -C /src/rocm-systems checkout --detach FETCH_HEAD \
     && test "$(git -C /src/rocm-systems rev-parse HEAD)" = "${ROCJITSU_SANITIZERS_COMMIT}" \
+    && git init /src/rocm-systems-waitcheck \
+    && git -C /src/rocm-systems-waitcheck remote add origin https://github.com/ROCm/rocm-systems.git \
+    && git -C /src/rocm-systems-waitcheck fetch --depth 1 origin ${ROCJITSU_WAITCHECK_COMMIT} \
+    && git -C /src/rocm-systems-waitcheck checkout --detach FETCH_HEAD \
+    && test "$(git -C /src/rocm-systems-waitcheck rev-parse HEAD)" = "${ROCJITSU_WAITCHECK_COMMIT}" \
     && git init /src/googletest \
     && git -C /src/googletest remote add origin https://github.com/google/googletest.git \
     && git -C /src/googletest fetch --depth 1 origin ${GOOGLETEST_COMMIT} \
@@ -61,16 +69,27 @@ RUN cmake -S /src/rocm-systems/emulation/rocjitsu -B /build/rocjitsu -G Ninja \
         -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=/src/googletest \
         -DFETCHCONTENT_SOURCE_DIR_FLATBUFFERS=/src/flatbuffers \
         -DBUILD_TESTING=OFF \
-    && cmake --build /build/rocjitsu --parallel "${BUILD_JOBS}" \
-        --target rj_waitcheck rocjitsu_waitcheck rocjitsu_dbi_hooks \
+    && cmake --build /build/rocjitsu --parallel "${BUILD_JOBS}" --target rocjitsu_dbi_hooks \
+    && env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH \
+        cmake -S /src/rocm-systems-waitcheck/emulation/rocjitsu -B /build/rocjitsu-waitcheck -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=gcc-13 \
+        -DCMAKE_CXX_COMPILER=g++-13 \
+        -DCMAKE_INSTALL_PREFIX=/opt/rocjitsu \
+        -Dzstd_DIR=/opt/zstd/lib/cmake/zstd \
+        -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=/src/googletest \
+        -DFETCHCONTENT_SOURCE_DIR_FLATBUFFERS=/src/flatbuffers \
+        -DBUILD_TESTING=OFF \
+    && env -u CPATH -u C_INCLUDE_PATH -u CPLUS_INCLUDE_PATH \
+        cmake --build /build/rocjitsu-waitcheck --parallel "${BUILD_JOBS}" --target rj_waitcheck rocjitsu_waitcheck \
     && mkdir -p /opt/rocjitsu/include /opt/rocjitsu/lib \
-    && cp -a /src/rocm-systems/emulation/rocjitsu/lib/rocjitsu/include/rocjitsu \
+    && cp -a /src/rocm-systems-waitcheck/emulation/rocjitsu/lib/rocjitsu/include/rocjitsu \
         /opt/rocjitsu/include/ \
-    && cp -a /build/rocjitsu/librocjitsu_waitcheck.so* /opt/rocjitsu/lib/ \
+    && cp -a /build/rocjitsu-waitcheck/lib/rocjitsu/librocjitsu_waitcheck.so* /opt/rocjitsu/lib/ \
     && install -D -m 0755 \
         /build/rocjitsu/lib/rocjitsu/src/rocjitsu/hooks/librocjitsu_dbi_hooks.so \
         /opt/rocjitsu/lib/librocjitsu_dbi_hooks.so \
-    && install -D -m 0755 /build/rocjitsu/tools/rj_waitcheck /opt/rocjitsu/bin/rj_waitcheck \
+    && install -D -m 0755 /build/rocjitsu-waitcheck/tools/rj_waitcheck /opt/rocjitsu/bin/rj_waitcheck \
     && mkdir -p /opt/rocjitsu/runtime \
     && cp -a /usr/lib/x86_64-linux-gnu/libstdc++.so.6* /opt/rocjitsu/runtime/ \
     && cp -a /lib/x86_64-linux-gnu/libgcc_s.so.1 /opt/rocjitsu/runtime/
@@ -85,10 +104,11 @@ RUN g++-13 -std=c++17 -O2 -Wall -Wextra -Werror \
 FROM ${BASE_IMAGE} AS runtime-common
 
 LABEL org.opencontainers.image.base.digest="sha256:e20849665c105d389ef91d23c0dc73931aaa6f02056dd10e7b43e4f16c79df69" \
-      org.opencontainers.image.revision="ed35c0b54547c98bab359c8732529d9f5e8fd1ae"
+      org.opencontainers.image.revision="ed35c0b54547c98bab359c8732529d9f5e8fd1ae+38accdf9ec047866b681071f15cd14a79579430c"
 
 COPY --from=builder /opt/rocjitsu /opt/rocjitsu
 COPY src/eval_tools /opt/aka-eval-tools/src/eval_tools
+COPY src/tools/arena_eval/codeobject.py /opt/aka-eval-tools/src/tools/arena_eval/codeobject.py
 
 ENV AKA_EVAL_TOOL_FRAMEWORK_ROOT=/opt/aka-eval-tools \
     PYTHONPATH=/opt/aka-eval-tools \
@@ -101,9 +121,11 @@ FROM runtime-common AS rocjitsu-waitcheck-runtime
 LABEL org.opencontainers.image.title="AgentKernelArena rocJITsu Waitcheck runtime"
 
 ENV AKA_WAITCHECK_BINARY=/opt/rocjitsu/bin/rj_waitcheck \
-    AKA_WAITCHECK_CAPI_WRAPPER=/opt/rocjitsu/bin/aka-waitcheck-capi
+    AKA_WAITCHECK_CAPI_WRAPPER=/opt/rocjitsu/bin/aka-waitcheck-capi \
+    AKA_ROCJITSU_SANITIZERS_COMMIT=38accdf9ec047866b681071f15cd14a79579430c
 
 RUN /opt/rocjitsu/bin/rj_waitcheck --help >/dev/null \
+    && /opt/rocjitsu/bin/aka-waitcheck-capi --help >/dev/null \
     && /opt/venv/bin/python -I \
         /opt/aka-eval-tools/src/eval_tools/adapters/waitcheck_entrypoint.py \
         --help >/dev/null

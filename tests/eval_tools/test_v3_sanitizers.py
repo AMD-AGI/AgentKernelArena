@@ -355,7 +355,8 @@ def test_an_unqualified_target_language_is_unsupported_not_skipped(tmp_path, too
     ("page_fault_guard", CapabilityState.READY),
     ("csan", CapabilityState.READY),
     ("rocjitsu_waitcheck", CapabilityState.READY),
-    ("rocjitsu", CapabilityState.UNSUPPORTED),
+    ("rocjitsu", CapabilityState.READY),
+    ("volta", CapabilityState.READY),
     ("gpu_asan", CapabilityState.UNSUPPORTED),
     ("tilelens", CapabilityState.NOT_APPLICABLE),
     ("triton_fpsan", CapabilityState.NOT_APPLICABLE),
@@ -555,12 +556,19 @@ def test_gpu_asan_v3_invocations(tmp_path):
     assert all(gluon.env[key] == value for key, value in aka_v3.NO_CACHING.items())
 
 
-@pytest.mark.parametrize("language,state", [("triton", CapabilityState.READY), ("gluon", CapabilityState.READY),
-                                            ("hip", CapabilityState.UNSUPPORTED),
-                                            ("flydsl", CapabilityState.UNSUPPORTED)])
-def test_rocjitsu_v3_replays_only_captured_triton_and_gluon_launches(tmp_path, language, state):
-    assert get_plugin("rocjitsu").assess(v3_context(tmp_path, language, language),
-                                         CapabilityCheck.ready()).effective.state == state
+@pytest.mark.parametrize("tool", ["rocjitsu", "volta"])
+@pytest.mark.parametrize("language", ["triton", "gluon", "hip", "flydsl", "asm"])
+def test_launch_replay_tools_run_on_every_v3_language(tmp_path, tool, language):
+    # Triton and Gluon launches come from the AOT recorder; HIP, FlyDSL and asm
+    # launches come from the HIP runtime recorder. Both become replay capsules.
+    assert get_plugin(tool).assess(v3_context(tmp_path, language, language),
+                                   CapabilityCheck.ready()).effective.state == CapabilityState.READY
+
+
+@pytest.mark.parametrize("tool", ["rocjitsu", "volta"])
+def test_launch_replay_tools_are_gfx950_only(tmp_path, tool):
+    other = get_plugin(tool).assess(v3_context(tmp_path, gpu_arch="gfx942"), CapabilityCheck.ready())
+    assert other.effective.state == CapabilityState.UNSUPPORTED
 
 
 def test_waitcheck_v3_runs_on_every_language_and_only_on_gfx950(tmp_path):
@@ -689,6 +697,45 @@ def test_a_captured_launch_becomes_a_validated_replay_capsule(tmp_path):
     assert capsule.target.code_object_version == 5 and capsule.target.xnack is False
 
 
+@pytest.mark.parametrize("value, payload", [(1.5, 0x3FC0), (2, 0x4000), (-0.0, 0x8000), (0.1, None), (1e40, None)])
+def test_a_triton_bf16_scalar_becomes_the_payload_the_kernel_receives(tmp_path, value, payload):
+    from src.eval_tools.adapters.native_launcher import _scalar_bytes
+
+    directory = _launch_dir(tmp_path)
+    path = directory / "launch.json"
+    record = json.loads(path.read_text())
+    record["signature"]["n"] = "bf16"
+    record["arguments"][2]["value"] = value
+    path.write_text(json.dumps(record))
+    build = lambda: build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"}, task_id="t",
+                                  image_digest="sha256:image", rocm_version="10.0.0", framework_version="3.8.0")
+    if payload is None:
+        # A value bf16 does not represent exactly: truncating and rounding launchers disagree on its bits.
+        with pytest.raises(CapsuleValidationError, match="bf16"):
+            build()
+        return
+    (scalar,) = [arg for arg in ReplayCapsule.load(build(), verify_files=True).abi if arg.kind == "scalar"]
+    assert _scalar_bytes(scalar) == payload.to_bytes(2, "little")
+
+
+def test_a_triton_bf16_scalar_capsule_matches_its_launch_record(tmp_path):
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    path = directory / "launch.json"
+    record = json.loads(path.read_text())
+    record["signature"]["n"] = "bf16"
+    record["arguments"][2]["value"] = 1.5
+    path.write_text(json.dumps(record))
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    # Validation lowers the recorded number as the capsule builder did.
+    assert v3_tools._record_mismatch(directory, record, capsule) == ""
+    record["arguments"][2]["value"] = 2.5
+    assert "argument arg2" in v3_tools._record_mismatch(directory, record, capsule)
+
+
 def test_a_changed_captured_hsaco_is_rejected(tmp_path):
     directory = _launch_dir(tmp_path)
     (directory / "copy_kernel.hsaco").write_bytes(_hsaco(abi_version=4))
@@ -696,10 +743,30 @@ def test_a_changed_captured_hsaco_is_rejected(tmp_path):
         build_capsule(directory, manifest={}, task_id="t", image_digest="d", rocm_version="r", framework_version="f")
 
 
-_RACE_REPORT = "RACE type=LDS reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown\n  write ds_write_b32\nEND_RACE\n"
+@pytest.mark.parametrize("change, message", [
+    (lambda d, r: r["allocations"][0].update(before_blob="../outside.bin"), "not inside its launch directory"),
+    (lambda d, r: r["allocations"][0].update(before_blob=str(d / "a1.before.bin")), "not inside its launch directory"),
+    (lambda d, r: (d / "a1.after.bin").write_bytes(bytes(8)), "holds 8 bytes, not 16"),
+    (lambda d, r: ((d / "a1.before.bin").unlink(), (d / "a1.before.bin").symlink_to(d / "a2.before.bin")),
+     "symbolic link"),
+    (lambda d, r: r.update(hsaco="."), "not a regular file"),
+    (lambda d, r: ((d / "blobs").mkdir(), r.update(hsaco="blobs")), "not a regular file"),
+])
+def test_a_record_naming_a_file_outside_its_launch_or_of_another_size_is_rejected(tmp_path, change, message):
+    directory = _launch_dir(tmp_path)
+    (tmp_path / "outside.bin").write_bytes(bytes(16))
+    record = json.loads((directory / "launch.json").read_text())
+    change(directory, record)
+    (directory / "launch.json").write_text(json.dumps(record))
+    with pytest.raises(CapsuleValidationError, match=message):
+        build_capsule(directory, manifest={}, task_id="t", image_digest="d", rocm_version="r", framework_version="f")
 
 
-def _rocjitsu_artifacts(tmp_path: Path, *, replay_passed: bool):
+_RACE_REPORT = ("RACE kernel=copy_kernel symbol=copy_kernel dispatch=3 type=LDS access=read reg=508 wave=0 lane=0 "
+                "wg=0,0,0 conflict=unknown\n  write ds_write_b32\nEND_RACE\n")
+
+
+def _rocjitsu_artifacts(tmp_path: Path, *, replay: str):
     context = v3_context(tmp_path)
     output = Path(context.artifact_dir) / "v3-rocjitsu"
     capture = output / "capture"
@@ -716,25 +783,192 @@ def _rocjitsu_artifacts(tmp_path: Path, *, replay_passed: bool):
     log_lines = ['[rocjitsu] Kernel dispatch: "copy_kernel"',
                  f"AKA_REPLAY_CAPSULE sha256={capsule_sha} code_sha256={loaded.code_object.sha256} "
                  "adapter=triton_aot arch=gfx950 kernel=copy_kernel",
-                 "AKA_REPLAY_RESULT pass" if replay_passed
-                 else "AKA_REPLAY_RESULT fail: output allocation a2 mismatched golden blob"]
+                 *{"pass": ["AKA_REPLAY_RESULT pass"],
+                   "differs": ["AKA_REPLAY_OUTPUT allocation=a2 bytes=16 differing=3", "AKA_REPLAY_RESULT differs"],
+                   "crashed": [], "timeout": []}[replay]]
     (output / "replay.log").write_text("\n".join(log_lines) + "\n")
     (output / "race.log").write_text(_RACE_REPORT)
     (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "entries": [{
         "directory": "launch-00", "kernel_name": "copy_kernel", "capsule": capsule.relative_to(output).as_posix(),
-        "capsule_sha256": capsule_sha, "returncode": 1, "log": "replay.log", "race_log": "race.log"}]}))
+        "capsule_sha256": capsule_sha, "returncode": {"pass": 0, "differs": 4, "crashed": 245, "timeout": None}[replay],
+        "log": "replay.log", "race_log": "race.log"}]}))
     return context
 
 
-def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu_output(tmp_path):
-    faithful = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "pass", replay_passed=True), execution())
-    assert faithful.finding == FindingStatus.FOUND and faithful.findings[0].kind == "lds-race"
-    # A replay whose outputs differ from the captured GPU outputs is not the
-    # launch the GPU ran: its race report is recorded as inconclusive.
-    unfaithful = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "fail", replay_passed=False),
-                                              execution())
-    assert unfaithful.finding == FindingStatus.INCONCLUSIVE
-    assert "rocjitsu_v3_race_on_unattested_replay" in unfaithful.summary
+def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(tmp_path):
+    exact = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "pass", replay="pass"), execution())
+    assert exact.finding == FindingStatus.FOUND and exact.findings[0].kind == "lds-race"
+    assert exact.metadata["replay_outputs"] == {"exact": 1, "differs": 0, "incomplete": 0}
+    assert exact.metadata["unattested_races"] == []
+    # A replay whose outputs differ from the GPU's took another path somewhere;
+    # its race is kept as a signal, not reported as a finding.
+    differs = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "differs", replay="differs"), execution())
+    assert differs.finding == FindingStatus.INCONCLUSIVE and not differs.findings
+    assert "rocjitsu_v3_race_on_differing_replay" in differs.summary
+    assert differs.metadata["replay_outputs"] == {"exact": 0, "differs": 1, "incomplete": 0}
+    assert differs.metadata["unattested_races"] == ["launch-00 copy_kernel: lds-race wg=(0,0,0),wave=0,lane=0,lds=508,site=?"]
+    # A replay that stopped before the launch completed is not evidence either way.
+    crashed = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "crashed", replay="crashed"), execution())
+    assert crashed.finding == FindingStatus.INCONCLUSIVE
+    assert "rocjitsu_v3_race_on_unattested_replay" in crashed.summary
+    assert crashed.execution == ExecutionStatus.COMPLETED
+
+
+def test_v3_replay_and_waitcheck_timeouts_are_timeouts_when_nothing_has_a_verdict(tmp_path):
+    # A replay killed at its deadline: no launch has a verdict, so the tool timed
+    # out, which blocks a baseline promotion (a completed inconclusive run does not).
+    timed_out = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "timeout", replay="timeout"),
+                                             execution())
+    assert timed_out.finding == FindingStatus.INCONCLUSIVE and timed_out.execution == ExecutionStatus.TIMEOUT
+    assert timed_out.metadata["timed_out_launches"] == 1
+    sha = "a" * 64
+    context = _waitcheck_artifacts(tmp_path / "waitcheck", [""], sha=sha)
+    index_path = Path(context.artifact_dir) / "v3-waitcheck" / "index.json"
+    index = json.loads(index_path.read_text())
+    index["entries"][0]["returncode"] = None
+    index_path.write_text(json.dumps(index))
+    waited = get_plugin("rocjitsu_waitcheck").parse(context, execution())
+    assert waited.finding == FindingStatus.INCONCLUSIVE and waited.execution == ExecutionStatus.TIMEOUT
+    # So is an inventory that timed out before any kernel was analysed.
+    index["entries"] = [{"code_object": "k.hsaco",
+                         "error": "inventory: Command '['waitcheck']' timed out after 300 seconds"}]
+    index_path.write_text(json.dumps(index))
+    listed = get_plugin("rocjitsu_waitcheck").parse(context, execution())
+    assert listed.finding == FindingStatus.INCONCLUSIVE and listed.execution == ExecutionStatus.TIMEOUT
+    # One kernel with a verdict: what timed out is unverified, the run completed.
+    context = _waitcheck_artifacts(tmp_path / "partial", [_waitcheck_payload(sha, "k"), ""], sha=sha)
+    index_path = Path(context.artifact_dir) / "v3-waitcheck" / "index.json"
+    index = json.loads(index_path.read_text())
+    index["entries"][1]["returncode"] = None
+    index_path.write_text(json.dumps(index))
+    partial = get_plugin("rocjitsu_waitcheck").parse(context, execution())
+    assert partial.finding == FindingStatus.INCONCLUSIVE and partial.execution == ExecutionStatus.COMPLETED
+
+
+@pytest.mark.parametrize("index, change, message", [
+    (1, {"byte_offset": 4}, "argument arg1"),       # the destination pointer moved inside its allocation
+    (2, {"value": 8}, "argument arg2"),             # another element count
+    (1, {"kind": "value", "value": 0}, "pointer arguments"),
+])
+def test_rocjitsu_v3_reads_a_race_only_for_the_launch_its_triton_capsule_describes(tmp_path, index, change, message):
+    context = _rocjitsu_artifacts(tmp_path, replay="pass")
+    path = Path(context.artifact_dir) / "v3-rocjitsu" / "capture" / "launch-00" / "launch.json"
+    record = json.loads(path.read_text())
+    record["arguments"][index].update(change)
+    path.write_text(json.dumps(record))
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings and message in result.summary
+
+
+@pytest.mark.parametrize("change", [{"num_warps": 8}, {"warp_size": 32}, {"shared": 4096}])
+def test_rocjitsu_v3_reads_a_race_only_for_its_launchs_workgroup_and_lds(tmp_path, change):
+    # A capsule run with another workgroup size or LDS size can make or hide a cross-wave race.
+    context = _rocjitsu_artifacts(tmp_path, replay="pass")
+    path = Path(context.artifact_dir) / "v3-rocjitsu" / "capture" / "launch-00" / "launch.json"
+    record = json.loads(path.read_text())
+    record["metadata"].update(change)
+    path.write_text(json.dumps(record))
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    assert "block or dynamic LDS" in result.summary
+
+
+def test_rocjitsu_v3_counts_only_its_capsules_kernel(tmp_path):
+    # A ROCm helper the replay launcher dispatched (a fill) is not the candidate's kernel.
+    helper = _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel",
+                                  "kernel=__amd_rocclr_fillBufferUnAligned symbol=__amd_rocclr_fillBufferUnAligned")
+    context = _rocjitsu_artifacts(tmp_path / "helper", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(helper)
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.CLEAN and not result.findings
+    assert result.metadata["other_kernel_races"]
+    # A report naming no kernel cannot be attributed: alone it leaves the
+    # launch unverified, beside an attributed one it erases nothing.
+    unnamed = _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel dispatch=3 ", "")
+    context = _rocjitsu_artifacts(tmp_path / "unnamed", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(unnamed)
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    assert "rocjitsu_race_not_attributed" in result.summary
+    context = _rocjitsu_artifacts(tmp_path / "both", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(unnamed + _RACE_REPORT)
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.FOUND and len(result.findings) == 1
+    # A report that names only a display name is resolved through the dispatch records.
+    context = _rocjitsu_artifacts(tmp_path / "display", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(
+        '[rocjitsu] Kernel dispatch: "copy<float>" symbol="copy_kernel"\n'
+        + _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel", "kernel=copy<float> symbol=?"))
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.FOUND and "copy_kernel" in repr(result.findings[0])
+    # A display name the dispatch records map to another symbol is that symbol's, even when it
+    # spells the capsule's kernel.
+    context = _rocjitsu_artifacts(tmp_path / "mapped", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(
+        '[rocjitsu] Kernel dispatch: "copy_kernel" symbol="__amd_rocclr_copyBuffer"\n'
+        + _RACE_REPORT.replace("symbol=copy_kernel", "symbol=?"))
+    assert get_plugin("rocjitsu").parse(context, execution()).finding == FindingStatus.CLEAN
+    # Also a display name with spaces.
+    context = _rocjitsu_artifacts(tmp_path / "spaces", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(
+        '[rocjitsu] Kernel dispatch: "copy<float, int>" symbol="copy_kernel"\n'
+        + _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel", "kernel=copy<float, int> symbol=?"))
+    assert get_plugin("rocjitsu").parse(context, execution()).finding == FindingStatus.FOUND
+
+
+@pytest.mark.parametrize("built, recorded, same", [
+    (float("nan"), float("nan"), True),   # NaN is not equal to itself as a number, but its bytes are
+    (0.0, -0.0, False),                   # equal as numbers, not as the bytes the kernel receives
+    (1.5, 1.5, True),
+])
+def test_a_triton_scalar_is_compared_as_the_bytes_the_kernel_receives(tmp_path, built, recorded, same):
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    path = directory / "launch.json"
+    record = json.loads(path.read_text())
+    record["signature"]["n"] = "fp32"
+    record["arguments"][2]["value"] = built
+    path.write_text(json.dumps(record))
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    record["arguments"][2]["value"] = recorded
+    path.write_text(json.dumps(record))
+    mismatch = v3_tools._record_mismatch(directory, json.loads(path.read_text()), capsule)
+    assert (mismatch == "") is same
+    assert same or "argument arg2" in mismatch
+
+
+def test_rocjitsu_v3_accounts_for_every_captured_launch_and_its_own_capsule(tmp_path):
+    context = _rocjitsu_artifacts(tmp_path / "missing", replay="pass")
+    capture = Path(context.artifact_dir) / "v3-rocjitsu" / "capture" / "capture.json"
+    manifest = json.loads(capture.read_text())
+    manifest["launches"].append({**manifest["launches"][0], "directory": "launch-01"})
+    capture.write_text(json.dumps(manifest))
+    (capture.parent.parent / "race.log").write_text('[rocjitsu] Kernel dispatch: "copy_kernel"\n')  # no race
+    missing = get_plugin("rocjitsu").parse(context, execution())
+    assert missing.finding == FindingStatus.INCONCLUSIVE
+    assert "launch-01: the captured launch is not in the tool's index" in missing.summary
+    # The replay marker and the index name a digest; the capsule replayed must have it.
+    context = _rocjitsu_artifacts(tmp_path / "other", replay="pass")
+    output = Path(context.artifact_dir) / "v3-rocjitsu"
+    index = json.loads((output / "index.json").read_text())
+    old = index["entries"][0]["capsule_sha256"]
+    index["entries"][0]["capsule_sha256"] = "0" * 64
+    (output / "index.json").write_text(json.dumps(index))
+    (output / "replay.log").write_text((output / "replay.log").read_text().replace(old, "0" * 64))
+    other = get_plugin("rocjitsu").parse(context, execution())
+    assert other.finding == FindingStatus.INCONCLUSIVE and not other.findings
+    assert "not the one its index entry names" in other.summary
+
+
+def test_rocjitsu_v3_is_unverified_on_a_replay_with_differing_outputs(tmp_path):
+    context = _rocjitsu_artifacts(tmp_path, replay="differs")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text('[rocjitsu] Kernel dispatch: "copy_kernel"\n')
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE
+    assert "rocjitsu_v3_replay_output_differs" in result.summary
 
 
 def test_code_object_target_reads_the_elf_header():
@@ -749,3 +983,254 @@ def test_v3_aggregate_is_partial_when_any_kernel_is_unverified():
     clean = ParseResult(PASS, reason_code="ok", attested=True)
     assert v3_tools.aggregate("x", [clean], []).status == PASS
     assert v3_tools.aggregate("x", [clean], ["launch-01: capsule: tensor descriptor"]).status == "inconclusive"
+
+
+def test_race_config_enables_the_race_plugin_and_keeps_the_base_settings(tmp_path):
+    from src.eval_tools.adapters.aka_v3_entrypoint import race_config
+
+    base = tmp_path / "gfx950_mi350x.json"
+    base.write_text(json.dumps({"arch": "gfx950", "wait_checking": "off",
+                                "plugins": {"throughput": {}, "race": {"trace_context": 64}}}))
+    config = race_config(base, tmp_path / "reports")
+    assert config["arch"] == "gfx950" and config["wait_checking"] == "on" and config["require_all_plugins"] is True
+    assert config["plugins"] == {"throughput": {}, "race": {"trace_context": 64, "lds_waw": True}}
+    assert config["sinks"] == {"types": ["stderr", "file"], "dir": str(tmp_path / "reports")}
+
+
+@pytest.mark.parametrize("tool,expected", [
+    ("waitcheck", ["no code object"]),
+    ("rocjitsu", ["no code object", "a launch was not recorded"]),
+    ("volta", ["no code object", "a launch was not recorded"]),
+])
+def test_an_unrecorded_launch_leaves_only_the_replays_short(tmp_path, monkeypatch, tool, expected):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    manifest = {"language": "hip", "code_objects": [], "launches": [], "skipped": ["no code object"],
+                "replay_skipped": ["a launch was not recorded"]}
+    monkeypatch.setattr(aka_v3_entrypoint, "_capture", lambda args, output: (manifest, None))
+    for name in ("_waitcheck", "_rocjitsu", "_volta"):
+        monkeypatch.setattr(aka_v3_entrypoint, name, lambda args, output, manifest: [])
+    monkeypatch.setattr("src.eval_tools.adapters.volta.describe", lambda binary, **kwargs: "volta")
+    assert aka_v3_entrypoint.main([tool, "--workspace", str(tmp_path), "--role", "candidate",
+                                   "--output-dir", str(tmp_path / "out")]) == 0
+    assert json.loads((tmp_path / "out" / "index.json").read_text())["skipped"] == expected
+
+
+def test_volta_verdicts_are_written_before_the_version_query(tmp_path, monkeypatch):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    manifest = {"language": "hip", "code_objects": [], "launches": [], "skipped": []}
+    monkeypatch.setattr(aka_v3_entrypoint, "_capture", lambda args, output: (manifest, None))
+    monkeypatch.setattr(aka_v3_entrypoint, "_volta", lambda args, output, manifest: [{"directory": "launch-00"}])
+    index = tmp_path / "out" / "index.json"
+    seen = {}
+
+    def describe(binary, *, timeout):
+        seen["entries"], seen["timeout"] = json.loads(index.read_text())["entries"], timeout
+        return "volta 0.1.0"
+
+    monkeypatch.setattr("src.eval_tools.adapters.volta.describe", describe)
+    aka_v3_entrypoint.main(["volta", "--workspace", str(tmp_path), "--role", "candidate",
+                            "--output-dir", str(tmp_path / "out"), "--tool-timeout", "60"])
+    assert seen["entries"] == [{"directory": "launch-00"}] and seen["timeout"] <= 30
+    assert json.loads(index.read_text())["volta_version"] == "volta 0.1.0"
+
+
+def test_waitcheck_starts_nothing_after_the_deadline_and_records_what_it_did_not_analyse(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "k.co").write_bytes(b"code")
+    digest = hashlib.sha256(b"code").hexdigest()
+    manifest = {"code_objects": [{"code_object": "k.co", "sha256": digest, "kernels": None}]}
+    started = []
+    monkeypatch.setattr(aka_v3_entrypoint, "_inventory", lambda *a, **k: (started.append("inventory"), [
+        {"kernel_name": "a", "kernel_entry": 0}, {"kernel_name": "b", "kernel_entry": 256}])[1])
+    monkeypatch.setattr(aka_v3_entrypoint, "run_bounded", lambda *a, **k: (started.append("kernel"), (0, "", ""))[1])
+    args = SimpleNamespace(deadline=aka_v3_entrypoint.time.monotonic(), waitcheck="w", capi_wrapper="c",
+                           python="python3", target="gfx950", kernel_timeout=900)
+    (entry,) = aka_v3_entrypoint._waitcheck(args, tmp_path, manifest)
+    assert started == [] and entry["error"].startswith("not analysed")
+    # With the inventory listed but no time for the kernels, each kernel is recorded as not analysed.
+    clock = iter([0.0])  # the inventory starts at 0 s; every later reading is past the deadline
+    args.deadline = 50.0
+    monkeypatch.setattr(aka_v3_entrypoint, "time", SimpleNamespace(monotonic=lambda: next(clock, 99.0)))
+    entries = aka_v3_entrypoint._waitcheck(args, tmp_path, manifest)
+    assert started == ["inventory"] and [item["kernel_name"] for item in entries] == ["a", "b"]
+    assert all(item["error"].startswith("not analysed") for item in entries)
+
+
+@pytest.mark.parametrize("tool,code_only", [("waitcheck", True), ("rocjitsu", False), ("volta", False)])
+def test_only_the_waitcheck_capture_is_code_only(tmp_path, monkeypatch, tool, code_only):
+    from types import SimpleNamespace
+
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    environments = []
+    monkeypatch.setattr(aka_v3_entrypoint, "_recorder_library", lambda *a, **k: (None, "no compiler"))
+    monkeypatch.setattr(aka_v3_entrypoint, "run_bounded",
+                        lambda argv, **kwargs: (environments.append(kwargs["env"]), (1, "", "stopped"))[1])
+    monkeypatch.delenv("AKA_SANITIZE_CODE_ONLY", raising=False)
+    args = SimpleNamespace(tool=tool, deadline=float("inf"), capture_timeout=60, python="python3",
+                           role="candidate", workspace=tmp_path)
+    assert aka_v3_entrypoint._capture(args, tmp_path / "out") == (None, "capture failed: stopped")
+    (env,) = environments
+    assert (env.get("AKA_SANITIZE_CODE_ONLY") == "1") is code_only
+
+
+def test_the_recorder_build_keeps_to_a_quarter_of_the_time_left(tmp_path, monkeypatch):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    timeouts = []
+
+    def run(argv, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        raise aka_v3_entrypoint.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    monkeypatch.setattr(aka_v3_entrypoint.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(aka_v3_entrypoint.subprocess, "run", run)
+    library, problem = aka_v3_entrypoint._recorder_library(tmp_path, aka_v3_entrypoint.time.monotonic() + 40)
+    assert library is None and "timed out" in problem
+    assert timeouts and all(timeout <= 10 for timeout in timeouts)
+    timeouts.clear()
+    library, problem = aka_v3_entrypoint._recorder_library(tmp_path, aka_v3_entrypoint.time.monotonic())
+    assert library is None and timeouts == [] and "no time left" in problem
+
+
+def test_a_short_tool_timeout_leaves_time_for_the_analysis(tmp_path, monkeypatch):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    seen = {}
+
+    def capture(args, output):
+        seen["capture"] = args.deadline - aka_v3_entrypoint.time.monotonic()
+        return {"language": "hip", "code_objects": [], "launches": [], "skipped": []}, None
+
+    monkeypatch.setattr(aka_v3_entrypoint, "_capture", capture)
+    monkeypatch.setattr(aka_v3_entrypoint, "_rocjitsu", lambda args, output, manifest: [])
+    aka_v3_entrypoint.main(["rocjitsu", "--workspace", str(tmp_path), "--role", "candidate",
+                            "--output-dir", str(tmp_path / "out"), "--tool-timeout", "60"])
+    # A 60 s timeout keeps 15 s for the index, not a fixed minute.
+    assert 40 < seen["capture"] <= 45
+
+
+def test_a_timed_out_helper_is_killed_with_everything_it_started(tmp_path):
+    import os
+    import sys
+    import time
+
+    from src.eval_tools.adapters.aka_v3_entrypoint import run_bounded
+
+    marker = tmp_path / "grandchild.pid"
+    script = ("import subprocess, sys, time; "
+              f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+              f"open({str(marker)!r}, 'w').write(str(child.pid)); time.sleep(60)")
+    started = time.monotonic()
+    returncode, _, stderr = run_bounded([sys.executable, "-c", script], timeout=2)
+    assert returncode is None and "process group was killed" in stderr and time.monotonic() - started < 30
+    grandchild = int(marker.read_text())
+
+    def alive() -> bool:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            return False
+        stat = Path(f"/proc/{grandchild}/stat")  # a killed orphan nobody reaped yet is a zombie
+        return not (stat.is_file() and stat.read_text().rpartition(")")[2].split()[0] == "Z")
+
+    for _ in range(50):
+        if not alive():
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("the helper's own child outlived the timeout")
+
+
+def _hip_rocjitsu_artifacts(tmp_path: Path, *, adapter: str = "hip_launch", entry_adapter: str | None = None):
+    from tests.eval_tools.test_hip_launch_capture import recorded_copy_capsule
+
+    context = v3_context(tmp_path / "workspace", "hip", "hip")
+    output = Path(context.artifact_dir) / "v3-rocjitsu"
+    capsule = recorded_copy_capsule(output)
+    loaded = ReplayCapsule.load(capsule, verify_files=True)
+    directory = capsule.parent.name
+    capsule_sha = hashlib.sha256(capsule.read_bytes()).hexdigest()
+    kernel = loaded.code_object.kernel_name
+    (output / "capture" / "capture.json").write_text(json.dumps({
+        "schema_version": 1, "code_objects": [], "skipped": [],
+        "launches": [{"directory": directory, "kernel_name": kernel, "recorder": "hip_runtime",
+                      "code_object": f"{directory}/kernel.co", "code_object_sha256": loaded.code_object.sha256}]}))
+    (output / "replay.log").write_text("\n".join([
+        f'[rocjitsu] Kernel dispatch: "copy" symbol="{kernel}"',
+        f"AKA_REPLAY_CAPSULE sha256={capsule_sha} code_sha256={loaded.code_object.sha256} adapter={adapter} "
+        f"arch=gfx950 kernel={kernel}", "AKA_REPLAY_RESULT pass"]) + "\n")
+    (output / "race.log").write_text(
+        f"RACE kernel=copy symbol={kernel} dispatch=1 type=LDS access=read reg=8 wave=1 lane=3 wg=0,0,0 "
+        "conflict=unknown\n  Conflict: load into LDS at PC 0x10, wave 0.\nEND_RACE\n")
+    (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "entries": [{
+        "directory": directory, "kernel_name": kernel, "capsule": capsule.relative_to(output).as_posix(),
+        "capsule_sha256": capsule_sha, "adapter": entry_adapter or adapter, "returncode": 0,
+        "log": "replay.log", "race_log": "race.log"}]}))
+    return context
+
+
+def test_rocjitsu_v3_reports_a_race_in_an_attested_hip_launch_replay(tmp_path):
+    found = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "hip"), execution())
+    assert found.finding == FindingStatus.FOUND
+    assert found.findings[0].kind == "lds-race" and found.findings[0].locations == (
+        "wg=(0,0,0),wave=1,lane=3,lds=8,against_wave=0,site=?",)
+    # With no site, a baseline race on the same byte and lane may be another defect: it excuses nothing.
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from src.eval_tools.manager import _baseline_reports_every
+
+    assert found.findings[0].metadata[BASELINE_EXCUSABLE] is False
+    assert not _baseline_reports_every(found.findings, found.findings)
+    # The replay must name the adapter the capsule was built by.
+    wrong = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "wrong", adapter="triton_aot"),
+                                         execution())
+    assert wrong.finding == FindingStatus.INCONCLUSIVE
+    mixed = get_plugin("rocjitsu").parse(
+        _hip_rocjitsu_artifacts(tmp_path / "mixed", entry_adapter="triton_aot"), execution())
+    assert mixed.finding == FindingStatus.INCONCLUSIVE
+
+
+def test_a_triton_capsule_must_hold_each_argument_in_its_launchs_slot(tmp_path):
+    from dataclasses import replace
+
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    record = json.loads((directory / "launch.json").read_text())
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    assert v3_tools._record_mismatch(directory, record, capsule) == ""
+    # The two pointers swapped slots but kept their names and allocations:
+    # Volta and the launcher read slots in order, so this is another launch.
+    first, second, *rest = capsule.abi
+    swapped = replace(capsule, abi=(replace(second, index=0), replace(first, index=1), *rest))
+    assert v3_tools._record_mismatch(directory, record, swapped) == \
+        "the capsule's arguments are not in its launch's order"
+
+
+def test_a_capsule_must_take_its_scratch_and_relocations_from_its_launch(tmp_path):
+    from dataclasses import replace
+
+    from src.eval_tools.adapters.replay_capsule import RelocationSpec, ScratchSpec
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    record = json.loads((directory / "launch.json").read_text())
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    # The launcher allocates scratch and rewrites snapshot bytes from these fields before the dispatch.
+    grown = replace(capsule, scratch=ScratchSpec(profile_bytes=4096, profile_alignment=64))
+    assert v3_tools._record_mismatch(directory, record, grown) == "the capsule's scratch is not its launch's"
+    first, second = capsule.allocations[:2]
+    moved = replace(capsule, relocations=(RelocationSpec(first.id, 0, second.id, 0),))
+    assert v3_tools._record_mismatch(directory, record, moved) == \
+        "the capsule relocates memory its launch's record does not"

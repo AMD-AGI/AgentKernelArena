@@ -7,7 +7,8 @@ isolation model are documented in
 
 The built-in registry currently contains the page-fault guard, PyTorch's CUDA
 Sanitizer (CSAN), TileLens, Triton FpSan, ROCm GPU AddressSanitizer, the
-rocJITsu race detector, rocJITsu Waitcheck, rocJITsu ConSan, and HIP-FpSan.
+rocJITsu race detector, Volta, rocJITsu Waitcheck, rocJITsu ConSan, and
+HIP-FpSan.
 Schema-v3 tasks run the default set in `defaults.py` through framework-owned
 adapters (`plugins/aka_v3.py`, `plugins/v3_lanes.py`, `plugins/v3_tools.py`,
 `adapters/aka_v3_entrypoint.py`) with no task configuration. Waitcheck and ConSan require explicit final-code-object

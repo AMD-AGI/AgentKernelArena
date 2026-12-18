@@ -16,6 +16,7 @@ import socketserver
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
@@ -43,6 +44,9 @@ TRITON_ASAN_VERSIONS = {
     TRITON_FPSAN_VERSION,
 }
 POSITIVE_CONTROL_TIMEOUT_SECONDS = 120
+# A control of several steps shares one budget: the runner waits five minutes
+# for a sidecar's socket, which appears only after the control finished.
+POSITIVE_CONTROL_BUDGET_SECONDS = 240
 POSITIVE_CONTROL_LOG_LIMIT_BYTES = 2 * 1024 * 1024
 IMAGE_FRAMEWORK_ROOT = Path("/opt/aka-eval-tools")
 FRAMEWORK_ROOT_ENV = "AKA_EVAL_TOOL_FRAMEWORK_ROOT"
@@ -203,16 +207,28 @@ def _run_probe_step(
     cwd: Path,
     environment: Mapping[str, str],
     artifact_dir: Path,
+    deadline: float | None = None,
 ) -> dict[str, Any]:
+    """Run one control step, within ``deadline`` (a ``time.monotonic()`` value) when one is given."""
     artifact_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = artifact_dir / f"{name}.stdout.log"
     stderr_path = artifact_dir / f"{name}.stderr.log"
+    timeout = POSITIVE_CONTROL_TIMEOUT_SECONDS
+    if deadline is not None:
+        timeout = min(timeout, int(deadline - time.monotonic()))
+        if timeout < 5:
+            stdout_path.write_text("", encoding="utf-8")
+            stderr_path.write_text("not run: the positive control's budget ran out", encoding="utf-8")
+            return {"command": argv, "returncode": None, "timed_out": True, "duration_ms": 0,
+                    "stdout_path": str(stdout_path), "stderr_path": str(stderr_path), "stdout_excerpt": "",
+                    "stderr_excerpt": "not run: the positive control's budget ran out", "_stdout": "",
+                    "_stderr": "not run: the positive control's budget ran out"}
     try:
         execution = execute_command(
             argv,
             cwd=str(cwd),
             env=environment,
-            timeout_seconds=POSITIVE_CONTROL_TIMEOUT_SECONDS,
+            timeout_seconds=timeout,
             stdout_path=stdout_path,
             stderr_path=stderr_path,
             stdout_limit_bytes=POSITIVE_CONTROL_LOG_LIMIT_BYTES,
@@ -507,9 +523,25 @@ def _gpu_asan_positive(
     )
 
 
+def _race_reports(step: Mapping[str, Any], kind: str | None = "lds-race") -> list[str]:
+    """The ``RACE`` report blocks a probe step printed (of ``kind``, or every kind when None)."""
+    from .plugins.parsers import parse_rocjitsu
+
+    text = str(step.get("_stdout", "")) + "\n" + str(step.get("_stderr", ""))
+    parsed = parse_rocjitsu(text, "", step.get("returncode"), attested=True)
+    return [item.raw or "" for item in parsed.findings if kind is None or item.kind == kind]
+
+
 def _rocjitsu_positive(
     evidence: Mapping[str, Any], probe_root: Path, work_dir: Path, artifact_dir: Path
 ) -> dict[str, Any]:
+    """A known LDS race and a known direct-to-LDS race are reported; their barrier-protected twins are clean.
+
+    The configuration enables the race plugin (with wait checking and
+    ``require_all_plugins``), so a run that loads no detector fails instead of
+    passing silently; the summary banner shows the plugin ran on the safe runs.
+    """
+    deadline = time.monotonic() + POSITIVE_CONTROL_BUDGET_SECONDS
     binary = work_dir / "rocjitsu_race_probe"
     hipcc = shutil.which("hipcc") or "/opt/rocm/bin/hipcc"
     steps: dict[str, dict[str, Any]] = {}
@@ -519,39 +551,134 @@ def _rocjitsu_positive(
         cwd=work_dir,
         environment={},
         artifact_dir=artifact_dir,
+        deadline=deadline,
     )
     tool_binary = str(evidence.get("rocjitsu_binary") or "")
     config = str(evidence.get("config_path") or "")
     environment = {
-        "RJ_RACE": "1",
-        "RJ_LOG": "1",
-        "RJ_SINKS": "stderr",
         "ROCR_VISIBLE_DEVICES": "0",
         "HIP_VISIBLE_DEVICES": "0",
         "CUDA_VISIBLE_DEVICES": "0",
         "GPU_DEVICE_ORDINAL": "0",
     }
+    modes = ("safe", "racy", "dma_safe", "dma_racy")
     if steps["compile"]["returncode"] == 0 and tool_binary and config:
         base = [tool_binary, "--config", config, "--", str(binary)]
-        steps["safe"] = _run_probe_step(
-            "safe", base, cwd=work_dir, environment=environment, artifact_dir=artifact_dir
-        )
-        steps["racy"] = _run_probe_step(
-            "racy", [*base, "racy"], cwd=work_dir, environment=environment, artifact_dir=artifact_dir
-        )
-    safe_text = str(steps.get("safe", {}).get("_stdout", "")) + str(steps.get("safe", {}).get("_stderr", ""))
-    racy_text = str(steps.get("racy", {}).get("_stdout", "")) + str(steps.get("racy", {}).get("_stderr", ""))
+        for mode in modes:
+            steps[mode] = _run_probe_step(
+                mode, [*base, mode], cwd=work_dir, environment=environment, artifact_dir=artifact_dir,
+                deadline=deadline,
+            )
+    controls: dict[str, Any] = {}
+    for mode in modes:
+        step = steps.get(mode, {})
+        text = str(step.get("_stdout", "")) + str(step.get("_stderr", ""))
+        reports = _race_reports(step) if step else []
+        controls[mode] = {
+            "returncode": step.get("returncode"),
+            "completed": f"{mode}_RUN_COMPLETED" in text,
+            # rocJITsu reports each dispatch it instruments (32557c8c prints no summary banner).
+            "detector_ran": re.search(r'^\[rocjitsu\]\s+Kernel dispatch:\s+"lds_(?:dma_)?exchange<', text, re.M)
+            is not None,
+            "lds_reports": len(reports),
+            "direct_to_lds_reports": sum("load into LDS" in report for report in reports),
+            "reports": len(_race_reports(step, None)) if step else 0,
+        }
+    # A safe control must be clean of every report: a register wait hazard on
+    # it would be a false positive the gate also blocks on.
     passed = (
-        steps.get("safe", {}).get("returncode") == 0
-        and "RACE type=" not in safe_text
-        and "RACE type=LDS" in racy_text
+        all(controls[mode]["returncode"] == 0 and controls[mode]["completed"] and controls[mode]["detector_ran"]
+            for mode in modes)
+        and controls["safe"]["reports"] == 0
+        and controls["dma_safe"]["reports"] == 0
+        and controls["racy"]["lds_reports"] > 0
+        and controls["dma_racy"]["direct_to_lds_reports"] > 0
     )
     return _positive_result(
         passed=passed,
         kind="rocjitsu_known_lds_race",
-        detail="known LDS race was detected and barrier-protected control was clean" if passed else "rocJITsu did not distinguish the known safe/racy pair",
+        detail=("known LDS and direct-to-LDS races were detected and their barrier-protected controls were clean"
+                if passed else "rocJITsu did not distinguish the known safe/racy pairs"),
         artifact_dir=artifact_dir,
         steps=steps,
+        controls=controls,
+    )
+
+
+def _volta_positive(
+    evidence: Mapping[str, Any], probe_root: Path, work_dir: Path, artifact_dir: Path
+) -> dict[str, Any]:
+    """Volta rejects a known LDS race (VR1) and proves its barrier-protected twin.
+
+    The probe's code object goes through the same assembly rewrite, launch
+    description, two layouts (apart and at a captured address) and verdict
+    rules as a captured launch.
+    """
+    from src.tools.arena_eval import codeobject
+
+    from .adapters import volta
+    from .plugins.volta import _judged_runs, read_log
+
+    deadline = time.monotonic() + POSITIVE_CONTROL_BUDGET_SECONDS
+    hipcc = shutil.which("hipcc") or "/opt/rocm/bin/hipcc"
+    binary = str(evidence.get("volta_binary") or "")
+    code_object = work_dir / "volta_probe.co"
+    steps: dict[str, dict[str, Any]] = {}
+    steps["compile"] = _run_probe_step(
+        "compile",
+        [hipcc, "-O2", "--genco", "--no-gpu-bundle-output", "--offload-arch=gfx950",
+         str(probe_root / "volta_probe.hip"), "-o", str(code_object)],
+        cwd=work_dir, environment={}, artifact_dir=artifact_dir, deadline=deadline,
+    )
+    controls: dict[str, Any] = {}
+    # Where a capture might have read the output array (a typical device address).
+    captured = 0x7F0000100000
+    extents = ((captured, captured + 512),)
+    if steps["compile"]["returncode"] == 0 and binary:
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        isa = work_dir / "volta_probe.s"
+        data = code_object.read_bytes()
+        isa.write_text(volta.assembly(data, deadline=deadline), encoding="utf-8")
+        kernels = codeobject.kernels(data)
+        for kernel in ("volta_probe_safe", "volta_probe_racy"):
+            # Laid out exactly as a captured launch: one output array and the
+            # whole kernel-argument segment, hidden arguments included.
+            info = kernels[kernel]
+            runs, seconds = [], 0.0
+            for layout, exact in (("apart", False), ("captured", True)):
+                arrays = volta.lay_out([{"name": "output", "kind": "out", "dtype": "i32", "shape": [128]}],
+                                       [captured], exact=exact)
+                launch = {"kernel": kernel, "grid": [1, 1, 1], "block": [128, 1, 1], "dynamic_shared_bytes": 0,
+                          "arrays": arrays,
+                          "params": volta.kernel_arguments(info, (1, 1, 1), (128, 1, 1), 0,
+                                                           {info.explicit[0].offset: "output"}, {})}
+                config = work_dir / f"{kernel}.{layout}.json"
+                config.write_text(json.dumps(launch), encoding="utf-8")
+                run = volta.run(binary, isa, config, cpu_seconds=60, deadline=deadline)
+                (artifact_dir / f"{kernel}.{layout}.volta.log").write_text(run.log, encoding="utf-8")
+                base = int(arrays[0]["base"], 16)
+                runs.append(read_log(run.log, run.returncode, ((base, base + 512),), run.failure, 0, extents))
+                seconds += run.seconds
+            try:
+                parsed, problem = _judged_runs(runs[:1], kernel, runs[1:])
+                if parsed is None:
+                    raise ValueError(problem)
+                controls[kernel] = {"status": parsed.status, "reason": parsed.reason_code,
+                                    "rules": sorted({str(item.metadata.get("rule")) for item in parsed.findings}),
+                                    "seconds": round(seconds, 2)}
+            except Exception as error:
+                controls[kernel] = {"status": "error", "reason": f"{type(error).__name__}: {error}"}
+    passed = (controls.get("volta_probe_safe", {}).get("status") == "pass"
+              and controls.get("volta_probe_racy", {}).get("status") == "finding"
+              and "VR1" in controls.get("volta_probe_racy", {}).get("rules", []))
+    return _positive_result(
+        passed=passed,
+        kind="volta_known_lds_race",
+        detail=("Volta rejected the known LDS race (VR1) and proved the barrier-protected control" if passed
+                else f"Volta did not distinguish the known safe/racy pair: {controls}"),
+        artifact_dir=artifact_dir,
+        steps=steps,
+        controls=controls,
     )
 
 
@@ -1059,6 +1186,8 @@ def positive_control_evidence(
             return _csan_positive(probe_root, work_dir, artifact_dir)
         if tool == "tilelens":
             return _tilelens_positive(evidence, probe_root, work_dir, artifact_dir)
+        if tool == "volta":
+            return _volta_positive(evidence, probe_root, work_dir, artifact_dir)
     except Exception as error:
         return _positive_result(
             passed=False,
@@ -1157,8 +1286,7 @@ def runtime_evidence(
         binary = os.environ.get("AKA_ROCJITSU_BINARY") or shutil.which("rocjitsu")
         config = _existing_path(
             os.environ.get("AKA_ROCJITSU_CONFIG", ""),
-            "/opt/rocjitsu/share/rocjitsu/configs/gfx950_cdna4.json",
-            "/opt/rocjitsu/share/rocjitsu/configs/gfx950_cdna4_kmd.json",
+            "/opt/rocjitsu/share/aka/gfx950_race.json",
         )
         evidence.update({
             "rocjitsu_binary": binary if binary and Path(binary).is_file() else None,
@@ -1222,6 +1350,18 @@ def runtime_evidence(
             "tilelens_version": os.environ.get("AKA_TILELENS_VERSION"),
             "triton_version": _package_version("triton"),
         })
+    elif tool == "volta":
+        from .adapters.volta import describe
+
+        binary = os.environ.get("AKA_VOLTA_BINARY") or shutil.which("volta")
+        version = describe(binary) if binary and Path(binary).is_file() else ""
+        evidence.update({
+            "volta_binary": binary if version else None,
+            "volta_version": version or None,
+            "volta_commit": os.environ.get("AKA_VOLTA_COMMIT"),
+            "target_arch": "gfx950",
+        })
+        evidence.update(_gpu_evidence())
     evidence["positive_control"] = positive_control_evidence(
         tool,
         evidence,
@@ -1390,6 +1530,7 @@ class EvalToolServer(socketserver.UnixStreamServer):
                     "rocjitsu_waitcheck",
                     "rocjitsu_consan",
                     "hip_fpsan",
+                    "volta",
                 }
                 or control_passed
                 else "degraded"

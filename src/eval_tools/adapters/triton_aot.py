@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -46,6 +47,24 @@ class TritonAotArtifact:
     scratch: ScratchSpec
 
 
+def bf16_payload(value: Any, index: int) -> int:
+    """The 16 bits Triton's AMD launcher passes for a BF16 scalar given as a Python number.
+
+    The launcher rounds the number to fp32 and keeps its upper 16 bits. Only a
+    value BF16 represents exactly is encoded: for any other, a launcher that
+    truncates and one that rounds pass different bits, so the launch is not
+    described. A task-supplied capsule gives the payload itself.
+    """
+    try:
+        bits = struct.unpack("<I", struct.pack("<f", float(value)))[0]
+    except (OverflowError, TypeError, ValueError) as error:
+        raise CapsuleValidationError(f"Triton bf16 scalar argument {index} cannot be encoded: {error}") from error
+    if bits & 0xFFFF:
+        raise CapsuleValidationError(f"Triton bf16 scalar argument {index} is {value!r}, which bf16 does not "
+                                     "represent exactly")
+    return bits >> 16
+
+
 def build_triton_abi(
     signature: Mapping[int, str],
     *,
@@ -82,7 +101,10 @@ def build_triton_abi(
             raise CapsuleValidationError(f"unsupported Triton ABI type {raw_type!r}")
         if index not in scalar_values:
             raise CapsuleValidationError(f"Triton scalar argument {index} has no captured value")
-        result.append(AbiArgument(abi_index, f"arg{index}", "scalar", scalar[0], scalar[1], value=scalar_values[index]))
+        value = scalar_values[index]
+        if scalar[0] == "bf16":  # the launcher's payload, which the capsule gives (a Python number has no bf16 type)
+            value = bf16_payload(value, index)
+        result.append(AbiArgument(abi_index, f"arg{index}", "scalar", scalar[0], scalar[1], value=value))
 
     # AMD's generated launcher appends these even when the kernel does not use
     # scratch.  Omitting them shifts the kernarg layout and corrupts replay.
@@ -91,24 +113,8 @@ def build_triton_abi(
     return tuple(result)
 
 
-def extract_triton_aot(
-    compiled_kernel: object,
-    output_dir: Path,
-    *,
-    grid: Sequence[int],
-    pointer_bindings: Mapping[int, tuple[str, int]],
-    scalar_values: Mapping[int, Any],
-) -> TritonAotArtifact:
-    asm = getattr(compiled_kernel, "asm", None)
-    if not isinstance(asm, Mapping) or not isinstance(asm.get("hsaco"), (bytes, bytearray)):
-        raise CapsuleValidationError("CompiledKernel.asm['hsaco'] bytes are unavailable")
-    name = str(getattr(compiled_kernel, "name", ""))
-    if not name:
-        raise CapsuleValidationError("CompiledKernel kernel name is unavailable")
-    metadata = getattr(compiled_kernel, "metadata", None)
-    if metadata is None:
-        raise CapsuleValidationError("CompiledKernel metadata is unavailable")
-    src = getattr(compiled_kernel, "src", None)
+def _indexed_source(src: object) -> tuple[dict[int, str], dict[int, Any]]:
+    """The source signature and constexpr values of a compiled kernel, keyed by argument position."""
     signature = getattr(src, "signature", None)
     constants = getattr(src, "constants", {})
     if not isinstance(signature, Mapping):
@@ -155,6 +161,43 @@ def extract_triton_aot(
             raise CapsuleValidationError(f"duplicate Triton constexpr position {index}")
         indexed_constants[index] = value
 
+    return indexed_signature, indexed_constants
+
+
+def source_abi(src: object, *, pointer_bindings: Mapping[int, tuple[str, int]],
+               scalar_values: Mapping[int, Any]) -> tuple[AbiArgument, ...]:
+    """The lowered launcher ABI of a compiled kernel's source (see :func:`build_triton_abi`)."""
+    signature, constants = _indexed_source(src)
+    return build_triton_abi(signature, constants=constants, pointer_bindings=pointer_bindings,
+                            scalar_values=scalar_values)
+
+
+def triton_scratch(metadata: object, grid: Sequence[int]) -> ScratchSpec:
+    """The scratch a Triton launch of ``grid`` (three dimensions) gets: profile scratch per program, no global."""
+    profile_per_grid = int(_metadata_value(metadata, "profile_scratch_size", 0) or 0)
+    return ScratchSpec(global_bytes=0, profile_bytes=profile_per_grid * grid[0] * grid[1] * grid[2],
+                       profile_alignment=int(_metadata_value(metadata, "profile_scratch_align", 1) or 1))
+
+
+def extract_triton_aot(
+    compiled_kernel: object,
+    output_dir: Path,
+    *,
+    grid: Sequence[int],
+    pointer_bindings: Mapping[int, tuple[str, int]],
+    scalar_values: Mapping[int, Any],
+) -> TritonAotArtifact:
+    asm = getattr(compiled_kernel, "asm", None)
+    if not isinstance(asm, Mapping) or not isinstance(asm.get("hsaco"), (bytes, bytearray)):
+        raise CapsuleValidationError("CompiledKernel.asm['hsaco'] bytes are unavailable")
+    name = str(getattr(compiled_kernel, "name", ""))
+    if not name:
+        raise CapsuleValidationError("CompiledKernel kernel name is unavailable")
+    metadata = getattr(compiled_kernel, "metadata", None)
+    if metadata is None:
+        raise CapsuleValidationError("CompiledKernel metadata is unavailable")
+    indexed_signature, indexed_constants = _indexed_source(getattr(compiled_kernel, "src", None))
+
     dims = tuple(int(v) for v in grid)
     if len(dims) > 3 or not dims:
         raise CapsuleValidationError("Triton grid must have one to three dimensions")
@@ -165,14 +208,9 @@ def extract_triton_aot(
         raise CapsuleValidationError("Triton num_warps/warp_size metadata is invalid")
     launch = LaunchSpec(grid3, (num_warps * warp_size, 1, 1), int(_metadata_value(metadata, "shared", 0)))
     launch.validate()
-    profile_per_grid = int(_metadata_value(metadata, "profile_scratch_size", 0))
     if int(_metadata_value(metadata, "global_scratch_size", 0)) != 0:
         raise CapsuleValidationError("Triton global scratch allocation is not supported by the AOT replay MVP")
-    scratch = ScratchSpec(
-        global_bytes=0,
-        profile_bytes=profile_per_grid * grid3[0] * grid3[1] * grid3[2],
-        profile_alignment=int(_metadata_value(metadata, "profile_scratch_align", 1)),
-    )
+    scratch = triton_scratch(metadata, grid3)
     scratch.validate()
     abi = build_triton_abi(
         indexed_signature,
@@ -195,4 +233,4 @@ def extract_triton_aot(
     )
 
 
-__all__ = ["TritonAotArtifact", "build_triton_abi", "extract_triton_aot"]
+__all__ = ["TritonAotArtifact", "build_triton_abi", "extract_triton_aot", "source_abi", "triton_scratch"]

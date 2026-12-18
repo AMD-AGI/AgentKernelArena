@@ -32,6 +32,7 @@ class ToolName(_StringEnum):
     PAGE_FAULT_GUARD = "page_fault_guard"
     CSAN = "csan"
     TILELENS = "tilelens"
+    VOLTA = "volta"
 
 
 class KernelLanguage(_StringEnum):
@@ -519,6 +520,11 @@ class ExecutionRecord:
         )
 
 
+# A finding metadata key: ``False`` when the finding's location does not name
+# its defect, so no baseline finding excuses it.
+BASELINE_EXCUSABLE = "baseline_excusable"
+
+
 @dataclass(frozen=True)
 class Finding:
     kind: str
@@ -824,6 +830,7 @@ class ToolPlugin(Protocol):
 
 __all__ = [
     "ArtifactKind",
+    "BASELINE_EXCUSABLE",
     "CapabilityCheck",
     "CapabilityState",
     "EvaluationPlan",

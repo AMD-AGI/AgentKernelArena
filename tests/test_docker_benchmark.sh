@@ -1843,7 +1843,7 @@ EVAL_DEFAULT_CONFIG="$TEST_HOME/eval-defaults.yaml"
 EVAL_V3_TASKS='tasks:\n  - triton/normalization/rms_norm/bf16_h8192\n'
 printf "$EVAL_V3_TASKS" > "$EVAL_DEFAULT_CONFIG"
 defaults_gfx950="$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx950 | tr '\n' ' ')"
-[[ "$defaults_gfx950" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu " ]] \
+[[ "$defaults_gfx950" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu volta " ]] \
     || fail "default evaluation tools on gfx950 were: $defaults_gfx950"
 [[ -z "$(bash "$RUNNER" _resolve_eval_tools "$EVAL_DEFAULT_CONFIG" gfx942)" ]] \
     || fail "default evaluation tools must stay off on gfx942"
@@ -1868,7 +1868,7 @@ printf 'tasks: []\n' > "$EVAL_DEFAULT_CONFIG"
     || fail "a config that selects no schema-v3 kernel task must not start the defaults"
 # A quality-loop config audits schema-v3 tasks and keeps the defaults.
 qloop_tools="$(bash "$RUNNER" _resolve_eval_tools "$ROOT/example_configs/quality_loop_mi355x.yaml" gfx950 | tr '\n' ' ')"
-[[ "$qloop_tools" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu " ]] \
+[[ "$qloop_tools" == "page_fault_guard csan tilelens triton_fpsan rocjitsu_waitcheck rocjitsu volta " ]] \
     || fail "default evaluation tools for the quality loop were: $qloop_tools"
 
 # Each image runs its own copy of the tool sources: a default image whose

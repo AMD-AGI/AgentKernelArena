@@ -9,6 +9,7 @@ from src.eval_tools.plugins.parsers import (
     parse_gpu_asan,
     parse_rocjitsu,
     parse_waitcheck,
+    rocjitsu_dispatch_kernels,
 )
 
 
@@ -79,6 +80,159 @@ END_RACE
     result = parse_rocjitsu("", race, 0, attested=True, report_text=race)
     assert result.status == FINDING
     assert len(result.findings) == 1
+
+
+_CURRENT_LDS_RACE = """[rocjitsu] Kernel dispatch: "transpose_lds" symbol="_Z13transpose_ldsPKiPi"
+RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 \
+wg=0,0,0 conflict=unknown
+Race on LDS byte 508 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).
+  Current access: read at PC 0x73aee4951728.
+  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.
+  ==>  0x73aee495171c  ds_write_b32 v0, v1  ; <-- wave 1
+  ==>  0x73aee4951728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
+END_RACE
+"""
+
+_CURRENT_REGISTER_RACE = """[rocjitsu] Kernel dispatch: "mfma_tail" symbol="mfma_tail.kd"
+RACE kernel=mfma_tail symbol=? dispatch=1 type=VGPR access=read reg=12 wave=3 lane=0 wg=1,0,0 conflict=unknown \
+producer_pc=0x7f00001000 consumer_pc=0x7f00001020 checker=core counter=vmcnt required_wait=0 width=2 \
+lanes=0xffffffffffffffff bytes=0xf
+Race on VGPR v12 [workgroup (1, 0, 0), wave 3, lane 0]: read-after-write (RAW).
+  Current access: read at PC 0x7f00001020.
+  Conflict: pending register result at PC 0x7f00001000, wave 3.
+END_RACE
+"""
+
+
+def _loaded(base: int, size: int = 0x20000) -> str:
+    """The line the replay launcher prints for a code object loaded at ``base``."""
+    return f"AKA_REPLAY_LOADED base={base:#x} size={size:#x} delta={base}\n"
+
+
+def test_rocjitsu_parses_the_current_lds_report_with_its_elf_symbol():
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    result = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE)
+    assert result.status == FINDING
+    finding = result.findings[0]
+    assert finding.kind == "lds-race"
+    assert finding.kernel == "_Z13transpose_ldsPKiPi"
+    # The site names both instructions by their offsets in the code object
+    # that holds them, never by the absolute PCs.
+    assert finding.location == ("wg=(0,0,0),wave=0,lane=0,lds=508,against_wave=1,site=ds_read_b32 v1, v1 offset:508@0x11728"
+                                "<-ds_write_b32 v0, v1@0x1171c")
+    assert finding.metadata["access"] == "read" and finding.metadata["hazard"] == "RAW"
+    assert finding.metadata["register_or_byte"] == 508 and finding.metadata["dispatch"] == "2"
+    assert rocjitsu_dispatch_kernels(_CURRENT_LDS_RACE) == ("transpose_lds", "_Z13transpose_ldsPKiPi")
+
+
+def test_rocjitsu_dispatch_attestation_prefers_the_elf_symbol():
+    # A record whose display name is the capsule's kernel but whose symbol is another's attests nothing.
+    other = '[rocjitsu] Kernel dispatch: "_Z13transpose_ldsPKiPi" symbol="_Z5otherv"\n'
+    assert "_Z13transpose_ldsPKiPi" not in rocjitsu_dispatch_kernels(other, symbols=True)
+    assert rocjitsu_dispatch_kernels(_CURRENT_LDS_RACE, symbols=True) == ("_Z13transpose_ldsPKiPi",)
+    # A record that names no symbol counts by its display name.
+    assert rocjitsu_dispatch_kernels('[rocjitsu] Kernel dispatch: "k"\n', symbols=True) == ("k",)
+
+
+def test_rocjitsu_race_without_its_conflicting_access_excuses_nothing():
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    both = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE).findings[0]
+    assert BASELINE_EXCUSABLE not in both.metadata
+    # The same read racing with an unnamed write: another write could race with it.
+    current_only = _CURRENT_LDS_RACE.replace("  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.\n",
+                                             "")
+    finding = parse_rocjitsu(stdout, "", 0, attested=True, report_text=current_only).findings[0]
+    assert "<-" not in finding.location and finding.metadata[BASELINE_EXCUSABLE] is False
+
+
+def test_rocjitsu_races_in_different_workgroups_are_apart():
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    race = _CURRENT_LDS_RACE.partition("RACE ")[2]
+    other = "RACE " + race.replace("wg=0,0,0", "wg=1,0,0")
+    result = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE + other)
+    # The same race on another workgroup's LDS is another race, never excused by the first.
+    assert [item.location.split(",wave=")[0] for item in result.findings] == ["wg=(0,0,0)", "wg=(1,0,0)"]
+
+
+def test_rocjitsu_races_with_different_opposing_waves_are_apart():
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    race = _CURRENT_LDS_RACE.partition("RACE ")[2]
+    other = "RACE " + race.replace("wave 1.", "wave 2.")
+    result = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE + other)
+    # The same instructions and byte racing with another wave is another race.
+    assert [item.location.split(",site=")[0] for item in result.findings] == [
+        "wg=(0,0,0),wave=0,lane=0,lds=508,against_wave=1", "wg=(0,0,0),wave=0,lane=0,lds=508,against_wave=2"]
+
+
+def test_rocjitsu_parses_a_register_wait_hazard():
+    result = parse_rocjitsu(_loaded(0x7F00000000), "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE)
+    assert result.status == FINDING
+    finding = result.findings[0]
+    # An unresolved symbol ("?") falls back to the display name.
+    assert finding.kind == "vgpr-race" and finding.kernel == "mfma_tail"
+    assert finding.metadata["counter"] == "vmcnt" and finding.metadata["required_wait"] == "0"
+    assert "register 12" in finding.message
+    # PCs move between runs; they stay out of the identity the baseline matches on.
+    assert "0x7f" not in finding.location
+    assert finding.location == "wg=(1,0,0),wave=3,lane=0,vgpr=12,counter=vmcnt,against_wave=3,site=?@0x1020<-?@0x1000"
+
+
+def test_rocjitsu_keeps_reports_of_one_register_at_different_sites_apart():
+    moved = _CURRENT_REGISTER_RACE.replace("consumer_pc=0x7f00001020", "consumer_pc=0x7f00001040")
+    result = parse_rocjitsu(_loaded(0x7F00000000), _CURRENT_REGISTER_RACE, 0, attested=True, report_text=moved)
+    assert len(result.findings) == 2 and len({item.location for item in result.findings}) == 2
+
+
+def test_rocjitsu_tells_hazards_at_different_instructions_apart():
+    # Same wave, lane, register and counter; another consumer instruction is another defect.
+    moved = _CURRENT_REGISTER_RACE.replace("consumer_pc=0x7f00001020", "consumer_pc=0x7f00001040")
+    stdout = _loaded(0x7F00000000)
+    first = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
+    second = parse_rocjitsu(stdout, "", 0, attested=True, report_text=moved).findings[0]
+    assert first.location != second.location
+    # The same code loaded at another address keeps its location.
+    relocated = _CURRENT_REGISTER_RACE.replace("0x7f0000", "0x5a0000")
+    assert parse_rocjitsu(_loaded(0x5A00000000), "", 0, attested=True,
+                          report_text=relocated).findings[0].location == first.location
+
+
+def test_rocjitsu_tells_copies_of_one_instruction_sequence_apart():
+    # The same two instructions the same distance apart, at another offset
+    # in the kernel: another defect, which a baseline report of the first
+    # copy must not excuse.
+    copy = _CURRENT_REGISTER_RACE.replace("0x7f00001020", "0x7f00002020").replace("0x7f00001000", "0x7f00002000")
+    stdout = _loaded(0x7F00000000)
+    first = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
+    second = parse_rocjitsu(stdout, "", 0, attested=True, report_text=copy).findings[0]
+    assert first.location != second.location
+
+
+def test_rocjitsu_keeps_absolute_pcs_when_the_load_address_is_unknown():
+    # Without the launcher's load addresses, a site matches a baseline's only
+    # at the same address; a report outside every loaded code object too.
+    for stdout in ("", _loaded(0x5A00000000)):
+        finding = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
+        assert finding.location.endswith("site=?@pc=0x7f00001020<-?@pc=0x7f00001000")
+
+
+def test_rocjitsu_keeps_reports_from_different_wait_counters_apart():
+    other = _CURRENT_REGISTER_RACE.replace("counter=vmcnt", "counter=lgkmcnt")
+    result = parse_rocjitsu("", _CURRENT_REGISTER_RACE, 0, attested=True, report_text=other)
+    assert len(result.findings) == 2
+
+
+def test_rocjitsu_ignores_prose_lines_that_start_with_race():
+    text = '[rocjitsu] Kernel dispatch: "k"\nRACE DETECTION SUMMARY: no races\n'
+    assert parse_rocjitsu(text, "", 0, attested=True).status == PASS
+
+
+def test_rocjitsu_parses_a_sink_tagged_header():
+    tagged = "\n".join(f"[race] {line}" if line.startswith("RACE ") else line
+                       for line in _CURRENT_LDS_RACE.splitlines())
+    result = parse_rocjitsu("", "", 0, attested=True, report_text=tagged)
+    assert result.status == FINDING and result.findings[0].kernel == "_Z13transpose_ldsPKiPi"
 
 
 def fpsan_line(reference="abc", candidate="abc", instrumented=True):

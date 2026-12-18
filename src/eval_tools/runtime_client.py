@@ -33,6 +33,7 @@ _BUILTIN_PROBES = {
     "rocjitsu_waitcheck": ("waitcheck_probe.hip",),
     "rocjitsu_consan": ("consan_probe.hip", "consan_module_launcher.hip"),
     "hip_fpsan": ("hip_fpsan_probe.hip",),
+    "volta": ("volta_probe.hip",),
 }
 
 
@@ -391,6 +392,7 @@ class SidecarRuntimeClient:
             ),
             "rocjitsu_consan": ("consan_hook", "target_arch", "gpu_arch"),
             "hip_fpsan": ("include_dir", "public_header", "hip_fpsan_headers"),
+            "volta": ("volta_binary", "volta_version"),
         }.get(tool, ())
         missing = [name for name in required_assets if not evidence.get(name)]
         if missing:

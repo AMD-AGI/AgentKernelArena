@@ -39,7 +39,11 @@ tools:
 
   rocjitsu:
     repository: https://github.com/ROCm/rocm-systems.git
-    commit: 0bf561a0d8a4a6b88954f2c46bd3a50871cda140
+    # Head of ROCm/rocm-systems#17911 (race detector: direct-to-LDS writes,
+    # lds_waw), a branch of that repository; its prerequisites #17910 and
+    # #18015 are merged. Move to the merge commit once #17911 merges.
+    commit: 32557c8c58946a97395922e7b9c69abcb3cff680
+    config: gfx950_mi350x.json + race plugin (wait_checking on, lds_waw, require_all_plugins)
     gcc: 13.4.0-6ubuntu1~22~ppa2
     googletest:
       repository: https://github.com/google/googletest.git
@@ -50,9 +54,10 @@ tools:
 
   rocjitsu_waitcheck:
     repository: https://github.com/ROCm/rocm-systems.git
-    commit: ed35c0b54547c98bab359c8732529d9f5e8fd1ae
+    # ROCm/rocm-systems#18038 as merged (rj_experimental_waitcheck_* C API).
+    commit: 38accdf9ec047866b681071f15cd14a79579430c
     target: gfx950
-    interface: waitcheck-c-api-v1
+    interface: experimental-waitcheck-c-api-v1
     gcc: 13.4.0-6ubuntu1~22~ppa2
     zstd:
       version: 1.5.7
@@ -68,6 +73,18 @@ tools:
     zstd:
       version: 1.5.7
       sha256: eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+
+  volta:
+    repository: https://github.com/francois141/revolta
+    commit: 886c9fd117cc2969a8a0709fd2f860dbf8d32f19
+    crate: volta_cli
+    rust_toolchain: 1.100.0
+    rustup_init:
+      version: 1.29.4
+      sha256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+    patches:
+      - docker/eval-tools/volta/list-every-witness.patch
+    license: MIT
 
   hip_fpsan:
     repository: https://github.com/ROCm/hip-fpsan.git

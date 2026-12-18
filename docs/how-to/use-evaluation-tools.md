@@ -1,8 +1,8 @@
 ---
 myst:
     html_meta:
-        "description": "Run the default schema-v3 sanitizers (page-fault guard, PyTorch CSAN, TileLens, Waitcheck, rocJITsu, Triton FpSan) and opt-in GPU AddressSanitizer, ConSan and HIP-FpSan as isolated AgentKernelArena evaluation tools."
-        "keywords": "AgentKernelArena, sanitizer, page-fault guard, CSAN, TileLens, Triton FpSan, GPU ASan, rocJITsu, Waitcheck, ConSan, HIP-FpSan, ROCm, gfx950"
+        "description": "Run the default schema-v3 sanitizers (page-fault guard, PyTorch CSAN, TileLens, Waitcheck, rocJITsu, Volta, Triton FpSan) and opt-in GPU AddressSanitizer, ConSan and HIP-FpSan as isolated AgentKernelArena evaluation tools."
+        "keywords": "AgentKernelArena, sanitizer, page-fault guard, CSAN, TileLens, Triton FpSan, GPU ASan, rocJITsu, Volta, Waitcheck, ConSan, HIP-FpSan, ROCm, gfx950"
 ---
 
 # Check kernels with evaluation tools
@@ -19,7 +19,10 @@ The tool set is:
 - Triton FpSan for reference-versus-candidate floating-point semantic
   comparison.
 - ROCm GPU AddressSanitizer (GPU ASan) for invalid device-memory accesses.
-- rocJITsu for simulated race detection.
+- rocJITsu for simulated LDS, direct-to-LDS and register race detection.
+- Volta for symbolic execution of a launch's ISA: LDS races, barrier
+  epochs, reads of a register with a load pending, and out-of-bounds LDS and
+  global accesses.
 - rocJITsu Waitcheck for static missing or too-weak wait detection on one exact
   final code object and kernel entry.
 - rocJITsu ConSan for strict dynamic record/replay concurrency checking of one
@@ -65,7 +68,8 @@ network access (see below), or set `evaluation_tools: false`.
 | `csan` | on | gate | Every correctness case under PyTorch's CUDA Sanitizer: unsynchronized access to a tensor from two streams by PyTorch-visible work, which includes a HIP candidate's custom op. Raw Triton, Gluon, FlyDSL and asm launches are not visible to it. | all five |
 | `tilelens` | on | gate | The smallest case with every Triton kernel run by TileLens 3.1.1 in Triton's CPU interpreter; each load and store address is checked against its tensor symbolically (z3 over program id, mask and loop bounds). A reported access is a finding only when a concrete rerun of the same case in the interpreter, with every active load, store and atomic address checked against the launch's argument buffers, reproduces an out-of-bounds access; otherwise it is unverified. Uses no GPU time. The check reads the source, so an out-of-bounds address blocks even on a load whose value is unused or that the compiler removes; `CANDIDATE.md` says so. Gluon is reported unsupported. | Triton |
 | `rocjitsu_waitcheck` | on | gate | Static missing or too-weak wait detection on every kernel the role dispatched. One call on the smallest case captures the final code objects (Triton/Gluon cache, the HIP extension's embedded bundle, FlyDSL's embedded HSACO, every code object `aka_asm` loaded). | all five |
-| `rocjitsu` | on | gate | rocJITsu's simulated LDS/register race detector. Each captured Triton or Gluon launch becomes a replay capsule (code object, lowered ABI, launch geometry, memory before and after) replayed once in the simulator. Assembly launches are not captured as capsules yet, so `asm` is unsupported. | Triton, Gluon |
+| `rocjitsu` | on | gate | rocJITsu's simulated race detector, with register wait checking and LDS write-after-write checking on: LDS races, including those of direct-to-LDS loads (`global_load_lds`, `buffer_load ... lds`), and register hazards from a missing or too-weak wait. Each captured launch becomes a replay capsule (code object, ABI, launch geometry, memory before and after) replayed once in the simulator. Triton and Gluon launches are recorded at Triton's launcher; HIP, FlyDSL and asm launches at the HIP runtime (`hipLaunchKernel`, `hipExtLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`, and `aka_asm`'s launch), with their arguments decoded from the code object's metadata. | all five |
+| `volta` | on | gate | Volta's symbolic execution of each distinct captured launch's ISA, from the same replay capsules: VR1 an LDS read/write race, VR2 a barrier-epoch violation or deadlock, VR3 a read of a register with a load pending, VR4 an out-of-bounds LDS access, VR6 a global access past the end of an array. Runs on the CPU after the capture, for at most 8 distinct launches and 900 seconds of analysis per role, disassembly included. | all five |
 | `triton_fpsan` | on | signal | The smallest case through Triton FpSan for the candidate and the baseline. A different digest means a different floating-point expression, which a correct rewrite (online softmax, another reduction order or precision) also produces, so this never blocks. | Triton or Gluon candidate with a Triton or Gluon baseline |
 | `gpu_asan` | **off** | gate | Every correctness case with GPU AddressSanitizer instrumentation: HIP rebuilt with `-fsanitize=address -shared-libsan --offload-arch=gfx950:xnack+`, Triton and Gluon compiled with `TRITON_ENABLE_ASAN=1` and buffer ops off. | HIP, Triton, Gluon; bare-metal hosts only (hand-written `asm` carries no instrumentation) |
 
@@ -79,7 +83,10 @@ on their own runtime image. The quality loop gates a candidate on
 `pass_tool_gate` like scoring does; it promotes a candidate to baseline only
 when every gate tool that can check the candidate's language ran to completion
 without a finding the old baseline does not share, so a timeout, tool error or
-missing runtime blocks promotion (an inconclusive result does not). The
+missing runtime blocks promotion (an inconclusive result does not). rocJITsu,
+Waitcheck and Volta count as timed out when the capture timed out or time
+limits left no launch (for Volta, in both layouts) with a verdict, and Volta
+as a tool error when its solver crashed and no launch has a verdict. The
 default tools do not run on a multi-GPU task (a contract with `world_size`
 above 1): each lane calls the operator in one process on one GPU, so every tool
 records the task as `unsupported`. To add
@@ -88,7 +95,7 @@ GPU ASan on a bare-metal host, list the defaults plus `gpu_asan`:
 ```yaml
 evaluation_tools:
   policy: gated
-  enabled: [page_fault_guard, csan, tilelens, triton_fpsan, rocjitsu_waitcheck, rocjitsu, gpu_asan]
+  enabled: [page_fault_guard, csan, tilelens, triton_fpsan, rocjitsu_waitcheck, rocjitsu, volta, gpu_asan]
 ```
 
 ### Gate and signal roles
@@ -103,8 +110,33 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   baseline. When the baseline reports every candidate finding, the finding is
   recorded with `baseline_also_found: true` and does not block: the reference
   implementation does the same thing. A finding that names a kernel or a
-  location (Waitcheck, rocJITsu, TileLens) must match a baseline finding in
-  kind, kernel and location; one with neither (a page fault, an
+  location (Waitcheck, rocJITsu, Volta, TileLens) must match a baseline
+  finding in kind, kernel and location. A rocJITsu location is the
+  workgroup, wave and lane, the LDS byte or register (with the wait counter of a register
+  hazard), the wave on the other side of the race when the report names it,
+  and the site: the two accesses' instructions and their offsets in
+  the code object, which the replay launcher reads from where the runtime
+  loaded it. A report whose load address is unknown keeps its absolute PCs,
+  so it matches a baseline finding only at the same address; one with no
+  program counter at all names no site and excuses nothing, since a
+  baseline race on the same byte and lane may come from other instructions;
+  nor does one that names the current access but not the conflicting one.
+  A Volta
+  location is its rule, VR1 to VR6, and its site: the instruction the run
+  stopped at (by its position in the kernel, not its text: a candidate
+  instruction at the same position that does the same thing to the same
+  register or offset matches a baseline abort there, a known limit), in
+  which wave, with what it did there (the register and lane of a pending
+  read, the LDS offset), or the witness, whose lines are counted from the
+  kernel's label so code added before the kernel does not move them. A
+  global address in either is named by its array and the offset into it,
+  since absolute addresses move with the allocation layout (one outside
+  every array is masked); each distinct conflict (its byte, both
+  instructions and the thread or asynchronous operation behind each access)
+  or epoch witness is a finding of its own, and so is a deadlock the run stopped at when Volta names
+  where the threads are blocked (a deadlock reported only as a count of
+  blocked threads leaves VR2 unverified, since any two such deadlocks would
+  match). One with neither (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the
@@ -159,11 +191,175 @@ default per-tool deadline is 1200 seconds.
   Gluon role is reported `unsupported` rather than run.
 - rocJITsu replays only what the capture recorded: up to 16 launches and
   256 MiB of reachable memory per call. A replay counts only when the
-  simulator reproduced the outputs the GPU wrote; a race reported by a replay
-  that did not (for example where emulated MFMA or FP8 arithmetic differs) is
-  recorded as inconclusive, not as a finding. Tensor-descriptor arguments and
-  non-zero global scratch cannot be lowered yet, and HIP and FlyDSL launches
-  expose no lowered ABI to capture, so those are unverified.
+  simulator dispatched the capsule's exact code object, ran the whole launch
+  and reproduced every output byte the GPU wrote. A replay whose outputs
+  differ is unverified: emulated matrix (MFMA) and conversion instructions
+  need not round like the hardware, and once such a value feeds a branch or
+  an address the replay can take a path the GPU did not. The races such a
+  replay reports are listed in the record's `unattested_races`, never as
+  findings. A race seeded into a kernel can change its outputs, so such a
+  replay may not reproduce them either. Only reports of the capsule's kernel
+  count: the replay launcher's HIP calls can dispatch ROCm helpers (a fill),
+  whose reports are listed in `other_kernel_races`. The capsule's kernel is
+  attested by the ELF symbol of a dispatch record, and by its display name
+  only when the record names no symbol. A report that names only
+  a display name is attributed through the dispatch records; one that cannot
+  be attributed leaves a launch with no attributed finding unverified. `replay_outputs` counts replays whose outputs matched exactly,
+  differed, or did not complete. The replay of a capsule built from the
+  capture places each buffer at the offset its captured address had in a
+  64 KiB block (an address the capsule's declared alignment rules out keeps
+  that alignment; a task-provided capsule's buffers stay where `hipMalloc`
+  puts them), so a kernel that picks a path
+  by a pointer's alignment takes the GPU's, but distances between buffers are
+  not kept: a kernel whose path depends on them could take another path that
+  still writes the same bytes (a known limit). The replay marker must name the
+  digest of the capsule replayed. Tensor-descriptor arguments and
+  non-zero global scratch cannot be lowered yet. Each replay starts from a
+  freshly loaded code object, so a device global variable (`__constant__`,
+  `__device__`) holds its initializer, not a value the role wrote to it
+  (`hipMemcpyToSymbol`); the exact-output check catches a replay whose
+  outputs diverge, not one that reaches the same bytes by another path (a
+  known limit). A Triton BF16 scalar is
+  passed as the bits Triton's launcher gives it (the upper half of its fp32
+  value); a value BF16 does not represent exactly leaves the launch
+  unverified, since launchers that truncate and ones that round differ on it. Replay relocates a launch's
+  arguments, not the contents of its memory, so a launch (Triton or HIP) is
+  not recorded when the memory it reaches holds, in an 8-byte word at any
+  4-byte boundary (a pointer packed at another offset is not seen, a known
+  limit),
+  an address inside one of its allocations or a caching-allocator block (an
+  array of pointers, a descriptor, or stale contents of an output buffer that
+  happen to hold one), or any other word from 4 GiB up to the 48-bit
+  address limit that the HSA runtime says is memory it allocated, pinned or
+  registered (a pointer table naming a `hipMalloc`'d buffer; at most 65536
+  distinct words are looked up per launch, and a launch with more is not
+  recorded). A word below 4 GiB is not looked up. A HIP-runtime launch is not
+  recorded when its code object was loaded before recording began, when a
+  packed argument buffer (`aka_asm`'s, or a module launch's `extra`) holds a
+  nonzero byte in no argument the kernel's metadata declares (the kernel
+  receives the whole buffer; replay would pass zero), when a
+  by-value argument holds, at any byte offset, an address of memory the
+  runtime allocated, pinned or registered (it cannot be relocated for
+  replay), when its code object is a compressed offload bundle, when it
+  overlaps a launch on another host thread (either memory snapshot could hold
+  the other's writes), or when it goes through a dispatch API the recorder
+  does not decode (cooperative, multi-device, `hipLaunchKernelExC`,
+  `hipDrvLaunchKernelEx`, `hipGraphLaunch`, the deprecated
+  `hipHccModuleLaunchKernel`, and the per-thread-default-stream `_spt`
+  launch variants). Launches of
+  PyTorch's and ROCm's own libraries (rocBLAS, hipBLASLt, MIOpen and others)
+  are not the role's kernels and are not recorded, nor is a launch from an
+  offload bundle with several different gfx950 images (feature variants such
+  as `xnack+` and `xnack-`), since the runtime picks one by the device's
+  settings, nor a launch of a kernel stub whose name is defined with
+  different code in several of the role's code objects (the launch does not
+  say which one ran). Each skipped launch leaves
+  rocJITsu and Volta unverified, and so does a role whose recorder could not
+  be installed, a launch the tool's deadline left
+  no time to replay, or one its index does not account for (Volta analyses
+  identical launches once; a repeat must be identical to an analysed one).
+  The capture records the second of two calls (the first compiles and loads
+  modules); a role kernel only the first call launched, such as a one-time
+  initialisation, leaves rocJITsu and Volta unverified for a HIP, FlyDSL or
+  asm role (a kernel is its code object and symbol: the same name in another
+  module is another kernel), and its module's code is still given to
+  Waitcheck. For a Triton or Gluon role the same holds for a compiled kernel
+  (code object and name) only the first call launched, such as another
+  specialization of a function the second call launched; launches inside
+  Triton's autotuner benchmarking are its trials, not the role's launches,
+  in either call.
+  Waitcheck's capture keeps the code of such a kernel. Waitcheck reads code objects, not launches: its capture (also
+  of a Triton or Gluon role) keeps each launched kernel's code object and
+  name, takes no memory snapshot, writes no replay record and is not held to
+  the replay's launch and memory limits, and a launch the recorder
+  skipped leaves it short only when its code object is missing too. The
+  recorder forwards each HIP call to the runtime's own definition, also when
+  a Python extension loaded the runtime into a local scope.
+  Of a module the role loaded at run time, or a FlyDSL or asm code object,
+  it checks the kernels launched from it (a module launch through an API
+  the recorder does not decode still names its kernel by its function
+  handle); a kernel its deadline left
+  no time for is unverified. A
+  launch of the role's that names no single module kernel (`hipGraphLaunch`,
+  the multi-device APIs), or a module launch whose code object the recorder
+  cannot recover, leaves every tool unverified, since its code may be in a
+  module no tool lists.
+- Volta checks one workgroup of each launch. The capture records no element
+  types, so each array is a whole allocation of 32-bit words: pointers into
+  one allocation reach one array (an interior pointer is passed as its
+  address), and an access past a tensor but inside its allocation is not out
+  of bounds there. A PyTorch tensor's allocation is the size it requested,
+  not the rounded allocator block it sits in; a pointer into a block's
+  padding, or into an allocator block that holds no tensor, is not
+  recorded. Each array lies in a 4 GiB block of its own at the
+  offset its captured address had in one (the low 32 bits are kept), in the
+  order of the captured addresses, so a branch on a pointer's alignment or on
+  which of two pointers is lower takes the GPU's path, and an access past
+  an array's end reaches no other array; distances between allocations are
+  not kept. An access past an array's end that, taken from that array, falls
+  inside another allocation of the launch at the captured addresses leaves
+  VR6 unverified, not a finding: on the GPU it may have been that
+  allocation's element. A kernel whose path depends on the distance between
+  two allocations (rather than their order or alignment) can take another
+  path in this layout than on the GPU, so every launch is run again with
+  every allocation at its captured address, and a verdict counts only where
+  the two runs agree: a rule is proved only when both runs prove it, and a
+  rejection is a finding only when the second run rejects the same rule at
+  the same instruction and the same access, each global address taken back
+  to where the capture read it (the two layouts may name one address by
+  different arrays). Anything else, also a second run that does not
+  conclude, is unverified. This doubles Volta's analysis time per launch.
+  A launch identical to an analysed one, at the same captured addresses,
+  has that one's verdict (its findings are not counted again; the result's
+  `repeated_launches` counts such launches); at other addresses it is
+  analysed again.
+  A report longer than 64 MiB stops the run, which is then unverified. The capture names each allocation by its device address. A global address in a finding's
+  location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object,
+  launch description (the contents of small input arrays included) and set
+  of captured addresses. A run
+  Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
+  lifetime), proves no rule; an allocation that is not whole 32-bit words is
+  not described and stays unverified, and so is a kernel that declares a
+  hidden argument whose value the capture does not record (a hostcall,
+  printf or heap buffer, a queue or aperture address, a multi-grid or
+  device-enqueue field: printf, assert and device malloc use them); the
+  geometry, dynamic LDS size and the arguments that are zero for a recorded
+  launch (remainders, global offsets) are filled. The scoring process checks that the
+  analysed capsule, assembly and launch description, and every run's log, are
+  the entry point's files (regular files inside its output, with the digests
+  it recorded), that the capsule is the one built beside its launch's record and
+  says what that record says (code object, kernel, grid and the memory every
+  pointer reaches; for a HIP-runtime launch also its block, dynamic LDS and
+  every argument, each passed as its metadata declares it (an 8-byte global
+  buffer as a pointer, anything else as bytes), for a Triton launch its workgroup size (`num_warps` times
+  the warp size), dynamic LDS and its pointer and scalar arguments, each
+  in the slot its signature gives and a scalar compared as the bytes the
+  kernel receives; a capsule's scratch must follow from the record and it
+  may relocate no memory, since the launcher acts on both before the
+  dispatch; rocJITsu checks the same), and recomputes the description from the
+  capsule. Volta's AMD
+  model has only input and output arrays; an allocation the launch changed is
+  an output whose elements can be read only after the workgroup wrote them,
+  so an in-place update stops the run, which is then unverified, as is any
+  instruction Volta does not model. Unchanged bytes do not prove a launch
+  did not write an allocation: a run that stops writing one described as an
+  input is repeated with it as an output, and the scoring process
+  recomputes the description with that allocation as an output. What a
+  run found before it stopped stands even when the repeat runs out of time,
+  and is confirmed by its own run at the captured addresses, under its own
+  description (the repeat can stop before reaching it). A code
+  object whose metadata names no target (the vendored asm kernels) is
+  disassembled for the processor its ELF header names. Lanes of one store writing one LDS word
+  (a write/write conflict alone) is unverified, not a finding: Volta cannot
+  compare the values written. A read of an LDS word no wave wrote (VR5) is
+  never a finding. The image's Volta lists every witness of a failed check
+  (upstream prints three and counts the rest); were a report to count some,
+  a count names no conflict, so the rule would be unverified, and no
+  baseline finding would excuse the listed ones, since the list would be
+  incomplete (also when only the run at the captured addresses lists them
+  incompletely). A failed check that names no witness is unverified too.
+  An epoch witness keeps the thread behind each of its events. Input arrays of up to 64 Ki words carry their captured
+  contents, so indices loaded from them stay concrete.
 - CSAN sees PyTorch dispatches only; AKA's static policy already forbids
   candidates from switching streams.
 
@@ -232,11 +428,11 @@ looks compatible. The selected reference and verified image ID are recorded unde
 `plan.source_evidence.metadata.scoring_runtime`, serialized with the report,
 and covered by the plan fingerprint.
 
-All six sidecars use the same digest-pinned ROCm 10 base as scoring. Triton
+Every sidecar uses the same digest-pinned ROCm 10 base as scoring. Triton
 FpSan uses the base image's compiler and checks its exact package version; it
 does not install the older Python 3.10 / ROCm 7.2 wheels. GPU ASan installs its
 checksum-locked runtime into a separate versioned directory. Native rocJITsu
-engines retain their pinned GCC build stage, then run and compile candidate
+engines and Volta retain their pinned GCC or Rust build stage, then run and compile candidate
 fixtures in the ROCm 10 runtime stage. Tool-specific dependencies stay inside
 their sidecars. A sidecar is not a replacement scoring image and must not be
 used to establish a new performance baseline.
@@ -254,9 +450,10 @@ The pinned sidecar dependencies are recorded in
 | --- | --- |
 | `triton_fpsan` | Bundled AMD Triton `3.8.0+git4cff872c.rocm10.0.0`; equivalent and known-wrong comparisons each require compiler instrumentation metadata. |
 | `gpu_asan` | Checksum-locked ROCm 10 ASan packages, separate from the normal scoring SDK. |
-| `rocjitsu` | rocJITsu from pinned `rocm-systems` commit `0bf561a0...`, built with GCC 13 for `gfx950`. |
-| `rocjitsu_waitcheck` | rocJITsu Waitcheck C API and CLI from pinned `rocm-systems` commit `ed35c0b...`; zstd source is separately checksum-locked. |
-| `rocjitsu_consan` | rocJITsu ConSan HSA hook from the same pinned `ed35c0b...` source, forced to strict record/replay mode. |
+| `rocjitsu` | rocJITsu from pinned `rocm-systems` commit `32557c8c...` (the race plugin with direct-to-LDS tracking and LDS write-after-write reports), built with GCC 13 for `gfx950`. |
+| `rocjitsu_waitcheck` | rocJITsu Waitcheck experimental C API and CLI from pinned `rocm-systems` commit `38accdf9...`; zstd source is separately checksum-locked. |
+| `rocjitsu_consan` | rocJITsu ConSan HSA hook from pinned `rocm-systems` commit `ed35c0b...`, forced to strict record/replay mode. |
+| `volta` | Volta (`francois141/revolta`, MIT) `volta_cli` from pinned commit `886c9fd1...`, built by Rust 1.100.0 (installed by rustup-init 1.29.4, checked against its published SHA-256) with that commit's lock file and one patch (`docker/eval-tools/volta/list-every-witness.patch`) so its report lists every witness of a failed check instead of three. |
 | `hip_fpsan` | HIP-FpSan headers/source from pinned commit `0ac9be8a...`. |
 | `page_fault_guard` | None: the scoring base unchanged (the lane only switches allocators off). |
 | `csan` | None: PyTorch's bundled `torch.cuda._sanitizer`. |
@@ -350,7 +547,8 @@ is qualified. The current `gfx950` startup qualification is stricter:
 | Triton FpSan | Passing on hardware; eligible task paths can proceed to candidate attestation. |
 | HIP-FpSan | Passing on hardware; explicitly ported task paths can proceed to candidate attestation. |
 | GPU ASan | Not qualified on the new runtime: safe probes fail on the tested hosts. The runtime stays unavailable when its required controls fail; historical ROCm 7.2 results do not qualify this image. |
-| rocJITsu | Passing on hardware with barrier-safe and deliberately racy LDS fixtures; an applicable candidate still needs a native HIP launcher or validated AOT replay capsule. |
+| rocJITsu | Passing on hardware with barrier-safe and deliberately racy LDS and direct-to-LDS fixtures; schema-v3 candidates are replayed from evaluator-captured capsules. |
+| Volta | Passing on hardware with a barrier-safe and a deliberately racy LDS fixture; schema-v3 candidates are analysed from the same capsules as rocJITsu. |
 | rocJITsu Waitcheck | Passing on hardware: a correct `s_waitcnt lgkmcnt(0)` fixture is clean and a missing-wait fixture produces one exact hazard. Candidate use still requires exact SHA-256, kernel name, and entry attestation. |
 | rocJITsu ConSan | Passing on hardware in strict record/replay: a single-wave LDS fixture is clean and a two-wave conflicting fixture produces complete FNV-attributed diagnostics. Candidate use still requires an exact code object, focused loader, and separate oracle. |
 
@@ -386,7 +584,7 @@ Additional boundaries:
 Building requires Docker and network access to the pinned package and source
 locations. Runtime sidecars themselves start with networking disabled.
 
-Build all nine local `gfx950` images from the repository root (a run builds
+Build all ten local `gfx950` images from the repository root (a run builds
 any missing default image on first use):
 
 ```bash
@@ -413,6 +611,7 @@ agent-kernel-arena/eval-tool-hip-fpsan:gfx950-rocm10
 agent-kernel-arena/eval-tool-page-fault-guard:gfx950-rocm10
 agent-kernel-arena/eval-tool-csan:gfx950-rocm10
 agent-kernel-arena/eval-tool-tilelens:gfx950-rocm10
+agent-kernel-arena/eval-tool-volta:gfx950-rocm10
 ```
 
 Check that the workers start and report their pinned assets:
@@ -444,7 +643,8 @@ worker:
 | --- | --- |
 | `triton_fpsan` | Compile both equivalent and known-wrong reference/candidate pairs in separate caches; require matching/distinct digests respectively and FpSan compiler metadata for every compiled kernel. |
 | `gpu_asan` | Compile and run safe/OOB HIP fixtures and safe/OOB Triton fixtures; the task profile selects the relevant lane. |
-| `rocjitsu` | Require a barrier-protected fixture to remain clean and a deliberately racy LDS fixture to report a race. |
+| `rocjitsu` | Under the race configuration, a barrier-protected LDS exchange and a waited direct-to-LDS load must run clean, a racy LDS exchange must report an LDS race, and a racy direct-to-LDS load must report a race on the load into LDS; every run must complete and print the detector's summary. |
+| `volta` | Compile a barrier-protected and a racy LDS exchange into one code object, describe each launch as a captured one is described, run each in both layouts (apart and at a captured address), and require the production verdict rules, which count a verdict only where the two runs agree, to prove the first and reject the second under VR1. |
 | `rocjitsu_waitcheck` | Compile unbundled `gfx950` code objects and run the production entrypoint, inventory, C API, and parser on the correct-wait and missing-wait fixtures; retain a direct CLI hazard check as an independent engine control. |
 | `rocjitsu_consan` | Compile raw safe/racy HSACOs plus an image-owned module launcher, run the production entrypoint with separate instrumented/oracle argv, require the oracle environment to be scrubbed, and make the production parser return clean/finding with exact FNV attribution. |
 | `hip_fpsan` | Require explicitly ported equivalent expressions to match and a known-wrong expression to produce a different digest. |
@@ -499,8 +699,8 @@ global milestone.
 
 This plan governs task-declared adapters. Schema-v3 tasks follow the default
 set instead: framework adapters replace phase 2, the v3 capture closes phase 3
-for Triton and Gluon launches (FlyDSL and HIP code objects are captured for
-Waitcheck, not replay), and the `gated` policy with baseline rechecks replaces
+for every language's launches (Triton and Gluon at Triton's launcher, HIP,
+FlyDSL and asm at the HIP runtime), and the `gated` policy with baseline rechecks replaces
 the advisory/required choice of phases 5–6. Top-level resume freshness and the
 same-phase agent/evaluator boundary of phase 4 remain open for every path.
 
@@ -597,7 +797,8 @@ is declared), and the protected set includes `_aka_eval/` and `task.yaml`. The
 language is the run's `target_language`. The `task.yaml` schema has no
 `evaluation_profile` or `evaluation_tools` fields and needs none: every tool
 uses the framework's own v3 adapter (the workspace runner's `sanitize` lanes
-and the image-owned `aka_v3_entrypoint` capture for Waitcheck and rocJITsu),
+and the image-owned `aka_v3_entrypoint` capture for Waitcheck, rocJITsu and
+Volta),
 described in
 [Default sanitizers for schema-v3 tasks](#default-sanitizers-for-schema-v3-tasks).
 A language a tool cannot handle reports `unsupported` or `not_applicable`
@@ -614,8 +815,8 @@ image or top-level policy, or raise the run-level timeout.
 Reserved framework options are rejected at both run and task level. They are
 `positive_control_required`; GPU ASan's `asan_runtime_dir`,
 `hip_asan_runtime`, `host_asan_preload`, `host_asan_lib_dir`, and
-`normal_rocm_lib_dir`; rocJITsu's `rocjitsu_binary` and `config_path`; and
-Waitcheck's `waitcheck_binary` and `waitcheck_capi_wrapper`; ConSan's
+`normal_rocm_lib_dir`; rocJITsu's `rocjitsu_binary` and `config_path`; Volta's
+`volta_binary`; and Waitcheck's `waitcheck_binary` and `waitcheck_capi_wrapper`; ConSan's
 `consan_hook`; and HIP-FpSan's `include_dir` and `public_header`. The
 host/runtime probe is the only authority for those values.
 
@@ -701,8 +902,10 @@ current tool invocation and the same resolved path is used for the injected
 environment variable, metadata, and parser. Relative paths are recommended;
 an absolute path is accepted only when it resolves below that invocation
 directory. Native HIP rocJITsu applies the same containment rule to
-`race_report` and requires the report filename to remain `race.log`. AOT replay
-does not accept a task-configured race-report path.
+`race_report` and requires the report filename to remain `race.log`; the sidecar
+writes each run's rocJITsu configuration with its file sink in that report's
+directory, as the schema-v3 replays do.
+AOT replay does not accept a task-configured race-report path.
 
 For tasks with an execution config, evidence includes every declared candidate path, protected task
 input, and directly referenced local command input. Use

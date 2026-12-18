@@ -51,6 +51,7 @@ RUNTIME_OPTION_KEYS: dict[str, frozenset[str]] = {
     ),
     "rocjitsu_consan": frozenset({"consan_hook"}),
     "hip_fpsan": frozenset({"include_dir", "public_header"}),
+    "volta": frozenset({"volta_binary"}),
 }
 
 
@@ -76,6 +77,9 @@ def _validate_keys(
         raise ValueError(f"{field} contains unknown fields: {sorted(unknown)}")
 
 
+MIN_ANALYSIS_BUDGET_SECONDS = 30
+
+
 def _timeout(value: Any, *, field: str, maximum: int = MAX_TOOL_TIMEOUT_SECONDS) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ValueError(f"{field} must be an integer")
@@ -97,6 +101,7 @@ _ADAPTER_OPTION_KEYS = {
     "page_fault_guard": frozenset(),
     "csan": frozenset(),
     "tilelens": frozenset({"num_sms"}),
+    "volta": frozenset({"analysis_budget_s"}),
 }
 _ARGV_OPTIONS = frozenset({"command", "comparison_command", "launcher", "oracle_command"})
 
@@ -124,6 +129,11 @@ def _adapter_options(tool: str, value: Any, *, field: str) -> dict[str, Any]:
                 raise ValueError(f"{field}.kernel_entry must be a non-negative integer") from error
             if isinstance(parsed, bool) or not isinstance(parsed, int) or parsed < 0:
                 raise ValueError(f"{field}.kernel_entry must be a non-negative integer")
+        elif key == "analysis_budget_s":
+            # The entry point starts no launch with less than 10 seconds of the
+            # budget left, so a shorter budget would analyse nothing.
+            if _timeout(item, field=f"{field}.analysis_budget_s") < MIN_ANALYSIS_BUDGET_SECONDS:
+                raise ValueError(f"{field}.analysis_budget_s must be at least {MIN_ANALYSIS_BUDGET_SECONDS} seconds")
         elif not isinstance(item, str) or not item.strip() or "\x00" in item:
             raise ValueError(f"{field}.{key} must be a nonempty NUL-free string")
     return dict(value)
