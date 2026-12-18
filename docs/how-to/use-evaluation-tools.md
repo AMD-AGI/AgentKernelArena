@@ -274,7 +274,12 @@ default per-tool deadline is 1200 seconds.
   of captured addresses. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
   lifetime), proves no rule; an allocation that is not whole 32-bit words is
-  not described and stays unverified. The scoring process checks that the
+  not described and stays unverified, and so is a kernel that declares a
+  hidden argument whose value the capture does not record (a hostcall,
+  printf or heap buffer, a queue or aperture address, a multi-grid or
+  device-enqueue field: printf, assert and device malloc use them); the
+  geometry, dynamic LDS size and the arguments that are zero for a recorded
+  launch (remainders, global offsets) are filled. The scoring process checks that the
   analysed capsule, assembly and launch description are the entry point's
   files, that the capsule is the one built beside its launch's record and
   says what that record says (code object, kernel, grid and the memory every
@@ -282,8 +287,9 @@ default per-tool deadline is 1200 seconds.
   every argument, for a Triton launch its workgroup size (`num_warps` times
   the warp size), dynamic LDS and its pointer and scalar arguments, each
   in the slot its signature gives and a scalar compared as the bytes the
-  kernel receives;
-  rocJITsu checks the same), and recomputes the description from the
+  kernel receives; a capsule's scratch must follow from the record and it
+  may relocate no memory, since the launcher acts on both before the
+  dispatch; rocJITsu checks the same), and recomputes the description from the
   capsule. Volta's AMD
   model has only input and output arrays; an allocation the launch changed is
   an output whose elements can be read only after the workgroup wrote them,

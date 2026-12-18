@@ -150,6 +150,13 @@ def source_abi(src: object, *, pointer_bindings: Mapping[int, tuple[str, int]],
                             scalar_values=scalar_values)
 
 
+def triton_scratch(metadata: object, grid: Sequence[int]) -> ScratchSpec:
+    """The scratch a Triton launch of ``grid`` (three dimensions) gets: profile scratch per program, no global."""
+    profile_per_grid = int(_metadata_value(metadata, "profile_scratch_size", 0) or 0)
+    return ScratchSpec(global_bytes=0, profile_bytes=profile_per_grid * grid[0] * grid[1] * grid[2],
+                       profile_alignment=int(_metadata_value(metadata, "profile_scratch_align", 1) or 1))
+
+
 def extract_triton_aot(
     compiled_kernel: object,
     output_dir: Path,
@@ -179,14 +186,9 @@ def extract_triton_aot(
         raise CapsuleValidationError("Triton num_warps/warp_size metadata is invalid")
     launch = LaunchSpec(grid3, (num_warps * warp_size, 1, 1), int(_metadata_value(metadata, "shared", 0)))
     launch.validate()
-    profile_per_grid = int(_metadata_value(metadata, "profile_scratch_size", 0))
     if int(_metadata_value(metadata, "global_scratch_size", 0)) != 0:
         raise CapsuleValidationError("Triton global scratch allocation is not supported by the AOT replay MVP")
-    scratch = ScratchSpec(
-        global_bytes=0,
-        profile_bytes=profile_per_grid * grid3[0] * grid3[1] * grid3[2],
-        profile_alignment=int(_metadata_value(metadata, "profile_scratch_align", 1)),
-    )
+    scratch = triton_scratch(metadata, grid3)
     scratch.validate()
     abi = build_triton_abi(
         indexed_signature,
@@ -209,4 +211,4 @@ def extract_triton_aot(
     )
 
 
-__all__ = ["TritonAotArtifact", "build_triton_abi", "extract_triton_aot", "source_abi"]
+__all__ = ["TritonAotArtifact", "build_triton_abi", "extract_triton_aot", "source_abi", "triton_scratch"]

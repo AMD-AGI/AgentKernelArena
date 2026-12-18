@@ -241,9 +241,14 @@ static void *hip_symbol(const char *symbol) {
   return found;
 }
 
+/* Resolved once per symbol; two threads that both resolve it store the same pointer. */
 #define NEXT(symbol, type)                                                                         \
-  static __typeof__(type) next_##symbol;                                                          \
-  if (!next_##symbol) next_##symbol = (type)hip_symbol(#symbol);                                   \
+  static __typeof__(type) resolved_##symbol;                                                      \
+  __typeof__(type) next_##symbol = __atomic_load_n(&resolved_##symbol, __ATOMIC_ACQUIRE);          \
+  if (!next_##symbol) {                                                                            \
+    next_##symbol = (type)hip_symbol(#symbol);                                                     \
+    __atomic_store_n(&resolved_##symbol, next_##symbol, __ATOMIC_RELEASE);                         \
+  }                                                                                                \
   if (!next_##symbol) {                                                                            \
     fprintf(stderr, "aka launch recorder: %s is not in the HIP runtime\n", #symbol);               \
     abort();                                                                                       \
@@ -281,6 +286,35 @@ int hipModuleLoad(void **module, const char *path) {
     remember_module(*module, data, data ? (size_t)size : 0);
     free(data);
   }
+  return status;
+}
+
+/* An unloaded module's image copy and function names are released: a JIT that cycles through
+ * modules keeps only the live ones. */
+static void forget_module(void *module) {
+  pthread_mutex_lock(&table_lock);
+  for (size_t i = 0; i < module_count; ++i) {
+    if (modules[i].module == module) {
+      free(modules[i].image);
+      modules[i] = modules[--module_count];
+      break;
+    }
+  }
+  for (size_t i = 0; i < function_count;) {
+    if (functions[i].module == module) {
+      free(functions[i].name);
+      functions[i] = functions[--function_count];
+    } else {
+      ++i;
+    }
+  }
+  pthread_mutex_unlock(&table_lock);
+}
+
+int hipModuleUnload(void *module) {
+  NEXT(hipModuleUnload, int (*)(void *));
+  int status = next_hipModuleUnload(module);
+  if (status == 0) forget_module(module);
   return status;
 }
 

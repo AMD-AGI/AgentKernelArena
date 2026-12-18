@@ -1117,3 +1117,23 @@ def test_a_triton_capsule_must_hold_each_argument_in_its_launchs_slot(tmp_path):
     swapped = replace(capsule, abi=(replace(second, index=0), replace(first, index=1), *rest))
     assert v3_tools._record_mismatch(directory, record, swapped) == \
         "the capsule's arguments are not in its launch's order"
+
+
+def test_a_capsule_must_take_its_scratch_and_relocations_from_its_launch(tmp_path):
+    from dataclasses import replace
+
+    from src.eval_tools.adapters.replay_capsule import RelocationSpec, ScratchSpec
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    record = json.loads((directory / "launch.json").read_text())
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    # The launcher allocates scratch and rewrites snapshot bytes from these fields before the dispatch.
+    grown = replace(capsule, scratch=ScratchSpec(profile_bytes=4096, profile_alignment=64))
+    assert v3_tools._record_mismatch(directory, record, grown) == "the capsule's scratch is not its launch's"
+    first, second = capsule.allocations[:2]
+    moved = replace(capsule, relocations=(RelocationSpec(first.id, 0, second.id, 0),))
+    assert v3_tools._record_mismatch(directory, record, moved) == \
+        "the capsule relocates memory its launch's record does not"

@@ -1010,3 +1010,19 @@ def test_an_overrun_named_by_another_array_at_the_captured_addresses_is_still_co
     assert _judged_runs([run], "k", elsewhere)[0].status == "inconclusive"
     other = read_log(there.replace("0x1200", "0x1204"), there_code, captured, captured=captured)
     assert _judged_runs([run], "k", other)[0].status == "inconclusive"
+
+
+def test_a_hidden_argument_the_capture_does_not_record_makes_the_launch_undescribable():
+    from src.tools.arena_eval import codeobject
+    from tests.eval_tools.test_hip_launch_capture import code_object, kernel_metadata
+
+    known = [(0, 8, "global_buffer"), (8, 4, "hidden_block_count_x"), (20, 2, "hidden_group_size_x"),
+             (26, 2, "hidden_remainder_x"), (40, 8, "hidden_global_offset_x")]
+    info = codeobject.kernels(code_object(kernel_metadata("k", known, 64)))["k"]
+    params = volta_adapter.kernel_arguments(info, (3, 1, 1), (64, 1, 1), 0, {0: "a0"}, {})
+    assert params[:2] == [{"ptr": "a0"}, {"int": 3}]
+    # A hostcall buffer (printf, assert) holds a runtime address the capture does not record.
+    unknown = known + [(48, 8, "hidden_hostcall_buffer")]
+    info = codeobject.kernels(code_object(kernel_metadata("k", unknown, 64)))["k"]
+    with pytest.raises(volta_adapter.VoltaInputError, match="hidden_hostcall_buffer"):
+        volta_adapter.kernel_arguments(info, (3, 1, 1), (64, 1, 1), 0, {0: "a0"}, {})

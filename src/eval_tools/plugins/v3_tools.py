@@ -28,7 +28,8 @@ from ..adapters.aka_v3_capsules import (
     triton_launch_abi,
 )
 from ..adapters.native_launcher import _scalar_bytes
-from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
+from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule, ScratchSpec
+from ..adapters.triton_aot import triton_scratch
 from ..contracts import (
     CapabilityCheck,
     CapabilityState,
@@ -230,6 +231,18 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
 
         if slots(capsule.abi) != slots(triton_launch_abi(record)):
             return "the capsule's arguments are not in its launch's order"
+    # The launcher allocates scratch and rewrites snapshot bytes from these
+    # fields before the dispatch: the recorder emits no relocation, and the
+    # scratch follows from the record.
+    if capsule.relocations:
+        return "the capsule relocates memory its launch's record does not"
+    if record.get("recorder") == HIP_RUNTIME_RECORDER:
+        scratch = ScratchSpec()
+    else:
+        grid = [int(value) for value in record["grid"]]
+        scratch = triton_scratch(record.get("metadata") or {}, grid + [1] * (3 - len(grid)))
+    if capsule.scratch != scratch:
+        return "the capsule's scratch is not its launch's"
     referenced = {argument.ref for argument in capsule.abi if argument.kind == "pointer" and argument.ref}
     named = [(str(item["id"]), int(item["byte_size"]), item["before_blob"], item["expected_blob"])
              for item in record["allocations"] if item["id"] in referenced]

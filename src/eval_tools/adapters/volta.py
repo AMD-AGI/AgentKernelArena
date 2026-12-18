@@ -208,7 +208,20 @@ def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+# Hidden arguments that are zero for every recorded launch: whole workgroups
+# (no remainder), no global offset, and padding.
+_ZERO_HIDDEN = frozenset({"hidden_remainder_x", "hidden_remainder_y", "hidden_remainder_z", "hidden_global_offset_x",
+                          "hidden_global_offset_y", "hidden_global_offset_z", "hidden_none"})
+
+
 def _hidden_value(kind: str, grid: Sequence[int], block: Sequence[int], dynamic_lds: int) -> int | None:
+    """The value the runtime gives a hidden argument, from the geometry; ``None`` for an explicit argument.
+
+    A hidden argument whose value the capture does not record (a hostcall,
+    printf or heap buffer, a queue or aperture address, a multi-grid or
+    device-enqueue field) makes the launch undescribable: a kernel that reads
+    it could take a path the GPU did not.
+    """
     if kind.startswith("hidden_block_count_"):
         return grid["xyz".index(kind[-1])]
     if kind.startswith("hidden_group_size_"):
@@ -217,6 +230,10 @@ def _hidden_value(kind: str, grid: Sequence[int], block: Sequence[int], dynamic_
         return 3
     if kind == "hidden_dynamic_lds_size":
         return dynamic_lds
+    if kind in _ZERO_HIDDEN:
+        return 0
+    if kind.startswith("hidden_"):
+        raise VoltaInputError(f"the kernel reads hidden argument {kind}, whose value the capture does not record")
     return None
 
 
