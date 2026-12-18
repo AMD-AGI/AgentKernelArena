@@ -402,7 +402,9 @@ def _build_command(
     # No sandbox of the CLI's own: the run already sits in the benchmark's container. This is spelled as
     # two configuration overrides. The CLI's bypass flag gives the same access but also sets the approval
     # policy to "never", which an account's managed requirements can forbid; the CLI then rejects every
-    # command of the agent. With full access a command needs no approval, so "on-request" never asks.
+    # command of the agent. With full access an ordinary shell command needs no approval, so "on-request"
+    # does not come up for one. Nobody answers an approval request in a headless run: a call that still
+    # raised one would not be approved.
     cmd = [
         agent_bin, "exec", "--json",
         "-c", 'sandbox_mode="danger-full-access"', "-c", 'approval_policy="on-request"',

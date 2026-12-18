@@ -105,6 +105,14 @@ def test_codex_full_access_is_two_overrides_not_the_bypass_flag(budget_mode, res
             overrides.update(tomllib.loads(cmd[index + 1]))
     assert overrides["sandbox_mode"] == "danger-full-access"
     assert overrides["approval_policy"] == "on-request"
+    # A continued session keeps its thread id, and the overrides are options of `exec`, before `resume`.
+    if resume_id is None:
+        assert "resume" not in cmd
+    else:
+        resume_at = cmd.index("resume")
+        assert cmd[resume_at + 1] == resume_id
+        for key in ("sandbox_mode=", "approval_policy="):
+            assert next(index for index, arg in enumerate(cmd) if arg.startswith(key)) < resume_at
 
 
 @pytest.mark.parametrize("budget_mode", ["limits", "iterations"])

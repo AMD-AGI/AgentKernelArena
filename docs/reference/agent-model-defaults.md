@@ -196,7 +196,8 @@ stdin; Cursor receives a literal prompt argument:
 codex exec --json -c 'sandbox_mode="danger-full-access"'
   -c 'approval_policy="on-request"'
   --skip-git-repo-check [--ephemeral] -c features.memories=false
-  --cd <workspace> --model <model>
+  -c 'web_search="disabled"' --cd <workspace>
+  [-c 'sqlite_home="<state directory>"'] --model <model>
   -c 'model_reasoning_effort="<effort>"' [resume <thread id>] -- -
 
 claude --print --verbose --output-format stream-json
@@ -231,7 +232,9 @@ Codex gets full access through two configuration overrides
 through `--dangerously-bypass-approvals-and-sandbox`. The flag gives the same
 access but also sets the approval policy to `never`; where an account's managed
 requirements forbid that policy, the CLI rejects every command of the agent.
-With full access no command needs an approval, so the agent is never asked.
+With full access an ordinary shell command needs no approval. Nobody answers an
+approval request in a headless run, so a call that still raised one would not be
+approved.
 Claude receives `IS_SANDBOX=1` and
 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` through its subprocess environment. Existing
 permissive tool execution is retained for Arena's controlled runtime; it does

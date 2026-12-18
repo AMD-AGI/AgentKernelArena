@@ -16,8 +16,8 @@ This topic summarizes the features available in each AgentKernelArena release. F
   of `--dangerously-bypass-approvals-and-sandbox`. The flag also sets the
   approval policy to `never`. An account whose managed requirements forbid that
   policy had every command of the agent rejected, so a run ended without the
-  agent having done anything. What the agent may do in the container is
-  unchanged
+  agent having done anything. The agent's access in the container is the same
+  as before: full access, without a sandbox of the CLI's own
   ([Invocation and failure contract](agent-model-defaults.md#invocation-and-failure-contract)).
 - An agent no longer finds the records of what an agent CLI did before
   ([What a task gets from the host](../how-to/agents.md#what-a-task-gets-from-the-host)).
