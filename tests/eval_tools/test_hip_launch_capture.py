@@ -407,6 +407,32 @@ def test_a_stub_kernel_defined_in_two_code_objects_is_not_recorded(tmp_path):
     assert recorder._stub_kernel(1, 0)[0] == copy_kernel()
 
 
+def test_a_kernel_the_extension_launched_while_it_loaded_is_noted_once_it_is_known(tmp_path, monkeypatch):
+    import os
+    from types import SimpleNamespace
+
+    import src.tools.arena_eval.launch_capture as launch_capture
+
+    code = tmp_path / "a.co"
+    code.write_bytes(copy_kernel())
+    extension = tmp_path / "ext.so"
+    monkeypatch.setattr(launch_capture, "_library_of",
+                        lambda address: {1: os.path.realpath(extension), 2: "/torch/lib/libtorch_hip.so"}.get(address, ""))
+    recorder = _FakeRecorder(tmp_path, {})
+    recorder._hip = SimpleNamespace(hipKernelNameRefByPtr=lambda function, stream: {1: b"_Z4copyPKfPfiS_",
+                                                                                     2: b"torch_fill"}[function.value])
+    recorder.warmup = True  # the role's module is loading; its extension is not known yet
+    stub = min(launch_capture._STUB_APIS)
+    dims = (ctypes.c_uint * 6)()
+    for function in (1, 2):
+        recorder._on_launch(0, stub, function, dims, 0, None, None, None, 0, 0)
+        recorder._on_launch(1, stub, function, dims, 0, None, None, None, 0, 0)
+    recorder.warmup = False
+    recorder.use_library(extension, [code])
+    # The extension's kernel is noted like a warm-up launch; PyTorch's is not the role's.
+    assert recorder.warmup_kernels == {(hashlib.sha256(copy_kernel()).hexdigest(), "_Z4copyPKfPfiS_")}
+
+
 def test_allocator_blocks_are_taken_at_the_size_their_tensor_requested():
     snapshot = [{"blocks": [
         {"state": "active_allocated", "address": 0x2000, "requested_size": 4, "size": 512},

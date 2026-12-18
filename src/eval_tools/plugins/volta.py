@@ -680,10 +680,11 @@ class VoltaPlugin:
             return parsed_to_run_result(self.name, ParseResult(TOOL_ERROR, reason_code="volta_v3_timeout"), execution)
         index, manifest, problem = v3_tools._load_index(context, "volta")
         if problem is not None:
-            return parsed_to_run_result(self.name, problem, execution, metadata=v3_tools._metadata(index, []))
+            return parsed_to_run_result(self.name, problem, v3_tools.index_problem(execution, index),
+                                        metadata=v3_tools._metadata(index, []))
         output = v3_tools._output_dir(context, "volta")
         captured = {item["directory"]: launch_code_object_sha256(item) for item in manifest.get("launches", [])}
-        parsed, seconds = [], 0.0
+        parsed, seconds, crashed = [], 0.0, 0
         unverified = list(index.get("skipped") or []) + v3_tools.unaccounted(manifest, index)
         # analysed launch -> description key, runs, run at the captured addresses, captured extents
         verified: dict[str, tuple[str, list[VoltaLog], VoltaLog | None, tuple]] = {}
@@ -744,6 +745,7 @@ class VoltaPlugin:
             result, problem = _judged_runs(logs, kernel, confirms, checked[-1][1])
             if result is None:
                 unverified.append(f"{entry['directory']} {problem}"[:600])
+                crashed += any(item is not None and item.failure.startswith("crashed") for item in [*logs, *confirms])
                 continue
             parsed.append(result)
             verified[entry["directory"]] = (key, extents)
@@ -761,8 +763,14 @@ class VoltaPlugin:
         # When time limits left no launch with a verdict (in both layouts), the
         # tool timed out: that blocks a baseline promotion.
         execution = v3_tools.with_timeout(execution, parsed, index.get("entries", []), metadata)
-        return parsed_to_run_result(self.name, v3_tools.aggregate("volta", parsed, unverified), execution,
-                                    metadata=metadata)
+        result = v3_tools.aggregate("volta", parsed, unverified)
+        # A solver that crashed (exited without a conclusion) and left no
+        # launch with a verdict is a tool error, not an unsupported kernel: it
+        # blocks a baseline promotion, and scoring still records it unverified.
+        if crashed and result.status == INCONCLUSIVE and not any(item.status in (PASS, FINDING) for item in parsed):
+            metadata["crashed_launches"] = crashed
+            result = ParseResult(TOOL_ERROR, reason_code="volta_v3_solver_crashed", details=result.details)
+        return parsed_to_run_result(self.name, result, execution, metadata=metadata)
 
 
 __all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "judge", "judged_result",

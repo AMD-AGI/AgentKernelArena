@@ -84,8 +84,9 @@ on their own runtime image. The quality loop gates a candidate on
 when every gate tool that can check the candidate's language ran to completion
 without a finding the old baseline does not share, so a timeout, tool error or
 missing runtime blocks promotion (an inconclusive result does not). rocJITsu,
-Waitcheck and Volta count as timed out when time limits left no launch (for
-Volta, in both layouts) with a verdict. The
+Waitcheck and Volta count as timed out when the capture timed out or time
+limits left no launch (for Volta, in both layouts) with a verdict, and Volta
+as a tool error when its solver crashed and no launch has a verdict. The
 default tools do not run on a multi-GPU task (a contract with `world_size`
 above 1): each lane calls the operator in one process on one GPU, so every tool
 records the task as `unsupported`. To add

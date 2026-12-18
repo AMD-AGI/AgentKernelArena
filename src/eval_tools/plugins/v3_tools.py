@@ -370,8 +370,15 @@ def ran_out_of_time(entry: dict) -> bool:
         texts.append(str(run.get("failure") or ""))
         if isinstance(run.get("confirm"), dict):
             texts.append(str(run["confirm"].get("failure") or ""))
-    return any(text.startswith("timeout") or "budget ran out" in text or "deadline was reached" in text
-               for text in texts)
+    return any(text.startswith("timeout") or "timed out" in text.lower() or "budget ran out" in text
+               or "deadline was reached" in text for text in texts)
+
+
+def index_problem(execution, index: dict | None):
+    """``execution``, marked as timed out when the capture that every analysis needs timed out."""
+    if index and "timed out" in str(index.get("error") or "").lower():
+        return replace(execution, timed_out=True)
+    return execution
 
 
 def with_timeout(execution, parsed: list[ParseResult], entries: list, metadata: dict):
@@ -400,7 +407,8 @@ def waitcheck_parse(plugin, context: ToolContext, execution):
                                     execution)
     index, manifest, problem = _load_index(context, "waitcheck")
     if problem is not None:
-        return parsed_to_run_result(plugin.name, problem, execution, metadata=_metadata(index, []))
+        return parsed_to_run_result(plugin.name, problem, index_problem(execution, index),
+                                    metadata=_metadata(index, []))
     output = _output_dir(context, "waitcheck")
     captured = {item["code_object"]: item["sha256"] for item in manifest.get("code_objects", [])}
     parsed, unverified = [], list(index.get("skipped") or [])
@@ -427,7 +435,8 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
                                     execution)
     index, manifest, problem = _load_index(context, "rocjitsu")
     if problem is not None:
-        return parsed_to_run_result(plugin.name, problem, execution, metadata=_metadata(index, []))
+        return parsed_to_run_result(plugin.name, problem, index_problem(execution, index),
+                                    metadata=_metadata(index, []))
     output = _output_dir(context, "rocjitsu")
     captured = {item["directory"]: launch_code_object_sha256(item) for item in manifest.get("launches", [])}
     parsed, unverified = [], list(index.get("skipped") or []) + unaccounted(manifest, index)

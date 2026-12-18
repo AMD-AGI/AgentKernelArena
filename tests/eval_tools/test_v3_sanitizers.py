@@ -829,6 +829,12 @@ def test_v3_replay_and_waitcheck_timeouts_are_timeouts_when_nothing_has_a_verdic
     index_path.write_text(json.dumps(index))
     waited = get_plugin("rocjitsu_waitcheck").parse(context, execution())
     assert waited.finding == FindingStatus.INCONCLUSIVE and waited.execution == ExecutionStatus.TIMEOUT
+    # So is an inventory that timed out before any kernel was analysed.
+    index["entries"] = [{"code_object": "k.hsaco",
+                         "error": "inventory: Command '['waitcheck']' timed out after 300 seconds"}]
+    index_path.write_text(json.dumps(index))
+    listed = get_plugin("rocjitsu_waitcheck").parse(context, execution())
+    assert listed.finding == FindingStatus.INCONCLUSIVE and listed.execution == ExecutionStatus.TIMEOUT
     # One kernel with a verdict: what timed out is unverified, the run completed.
     context = _waitcheck_artifacts(tmp_path / "partial", [_waitcheck_payload(sha, "k"), ""], sha=sha)
     index_path = Path(context.artifact_dir) / "v3-waitcheck" / "index.json"

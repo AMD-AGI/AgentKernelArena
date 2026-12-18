@@ -732,6 +732,17 @@ def test_volta_is_clean_only_when_every_launch_was_proved(tmp_path):
         _volta_artifacts(tmp_path / "unconfirmed", log, code, confirm=("", None, "timeout: volta ran 360 s")),
         execution())
     assert unconfirmed.finding == FindingStatus.INCONCLUSIVE and unconfirmed.execution == ExecutionStatus.TIMEOUT
+    # A solver that crashed on every launch is a tool error, not an unsupported kernel.
+    crashed = get_plugin("volta").parse(_volta_artifacts(tmp_path / "crashed", "thread panicked\n", 101), execution())
+    assert crashed.finding == FindingStatus.INCONCLUSIVE and crashed.execution == ExecutionStatus.TOOL_ERROR
+    assert crashed.metadata["crashed_launches"] == 1
+    # A capture that timed out leaves every analysis undone: a timeout.
+    context = _volta_artifacts(tmp_path / "capture", log, code)
+    index_path = Path(context.artifact_dir) / "v3-volta" / "index.json"
+    index = json.loads(index_path.read_text())
+    index_path.write_text(json.dumps({**index, "error": "capture failed: timed out after 900 s"}))
+    capture = get_plugin("volta").parse(context, execution())
+    assert capture.execution == ExecutionStatus.TIMEOUT
     # A launch Volta could not describe is unverified without a timeout.
     other = get_plugin("volta").parse(
         _volta_artifacts(tmp_path / "other", "", None, failure="report: volta wrote more than 4096 bytes"), execution())

@@ -235,6 +235,9 @@ class LaunchRecorder:
         self.warmup = False
         self.warmup_kernels: set[tuple[str, str]] = set()      # (code object SHA256, kernel)
         self.dispatched_kernels: set[tuple[str, str]] = set()
+        # Stub launches while the extension loads, before it is known: (library of the stub, kernel name);
+        # matched in use_library.
+        self.loading_stubs: list[tuple[str, str]] = []
         # The launch each thread has between its two callbacks; one lock
         # serialises the bookkeeping, since HIP calls arrive on any thread.
         self._inflight: dict[int, dict] = {}
@@ -260,6 +263,15 @@ class LaunchRecorder:
                     self._kernels.setdefault(name, (data, info))
             except codeobject.CodeObjectError as exc:
                 self.skipped.append(f"{path.name}: {exc}")
+        # A kernel the extension launched while it loaded is noted like a warm-up launch.
+        for owner, name in self.loading_stubs:
+            if owner != self.library:
+                continue
+            if name in self._kernels and name not in self._ambiguous:
+                data, info = self._kernels[name]
+                self.warmup_kernels.add((hashlib.sha256(data).hexdigest(), info.name))
+            else:
+                self.warmup_kernels.add(("", f"{name or 'a kernel'} launched while the extension loaded"))
 
     # -- installation ---------------------------------------------------------------------------------
     def install(self) -> None:
@@ -560,6 +572,19 @@ class LaunchRecorder:
     def _note_warmup(self, api, function, stream, caller) -> None:
         """Note a role kernel the warm-up call launched; a module's code goes where Waitcheck reads it."""
         try:
+            if not self.library and (api in _STUB_APIS or (api in _UNRECORDED and _UNRECORDED[api][1])):
+                # The extension is not known while it loads: keep the stub's
+                # library and kernel name, matched once it is (use_library).
+                # A stub of another library (PyTorch's) is dropped there; one
+                # whose name cannot be read leaves the extension's replays unchecked.
+                try:
+                    self._hip = self._hip or _hip_runtime()
+                    raw = self._hip.hipKernelNameRefByPtr(ctypes.c_void_p(function or 0), ctypes.c_void_p(stream or 0))
+                    name = (raw or b"").decode(errors="replace")
+                except Exception:
+                    name = ""
+                self.loading_stubs.append((_library_of(function or 0), name))
+                return
             if api in _UNRECORDED:
                 name, by_stub = _UNRECORDED[api]
                 if self._ours_by_stub(function) if by_stub else self._ours_by_caller(caller):
