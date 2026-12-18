@@ -63,24 +63,51 @@ def parse_gpu_asan(
     return ParseResult(PASS, reason_code="gpu_asan_clean", attested=True)
 
 
-_RACE_START_RE = re.compile(
-    r"^RACE\s+type=(?P<type>\S+)\s+reg=(?P<reg>\d+)\s+wave=(?P<wave>\d+)\s+"
-    r"lane=(?P<lane>\d+)\s+wg=(?P<wg>[^\s]+)(?:\s+conflict=(?P<conflict>\S+))?",
-    re.M,
-)
-_KERNEL_RE = re.compile(r'^\[rocjitsu\]\s+Kernel dispatch:\s+"(?P<kernel>[^"]+)"', re.M)
+# rocJITsu race reports. A report starts with a structured header line,
+#   RACE kernel=K symbol=S dispatch=D type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown
+# (register hazards add producer_pc=, consumer_pc=, counter=, required_wait=, width=,
+# lanes= and bytes=; an older release wrote only type=, reg=, wave=, lane=, wg= and
+# conflict=), continues with a human-readable explanation and trace, and ends
+# with END_RACE. A sink may prefix each line with a bracketed tag.
+_RACE_START_RE = re.compile(r"^[ \t]*(?:\[[^\]\n]*\][ \t]*)?RACE[ \t]+(?P<fields>\S[^\n]*)$", re.M)
+_RACE_FIELD_RE = re.compile(r"(\w+)=(\S*)")
+_RACE_KIND_RE = re.compile(r"\((RAW|WAR|WAW)\)")
+_KERNEL_RE = re.compile(
+    r'^\[rocjitsu\]\s+Kernel dispatch:\s+"(?P<kernel>[^"]+)"(?:\s+symbol="(?P<symbol>[^"]*)")?', re.M)
+
+
+def _kernel_symbol(name: Optional[str]) -> Optional[str]:
+    if not name or name == "?":
+        return None
+    return name[:-3] if name.endswith(".kd") else name
 
 
 def rocjitsu_dispatch_kernels(text: str) -> tuple[str, ...]:
-    """Return kernels from canonical rocJITsu dispatch records only."""
+    """Return kernels (display names and ELF symbols) from canonical rocJITsu dispatch records only."""
 
-    return tuple(match.group("kernel") for match in _KERNEL_RE.finditer(text))
+    names: list[str] = []
+    for match in _KERNEL_RE.finditer(text):
+        for value in (match.group("kernel"), match.group("symbol")):
+            value = _kernel_symbol(value)
+            if value and value not in names:
+                names.append(value)
+    return tuple(names)
 
 
-def _race_blocks(text: str) -> Iterable[tuple[re.Match[str], str]]:
+def _race_blocks(text: str) -> Iterable[tuple[re.Match[str], dict[str, str], str]]:
     for match in _RACE_START_RE.finditer(text):
+        fields = dict(_RACE_FIELD_RE.findall(match.group("fields")))
+        if "type" not in fields:
+            continue  # prose that happens to start with RACE
         end = text.find("END_RACE", match.end())
-        yield match, text[match.start() : (end + len("END_RACE") if end >= 0 else len(text))]
+        yield match, fields, text[match.start() : (end + len("END_RACE") if end >= 0 else len(text))]
+
+
+def _int_field(fields: dict[str, str], name: str) -> Optional[int]:
+    try:
+        return int(fields[name], 0)
+    except (KeyError, ValueError):
+        return None
 
 
 def parse_rocjitsu(
@@ -96,42 +123,49 @@ def parse_rocjitsu(
     kernel_matches = list(_KERNEL_RE.finditer(combined))
     findings = []
     seen_findings: set[tuple[object, ...]] = set()
-    for match, raw in _race_blocks(combined):
-        kernel = None
-        for candidate in kernel_matches:
-            if candidate.start() < match.start():
-                kernel = candidate.group("kernel")
-            else:
-                break
-        finding_key = (
-            match.group("type").lower(),
-            int(match.group("reg")),
-            int(match.group("wave")),
-            int(match.group("lane")),
-            match.group("wg"),
-            match.group("conflict"),
-            kernel,
-        )
+    for match, fields, raw in _race_blocks(combined):
+        kernel = _kernel_symbol(fields.get("symbol")) or _kernel_symbol(fields.get("kernel"))
+        if kernel is None:
+            for candidate in kernel_matches:
+                if candidate.start() < match.start():
+                    kernel = _kernel_symbol(candidate.group("symbol")) or _kernel_symbol(candidate.group("kernel"))
+                else:
+                    break
+        memory = fields.get("type", "unknown")
+        reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
+        hazard = _RACE_KIND_RE.search(raw)
+        # PCs are absolute addresses that change from run to run, so they stay
+        # out of the identity the baseline comparison matches on.
+        location = f"wave={fields.get('wave', '?')},lane={fields.get('lane', '?')}"
+        finding_key = (memory.lower(), fields.get("access"), reg, wave, lane, fields.get("wg"), kernel,
+                       fields.get("counter"))
         if finding_key in seen_findings:
             continue
         seen_findings.add(finding_key)
+        register = memory.upper() != "LDS"
         findings.append(
             FindingRecord(
-                kind=f"{match.group('type').lower()}-race",
+                kind=f"{memory.lower()}-race",
                 message=(
-                    f"rocJITsu reported a {match.group('type')} race at register/byte "
-                    f"{match.group('reg')} in workgroup {match.group('wg')}"
+                    f"rocJITsu reported a{' ' + hazard.group(1) if hazard else ''} {memory} "
+                    f"{'register' if register else 'byte'} {fields.get('reg', '?')} "
+                    f"{fields.get('access', 'access')} hazard in workgroup {fields.get('wg', '?')}"
                 ),
                 kernel=kernel,
-                location=f"wave={match.group('wave')},lane={match.group('lane')}",
+                location=location,
                 raw=raw,
                 metadata={
-                    "memory": match.group("type"),
-                    "register_or_byte": int(match.group("reg")),
-                    "wave": int(match.group("wave")),
-                    "lane": int(match.group("lane")),
-                    "workgroup": match.group("wg"),
-                    "conflict": match.group("conflict"),
+                    "memory": memory,
+                    "access": fields.get("access"),
+                    "hazard": hazard.group(1) if hazard else None,
+                    "register_or_byte": reg,
+                    "wave": wave,
+                    "lane": lane,
+                    "workgroup": fields.get("wg"),
+                    "conflict": fields.get("conflict"),
+                    "counter": fields.get("counter"),
+                    "required_wait": fields.get("required_wait"),
+                    "dispatch": fields.get("dispatch"),
                 },
             )
         )

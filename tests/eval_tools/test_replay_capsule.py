@@ -106,6 +106,10 @@ def test_native_launcher_contract_contains_exact_launch_and_hidden_args(tmp_path
     assert "void* arg_2 = global_scratch" in source
     assert "void* arg_3 = profile_scratch" in source
     assert "AKA_REPLAY_RESULT pass" in source
+    # Every output is compared before the result: a difference is counted per
+    # allocation and reported as a completed launch with status 4.
+    assert source.index("AKA_REPLAY_OUTPUT allocation=") < source.index("AKA_REPLAY_RESULT differs")
+    assert 'std::puts("AKA_REPLAY_RESULT differs"); return 4;' in source
     assert "hipGetDeviceProperties" in source
     assert "device_properties.maxGridSize" in source
     assert "device_properties.maxThreadsDim" in source

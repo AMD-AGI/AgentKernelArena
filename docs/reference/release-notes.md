@@ -19,6 +19,27 @@ This topic summarizes the features available in each AgentKernelArena release. F
   agent having done anything. The agent's access in the container is the same
   as before: full access, without a sandbox of the CLI's own
   ([Invocation and failure contract](agent-model-defaults.md#invocation-and-failure-contract)).
+
+- The default sanitizers on MI355X check every language's launches with a
+  newer rocJITsu race detector and a new tool, Volta
+  ([Default sanitizers](../how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).
+  The `sanitize capture` lane records HIP, FlyDSL and asm launches at the HIP
+  runtime, with each launch's arguments decoded from its code object's
+  metadata, so rocJITsu now replays them as it replays Triton and Gluon
+  launches. The rocJITsu image moves to `rocm-systems` commit `32557c8c`: the
+  race detector runs with register wait checking and LDS write-after-write
+  checking on, and reports races of direct-to-LDS loads. A replay now counts
+  when it ran the whole launch, whether or not its outputs matched the GPU's
+  bytes: in a trial run on MI355X, 27 of 28 replayed kernels that use MFMA
+  instructions had differing outputs and were recorded as unverified.
+  `volta` (new, on by default) symbolically executes each distinct captured
+  launch's ISA and reports LDS races, barrier-epoch violations, reads of a
+  register with a load pending, and out-of-bounds LDS and global accesses.
+  Waitcheck moves to `rocm-systems` commit `38accdf9` and its experimental C
+  API. The tool images are rebuilt on first use. Sanitizer decisions are not
+  comparable with earlier runs; timing, scoring and the agent's task
+  description are unchanged.
+
 - An agent no longer finds the records of what an agent CLI did before
   ([What a task gets from the host](../how-to/agents.md#what-a-task-gets-from-the-host)).
   A container of a run gets the selected CLI's login file and its

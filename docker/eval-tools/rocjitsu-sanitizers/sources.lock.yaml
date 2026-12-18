@@ -1,4 +1,6 @@
 rocm_systems: ed35c0b54547c98bab359c8732529d9f5e8fd1ae
+# Waitcheck: the experimental C API merged upstream.
+rocm_systems_waitcheck: 38accdf9ec047866b681071f15cd14a79579430c
 googletest: b514bdc898e2951020cbdca1304b75f5950d1f59
 flatbuffers: 595bf0007ab1929570c7671f091313c8fc20644e
 gcc_13: 13.4.0-6ubuntu1~22~ppa2

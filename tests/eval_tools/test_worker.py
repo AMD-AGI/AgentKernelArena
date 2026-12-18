@@ -518,3 +518,77 @@ def test_gpu_asan_uses_image_owned_normal_runtime_path(tmp_path: Path, monkeypat
         str(host.parent), str(runtime), str(runtime / "llvm/lib"),
         str(runtime / "rocm_sysdeps/lib"), "/opt/rocm/lib", "/custom/lib",
     ]
+
+
+_LDS_RACE = (
+    'RACE kernel=lds_exchange symbol=_Z12lds_exchangeILb0EEvPiPKi dispatch=1 type=LDS access=read reg=4 wave=0 '
+    "lane=0 wg=0,0,0 conflict=unknown\n  Conflict: transfer from VGPRs into LDS at PC 0x10, wave 1.\nEND_RACE\n")
+_DMA_RACE = _LDS_RACE.replace("transfer from VGPRs into LDS", "load into LDS")
+_SUMMARY = "ROCJITSU RACE DETECTION SUMMARY\n"
+
+
+def _rocjitsu_probe(outputs: dict[str, str]):
+    calls: dict[str, list[str]] = {}
+
+    def run_step(name, argv, **_kwargs):
+        calls[name] = argv
+        text = "" if name == "compile" else f"{name}_RUN_COMPLETED\n" + _SUMMARY + outputs.get(name, "")
+        return {"command": argv, "returncode": 0, "_stdout": "", "_stderr": text}
+
+    return calls, run_step
+
+
+def test_rocjitsu_positive_control_needs_both_races_and_both_clean_twins(tmp_path: Path, monkeypatch) -> None:
+    evidence = {"rocjitsu_binary": "/usr/local/bin/rocjitsu", "config_path": "/opt/rocjitsu/share/aka/gfx950_race.json"}
+    calls, run_step = _rocjitsu_probe({"racy": _LDS_RACE, "dma_racy": _DMA_RACE})
+    monkeypatch.setattr(worker, "_run_probe_step", run_step)
+    result = worker._rocjitsu_positive(evidence, tmp_path / "probes", tmp_path, tmp_path / "artifacts")
+    assert result["passed"] is True
+    # The configuration enables the detector; no RJ_* environment is involved.
+    assert calls["dma_racy"][:4] == ["/usr/local/bin/rocjitsu", "--config", evidence["config_path"], "--"]
+    assert calls["dma_racy"][-1] == "dma_racy"
+
+    # A direct-to-LDS race reported as an ordinary LDS store is not the coverage the control proves.
+    _, run_step = _rocjitsu_probe({"racy": _LDS_RACE, "dma_racy": _LDS_RACE})
+    monkeypatch.setattr(worker, "_run_probe_step", run_step)
+    assert worker._rocjitsu_positive(evidence, tmp_path / "probes", tmp_path, tmp_path / "a2")["passed"] is False
+    # A race on a barrier-protected twin is a false positive.
+    _, run_step = _rocjitsu_probe({"racy": _LDS_RACE, "dma_racy": _DMA_RACE, "dma_safe": _DMA_RACE})
+    monkeypatch.setattr(worker, "_run_probe_step", run_step)
+    assert worker._rocjitsu_positive(evidence, tmp_path / "probes", tmp_path, tmp_path / "a3")["passed"] is False
+
+
+def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path, monkeypatch) -> None:
+    from src.eval_tools.adapters import volta
+    from tests.eval_tools.test_hip_launch_capture import code_object, kernel_metadata
+    from tests.eval_tools.test_volta import _READ_AFTER_WRITE, volta_log
+
+    args = [(0, 8, "global_buffer"), (8, 4, "hidden_block_count_x"), (20, 2, "hidden_group_size_x")]
+    probe = code_object(kernel_metadata("volta_probe_safe", args, 264), kernel_metadata("volta_probe_racy", args, 264))
+
+    def run_step(name, argv, **_kwargs):
+        Path(argv[-1]).write_bytes(probe)
+        return {"command": argv, "returncode": 0, "_stdout": "", "_stderr": ""}
+
+    configs = {}
+
+    def run(binary, isa, config, **_kwargs):
+        launch = worker.json.loads(Path(config).read_text())
+        configs[launch["kernel"]] = launch
+        log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE} if "racy" in launch["kernel"] else None)
+        return volta.VoltaRun(code, log, 1 << 30, 0.5)
+
+    monkeypatch.setattr(worker, "_run_probe_step", run_step)
+    monkeypatch.setattr(volta, "assembly", lambda data: "\t.text\n")
+    monkeypatch.setattr(volta, "run", run)
+    result = worker._volta_positive({"volta_binary": "/opt/volta/bin/volta"}, tmp_path / "probes", tmp_path,
+                                    tmp_path / "artifacts")
+    assert result["passed"] is True
+    params = configs["volta_probe_safe"]["params"]
+    # The whole 264-byte segment rounded to 320 bytes, with the hidden geometry filled.
+    assert params[0] == {"ptr": "output"} and params[1] == {"int": 1} and params[4] == {"int": 128}
+    assert sum(8 if "ptr" in item else 4 for item in params) == 320
+
+    monkeypatch.setattr(volta, "run", lambda *a, **k: volta.VoltaRun(0, volta_log()[0], 1 << 30, 0.5))
+    assert worker._volta_positive({"volta_binary": "/opt/volta/bin/volta"}, tmp_path / "probes", tmp_path,
+                                  tmp_path / "a2")["passed"] is False

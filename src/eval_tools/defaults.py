@@ -36,6 +36,7 @@ ALL_TOOLS = (
     "page_fault_guard",
     "csan",
     "tilelens",
+    "volta",
 )
 DEFAULT_ENABLED = (
     "page_fault_guard",
@@ -44,6 +45,7 @@ DEFAULT_ENABLED = (
     "triton_fpsan",
     "rocjitsu_waitcheck",
     "rocjitsu",
+    "volta",
 )
 # Semantic comparisons report a changed floating-point expression, which a
 # correct rewrite (another reduction order or precision) also produces.

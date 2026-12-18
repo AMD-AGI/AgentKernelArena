@@ -19,8 +19,8 @@ from .native_launcher import NativeLauncherContract
 from .replay_capsule import CapsuleValidationError, ReplayCapsule
 
 
-SUPPORTED_ADAPTERS = frozenset({"triton_aot", "flydsl_aot"})
-SUPPORTED_ADAPTER_VERSIONS = {"triton_aot": "1", "flydsl_aot": "1"}
+SUPPORTED_ADAPTERS = frozenset({"triton_aot", "flydsl_aot", "hip_launch"})
+SUPPORTED_ADAPTER_VERSIONS = {"triton_aot": "1", "flydsl_aot": "1", "hip_launch": "1"}
 SUPPORTED_ARCH = "gfx950"
 
 

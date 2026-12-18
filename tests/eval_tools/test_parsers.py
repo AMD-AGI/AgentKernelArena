@@ -9,6 +9,7 @@ from src.eval_tools.plugins.parsers import (
     parse_gpu_asan,
     parse_rocjitsu,
     parse_waitcheck,
+    rocjitsu_dispatch_kernels,
 )
 
 
@@ -79,6 +80,70 @@ END_RACE
     result = parse_rocjitsu("", race, 0, attested=True, report_text=race)
     assert result.status == FINDING
     assert len(result.findings) == 1
+
+
+_CURRENT_LDS_RACE = """[rocjitsu] Kernel dispatch: "transpose_lds" symbol="_Z13transpose_ldsPKiPi"
+RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 \
+wg=0,0,0 conflict=unknown
+Race on LDS byte 508 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).
+  Current access: read at PC 0x73aee4951728.
+  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.
+  ==>  0x73aee495171c  ds_write_b32 v0, v1  ; <-- wave 1
+  ==>  0x73aee4951728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
+END_RACE
+"""
+
+_CURRENT_REGISTER_RACE = """[rocjitsu] Kernel dispatch: "mfma_tail" symbol="mfma_tail.kd"
+RACE kernel=mfma_tail symbol=? dispatch=1 type=VGPR access=read reg=12 wave=3 lane=0 wg=1,0,0 conflict=unknown \
+producer_pc=0x7f00001000 consumer_pc=0x7f00001020 checker=core counter=vmcnt required_wait=0 width=2 \
+lanes=0xffffffffffffffff bytes=0xf
+Race on VGPR v12 [workgroup (1, 0, 0), wave 3, lane 0]: read-after-write (RAW).
+  Current access: read at PC 0x7f00001020.
+  Conflict: pending register result at PC 0x7f00001000, wave 3.
+END_RACE
+"""
+
+
+def test_rocjitsu_parses_the_current_lds_report_with_its_elf_symbol():
+    result = parse_rocjitsu("", "", 0, attested=True, report_text=_CURRENT_LDS_RACE)
+    assert result.status == FINDING
+    finding = result.findings[0]
+    assert finding.kind == "lds-race"
+    assert finding.kernel == "_Z13transpose_ldsPKiPi"
+    assert finding.location == "wave=0,lane=0"
+    assert finding.metadata["access"] == "read" and finding.metadata["hazard"] == "RAW"
+    assert finding.metadata["register_or_byte"] == 508 and finding.metadata["dispatch"] == "2"
+    assert rocjitsu_dispatch_kernels(_CURRENT_LDS_RACE) == ("transpose_lds", "_Z13transpose_ldsPKiPi")
+
+
+def test_rocjitsu_parses_a_register_wait_hazard():
+    result = parse_rocjitsu("", "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE)
+    assert result.status == FINDING
+    finding = result.findings[0]
+    # An unresolved symbol ("?") falls back to the display name.
+    assert finding.kind == "vgpr-race" and finding.kernel == "mfma_tail"
+    assert finding.metadata["counter"] == "vmcnt" and finding.metadata["required_wait"] == "0"
+    assert "register 12" in finding.message
+    # PCs move between runs; they stay out of the identity the baseline matches on.
+    assert "0x7f" not in finding.location
+
+
+def test_rocjitsu_keeps_reports_from_different_wait_counters_apart():
+    other = _CURRENT_REGISTER_RACE.replace("counter=vmcnt", "counter=lgkmcnt")
+    result = parse_rocjitsu("", _CURRENT_REGISTER_RACE, 0, attested=True, report_text=other)
+    assert len(result.findings) == 2
+
+
+def test_rocjitsu_ignores_prose_lines_that_start_with_race():
+    text = '[rocjitsu] Kernel dispatch: "k"\nRACE DETECTION SUMMARY: no races\n'
+    assert parse_rocjitsu(text, "", 0, attested=True).status == PASS
+
+
+def test_rocjitsu_parses_a_sink_tagged_header():
+    tagged = "\n".join(f"[race] {line}" if line.startswith("RACE ") else line
+                       for line in _CURRENT_LDS_RACE.splitlines())
+    result = parse_rocjitsu("", "", 0, attested=True, report_text=tagged)
+    assert result.status == FINDING and result.findings[0].kernel == "_Z13transpose_ldsPKiPi"
 
 
 def fpsan_line(reference="abc", candidate="abc", instrumented=True):

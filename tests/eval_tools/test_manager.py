@@ -141,6 +141,8 @@ def test_manager_executes_ready_plugin_with_configured_isolation(tmp_path):
     assert len(runtime.invocations) == 1
     invocation, context = runtime.invocations[0]
     assert invocation.timeout_s == 17
+    # The plugin sees the same deadline, to bound its own steps inside it.
+    assert context.options["timeout_s"] == 17
     artifact_dir = Path(invocation.artifact_dir)
     assert artifact_dir.parent.name == report.plan.fingerprint
     assert artifact_dir.parent.parent == tmp_path / "tool_reports" / "gpu_asan"

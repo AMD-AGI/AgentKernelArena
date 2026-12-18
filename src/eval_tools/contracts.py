@@ -32,6 +32,7 @@ class ToolName(_StringEnum):
     PAGE_FAULT_GUARD = "page_fault_guard"
     CSAN = "csan"
     TILELENS = "tilelens"
+    VOLTA = "volta"
 
 
 class KernelLanguage(_StringEnum):

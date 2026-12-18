@@ -1,8 +1,8 @@
 ---
 myst:
     html_meta:
-        "description": "Run the default schema-v3 sanitizers (page-fault guard, PyTorch CSAN, TileLens, Waitcheck, rocJITsu, Triton FpSan) and opt-in GPU AddressSanitizer, ConSan and HIP-FpSan as isolated AgentKernelArena evaluation tools."
-        "keywords": "AgentKernelArena, sanitizer, page-fault guard, CSAN, TileLens, Triton FpSan, GPU ASan, rocJITsu, Waitcheck, ConSan, HIP-FpSan, ROCm, gfx950"
+        "description": "Run the default schema-v3 sanitizers (page-fault guard, PyTorch CSAN, TileLens, Waitcheck, rocJITsu, Volta, Triton FpSan) and opt-in GPU AddressSanitizer, ConSan and HIP-FpSan as isolated AgentKernelArena evaluation tools."
+        "keywords": "AgentKernelArena, sanitizer, page-fault guard, CSAN, TileLens, Triton FpSan, GPU ASan, rocJITsu, Volta, Waitcheck, ConSan, HIP-FpSan, ROCm, gfx950"
 ---
 
 # Check kernels with evaluation tools
@@ -19,7 +19,10 @@ The tool set is:
 - Triton FpSan for reference-versus-candidate floating-point semantic
   comparison.
 - ROCm GPU AddressSanitizer (GPU ASan) for invalid device-memory accesses.
-- rocJITsu for simulated race detection.
+- rocJITsu for simulated LDS, direct-to-LDS and register race detection.
+- Volta for symbolic execution of a launch's ISA: LDS races, barrier
+  epochs, reads of a register with a load pending, and out-of-bounds LDS and
+  global accesses.
 - rocJITsu Waitcheck for static missing or too-weak wait detection on one exact
   final code object and kernel entry.
 - rocJITsu ConSan for strict dynamic record/replay concurrency checking of one
@@ -65,7 +68,8 @@ network access (see below), or set `evaluation_tools: false`.
 | `csan` | on | gate | Every correctness case under PyTorch's CUDA Sanitizer: unsynchronized access to a tensor from two streams by PyTorch-visible work, which includes a HIP candidate's custom op. Raw Triton, Gluon, FlyDSL and asm launches are not visible to it. | all five |
 | `tilelens` | on | gate | The smallest case with every Triton kernel run by TileLens 3.1.1 in Triton's CPU interpreter; each load and store address is checked against its tensor symbolically (z3 over program id, mask and loop bounds). A reported access is a finding only when a concrete rerun of the same case in the interpreter, with every active load, store and atomic address checked against the launch's argument buffers, reproduces an out-of-bounds access; otherwise it is unverified. Uses no GPU time. The check reads the source, so an out-of-bounds address blocks even on a load whose value is unused or that the compiler removes; `CANDIDATE.md` says so. Gluon is reported unsupported. | Triton |
 | `rocjitsu_waitcheck` | on | gate | Static missing or too-weak wait detection on every kernel the role dispatched. One call on the smallest case captures the final code objects (Triton/Gluon cache, the HIP extension's embedded bundle, FlyDSL's embedded HSACO, every code object `aka_asm` loaded). | all five |
-| `rocjitsu` | on | gate | rocJITsu's simulated LDS/register race detector. Each captured Triton or Gluon launch becomes a replay capsule (code object, lowered ABI, launch geometry, memory before and after) replayed once in the simulator. Assembly launches are not captured as capsules yet, so `asm` is unsupported. | Triton, Gluon |
+| `rocjitsu` | on | gate | rocJITsu's simulated race detector, with register wait checking and LDS write-after-write checking on: LDS races, including those of direct-to-LDS loads (`global_load_lds`, `buffer_load ... lds`), and register hazards from a missing or too-weak wait. Each captured launch becomes a replay capsule (code object, ABI, launch geometry, memory before and after) replayed once in the simulator. Triton and Gluon launches are recorded at Triton's launcher; HIP, FlyDSL and asm launches at the HIP runtime (`hipLaunchKernel`, `hipModuleLaunchKernel`, `hipExtModuleLaunchKernel`, and `aka_asm`'s launch), with their arguments decoded from the code object's metadata. | all five |
+| `volta` | on | gate | Volta's symbolic execution of each distinct captured launch's ISA, from the same replay capsules: VR1 an LDS read/write race, VR2 a barrier-epoch violation or deadlock, VR3 a read of a register with a load pending, VR4 an out-of-bounds LDS access, VR6 a global access past the end of an array. Runs on the CPU after the capture, for at most 8 distinct launches and 900 seconds of analysis per role. | all five |
 | `triton_fpsan` | on | signal | The smallest case through Triton FpSan for the candidate and the baseline. A different digest means a different floating-point expression, which a correct rewrite (online softmax, another reduction order or precision) also produces, so this never blocks. | Triton or Gluon candidate with a Triton or Gluon baseline |
 | `gpu_asan` | **off** | gate | Every correctness case with GPU AddressSanitizer instrumentation: HIP rebuilt with `-fsanitize=address -shared-libsan --offload-arch=gfx950:xnack+`, Triton and Gluon compiled with `TRITON_ENABLE_ASAN=1` and buffer ops off. | HIP, Triton, Gluon; bare-metal hosts only (hand-written `asm` carries no instrumentation) |
 
@@ -88,7 +92,7 @@ GPU ASan on a bare-metal host, list the defaults plus `gpu_asan`:
 ```yaml
 evaluation_tools:
   policy: gated
-  enabled: [page_fault_guard, csan, tilelens, triton_fpsan, rocjitsu_waitcheck, rocjitsu, gpu_asan]
+  enabled: [page_fault_guard, csan, tilelens, triton_fpsan, rocjitsu_waitcheck, rocjitsu, volta, gpu_asan]
 ```
 
 ### Gate and signal roles
@@ -103,8 +107,9 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   baseline. When the baseline reports every candidate finding, the finding is
   recorded with `baseline_also_found: true` and does not block: the reference
   implementation does the same thing. A finding that names a kernel or a
-  location (Waitcheck, rocJITsu, TileLens) must match a baseline finding in
-  kind, kernel and location; one with neither (a page fault, an
+  location (Waitcheck, rocJITsu, Volta, TileLens) must match a baseline
+  finding in kind, kernel and location (a Volta finding's location is its
+  rule, VR1 to VR6: its witness addresses move with the allocation layout); one with neither (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the
@@ -158,12 +163,34 @@ default per-tool deadline is 1200 seconds.
   program ids, tuple values, `@triton.jit` helpers called from Gluon), so a
   Gluon role is reported `unsupported` rather than run.
 - rocJITsu replays only what the capture recorded: up to 16 launches and
-  256 MiB of reachable memory per call. A replay counts only when the
-  simulator reproduced the outputs the GPU wrote; a race reported by a replay
-  that did not (for example where emulated MFMA or FP8 arithmetic differs) is
+  256 MiB of reachable memory per call. A replay counts when the simulator
+  dispatched the capsule's exact code object and ran the whole launch, which
+  the launcher shows by comparing every output with the bytes the GPU wrote.
+  The outputs need not match: emulated matrix (MFMA) and conversion
+  instructions need not round like the hardware, and the race check covered
+  the same code object, arguments and input memory either way. The record's
+  `replay_outputs` counts replays whose outputs matched exactly, differed, or
+  did not complete; a race reported by a replay that did not complete is
   recorded as inconclusive, not as a finding. Tensor-descriptor arguments and
-  non-zero global scratch cannot be lowered yet, and HIP and FlyDSL launches
-  expose no lowered ABI to capture, so those are unverified.
+  non-zero global scratch cannot be lowered yet. A HIP-runtime launch is not
+  recorded when its code object was loaded before recording began, when a
+  by-value argument holds a device pointer (it cannot be relocated for
+  replay), or when its code object is a compressed offload bundle. Launches of
+  PyTorch's and ROCm's own libraries (rocBLAS, hipBLASLt, MIOpen and others)
+  are not the role's kernels and are not recorded. Each skipped launch is
+  recorded as unverified, and so is a launch the tool's deadline left no time
+  to replay.
+- Volta checks one workgroup of each launch. The capture records no element
+  types, so each array is a whole allocation of 32-bit words: an access past
+  a tensor but inside its allocation is not out of bounds there. Volta's AMD
+  model has only input and output arrays; an allocation the launch changed is
+  an output whose elements can be read only after the workgroup wrote them,
+  so an in-place update stops the run, which is then unverified, as is any
+  instruction Volta does not model. Lanes of one store writing one LDS word
+  (a write/write conflict alone) is unverified, not a finding: Volta cannot
+  compare the values written. A read of an LDS word no wave wrote (VR5) is
+  never a finding. Input arrays of up to 64 Ki words carry their captured
+  contents, so indices loaded from them stay concrete.
 - CSAN sees PyTorch dispatches only; AKA's static policy already forbids
   candidates from switching streams.
 
@@ -232,11 +259,11 @@ looks compatible. The selected reference and verified image ID are recorded unde
 `plan.source_evidence.metadata.scoring_runtime`, serialized with the report,
 and covered by the plan fingerprint.
 
-All six sidecars use the same digest-pinned ROCm 10 base as scoring. Triton
+Every sidecar uses the same digest-pinned ROCm 10 base as scoring. Triton
 FpSan uses the base image's compiler and checks its exact package version; it
 does not install the older Python 3.10 / ROCm 7.2 wheels. GPU ASan installs its
 checksum-locked runtime into a separate versioned directory. Native rocJITsu
-engines retain their pinned GCC build stage, then run and compile candidate
+engines and Volta retain their pinned GCC or Rust build stage, then run and compile candidate
 fixtures in the ROCm 10 runtime stage. Tool-specific dependencies stay inside
 their sidecars. A sidecar is not a replacement scoring image and must not be
 used to establish a new performance baseline.
@@ -254,9 +281,10 @@ The pinned sidecar dependencies are recorded in
 | --- | --- |
 | `triton_fpsan` | Bundled AMD Triton `3.8.0+git4cff872c.rocm10.0.0`; equivalent and known-wrong comparisons each require compiler instrumentation metadata. |
 | `gpu_asan` | Checksum-locked ROCm 10 ASan packages, separate from the normal scoring SDK. |
-| `rocjitsu` | rocJITsu from pinned `rocm-systems` commit `0bf561a0...`, built with GCC 13 for `gfx950`. |
-| `rocjitsu_waitcheck` | rocJITsu Waitcheck C API and CLI from pinned `rocm-systems` commit `ed35c0b...`; zstd source is separately checksum-locked. |
-| `rocjitsu_consan` | rocJITsu ConSan HSA hook from the same pinned `ed35c0b...` source, forced to strict record/replay mode. |
+| `rocjitsu` | rocJITsu from pinned `rocm-systems` commit `32557c8c...` (the race plugin with direct-to-LDS tracking and LDS write-after-write reports), built with GCC 13 for `gfx950`. |
+| `rocjitsu_waitcheck` | rocJITsu Waitcheck experimental C API and CLI from pinned `rocm-systems` commit `38accdf9...`; zstd source is separately checksum-locked. |
+| `rocjitsu_consan` | rocJITsu ConSan HSA hook from pinned `rocm-systems` commit `ed35c0b...`, forced to strict record/replay mode. |
+| `volta` | Volta (`francois141/revolta`, MIT) `volta_cli` from pinned commit `886c9fd1...`, built by Rust 1.100.0 with that commit's lock file. |
 | `hip_fpsan` | HIP-FpSan headers/source from pinned commit `0ac9be8a...`. |
 | `page_fault_guard` | None: the scoring base unchanged (the lane only switches allocators off). |
 | `csan` | None: PyTorch's bundled `torch.cuda._sanitizer`. |
@@ -350,7 +378,8 @@ is qualified. The current `gfx950` startup qualification is stricter:
 | Triton FpSan | Passing on hardware; eligible task paths can proceed to candidate attestation. |
 | HIP-FpSan | Passing on hardware; explicitly ported task paths can proceed to candidate attestation. |
 | GPU ASan | Not qualified on the new runtime: safe probes fail on the tested hosts. The runtime stays unavailable when its required controls fail; historical ROCm 7.2 results do not qualify this image. |
-| rocJITsu | Passing on hardware with barrier-safe and deliberately racy LDS fixtures; an applicable candidate still needs a native HIP launcher or validated AOT replay capsule. |
+| rocJITsu | Passing on hardware with barrier-safe and deliberately racy LDS and direct-to-LDS fixtures; schema-v3 candidates are replayed from evaluator-captured capsules. |
+| Volta | Passing on hardware with a barrier-safe and a deliberately racy LDS fixture; schema-v3 candidates are analysed from the same capsules as rocJITsu. |
 | rocJITsu Waitcheck | Passing on hardware: a correct `s_waitcnt lgkmcnt(0)` fixture is clean and a missing-wait fixture produces one exact hazard. Candidate use still requires exact SHA-256, kernel name, and entry attestation. |
 | rocJITsu ConSan | Passing on hardware in strict record/replay: a single-wave LDS fixture is clean and a two-wave conflicting fixture produces complete FNV-attributed diagnostics. Candidate use still requires an exact code object, focused loader, and separate oracle. |
 
@@ -386,7 +415,7 @@ Additional boundaries:
 Building requires Docker and network access to the pinned package and source
 locations. Runtime sidecars themselves start with networking disabled.
 
-Build all nine local `gfx950` images from the repository root (a run builds
+Build all ten local `gfx950` images from the repository root (a run builds
 any missing default image on first use):
 
 ```bash
@@ -413,6 +442,7 @@ agent-kernel-arena/eval-tool-hip-fpsan:gfx950-rocm10
 agent-kernel-arena/eval-tool-page-fault-guard:gfx950-rocm10
 agent-kernel-arena/eval-tool-csan:gfx950-rocm10
 agent-kernel-arena/eval-tool-tilelens:gfx950-rocm10
+agent-kernel-arena/eval-tool-volta:gfx950-rocm10
 ```
 
 Check that the workers start and report their pinned assets:
@@ -444,7 +474,8 @@ worker:
 | --- | --- |
 | `triton_fpsan` | Compile both equivalent and known-wrong reference/candidate pairs in separate caches; require matching/distinct digests respectively and FpSan compiler metadata for every compiled kernel. |
 | `gpu_asan` | Compile and run safe/OOB HIP fixtures and safe/OOB Triton fixtures; the task profile selects the relevant lane. |
-| `rocjitsu` | Require a barrier-protected fixture to remain clean and a deliberately racy LDS fixture to report a race. |
+| `rocjitsu` | Under the race configuration, a barrier-protected LDS exchange and a waited direct-to-LDS load must run clean, a racy LDS exchange must report an LDS race, and a racy direct-to-LDS load must report a race on the load into LDS; every run must complete and print the detector's summary. |
+| `volta` | Compile a barrier-protected and a racy LDS exchange into one code object, describe each launch as a captured one is described, and require the production verdict rules to prove the first and reject the second under VR1. |
 | `rocjitsu_waitcheck` | Compile unbundled `gfx950` code objects and run the production entrypoint, inventory, C API, and parser on the correct-wait and missing-wait fixtures; retain a direct CLI hazard check as an independent engine control. |
 | `rocjitsu_consan` | Compile raw safe/racy HSACOs plus an image-owned module launcher, run the production entrypoint with separate instrumented/oracle argv, require the oracle environment to be scrubbed, and make the production parser return clean/finding with exact FNV attribution. |
 | `hip_fpsan` | Require explicitly ported equivalent expressions to match and a known-wrong expression to produce a different digest. |
@@ -499,8 +530,8 @@ global milestone.
 
 This plan governs task-declared adapters. Schema-v3 tasks follow the default
 set instead: framework adapters replace phase 2, the v3 capture closes phase 3
-for Triton and Gluon launches (FlyDSL and HIP code objects are captured for
-Waitcheck, not replay), and the `gated` policy with baseline rechecks replaces
+for every language's launches (Triton and Gluon at Triton's launcher, HIP,
+FlyDSL and asm at the HIP runtime), and the `gated` policy with baseline rechecks replaces
 the advisory/required choice of phases 5–6. Top-level resume freshness and the
 same-phase agent/evaluator boundary of phase 4 remain open for every path.
 
@@ -597,7 +628,8 @@ is declared), and the protected set includes `_aka_eval/` and `task.yaml`. The
 language is the run's `target_language`. The `task.yaml` schema has no
 `evaluation_profile` or `evaluation_tools` fields and needs none: every tool
 uses the framework's own v3 adapter (the workspace runner's `sanitize` lanes
-and the image-owned `aka_v3_entrypoint` capture for Waitcheck and rocJITsu),
+and the image-owned `aka_v3_entrypoint` capture for Waitcheck, rocJITsu and
+Volta),
 described in
 [Default sanitizers for schema-v3 tasks](#default-sanitizers-for-schema-v3-tasks).
 A language a tool cannot handle reports `unsupported` or `not_applicable`
@@ -614,8 +646,8 @@ image or top-level policy, or raise the run-level timeout.
 Reserved framework options are rejected at both run and task level. They are
 `positive_control_required`; GPU ASan's `asan_runtime_dir`,
 `hip_asan_runtime`, `host_asan_preload`, `host_asan_lib_dir`, and
-`normal_rocm_lib_dir`; rocJITsu's `rocjitsu_binary` and `config_path`; and
-Waitcheck's `waitcheck_binary` and `waitcheck_capi_wrapper`; ConSan's
+`normal_rocm_lib_dir`; rocJITsu's `rocjitsu_binary` and `config_path`; Volta's
+`volta_binary`; and Waitcheck's `waitcheck_binary` and `waitcheck_capi_wrapper`; ConSan's
 `consan_hook`; and HIP-FpSan's `include_dir` and `public_header`. The
 host/runtime probe is the only authority for those values.
 

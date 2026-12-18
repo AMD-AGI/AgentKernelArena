@@ -137,6 +137,7 @@ def test_enabled_true_expands_to_every_builtin_tool() -> None:
         "page_fault_guard",
         "csan",
         "tilelens",
+        "volta",
     )
 
 

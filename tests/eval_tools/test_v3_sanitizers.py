@@ -355,7 +355,8 @@ def test_an_unqualified_target_language_is_unsupported_not_skipped(tmp_path, too
     ("page_fault_guard", CapabilityState.READY),
     ("csan", CapabilityState.READY),
     ("rocjitsu_waitcheck", CapabilityState.READY),
-    ("rocjitsu", CapabilityState.UNSUPPORTED),
+    ("rocjitsu", CapabilityState.READY),
+    ("volta", CapabilityState.READY),
     ("gpu_asan", CapabilityState.UNSUPPORTED),
     ("tilelens", CapabilityState.NOT_APPLICABLE),
     ("triton_fpsan", CapabilityState.NOT_APPLICABLE),
@@ -555,12 +556,19 @@ def test_gpu_asan_v3_invocations(tmp_path):
     assert all(gluon.env[key] == value for key, value in aka_v3.NO_CACHING.items())
 
 
-@pytest.mark.parametrize("language,state", [("triton", CapabilityState.READY), ("gluon", CapabilityState.READY),
-                                            ("hip", CapabilityState.UNSUPPORTED),
-                                            ("flydsl", CapabilityState.UNSUPPORTED)])
-def test_rocjitsu_v3_replays_only_captured_triton_and_gluon_launches(tmp_path, language, state):
-    assert get_plugin("rocjitsu").assess(v3_context(tmp_path, language, language),
-                                         CapabilityCheck.ready()).effective.state == state
+@pytest.mark.parametrize("tool", ["rocjitsu", "volta"])
+@pytest.mark.parametrize("language", ["triton", "gluon", "hip", "flydsl", "asm"])
+def test_launch_replay_tools_run_on_every_v3_language(tmp_path, tool, language):
+    # Triton and Gluon launches come from the AOT recorder; HIP, FlyDSL and asm
+    # launches come from the HIP runtime recorder. Both become replay capsules.
+    assert get_plugin(tool).assess(v3_context(tmp_path, language, language),
+                                   CapabilityCheck.ready()).effective.state == CapabilityState.READY
+
+
+@pytest.mark.parametrize("tool", ["rocjitsu", "volta"])
+def test_launch_replay_tools_are_gfx950_only(tmp_path, tool):
+    other = get_plugin(tool).assess(v3_context(tmp_path, gpu_arch="gfx942"), CapabilityCheck.ready())
+    assert other.effective.state == CapabilityState.UNSUPPORTED
 
 
 def test_waitcheck_v3_runs_on_every_language_and_only_on_gfx950(tmp_path):
@@ -699,7 +707,7 @@ def test_a_changed_captured_hsaco_is_rejected(tmp_path):
 _RACE_REPORT = "RACE type=LDS reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown\n  write ds_write_b32\nEND_RACE\n"
 
 
-def _rocjitsu_artifacts(tmp_path: Path, *, replay_passed: bool):
+def _rocjitsu_artifacts(tmp_path: Path, *, replay: str):
     context = v3_context(tmp_path)
     output = Path(context.artifact_dir) / "v3-rocjitsu"
     capture = output / "capture"
@@ -716,25 +724,37 @@ def _rocjitsu_artifacts(tmp_path: Path, *, replay_passed: bool):
     log_lines = ['[rocjitsu] Kernel dispatch: "copy_kernel"',
                  f"AKA_REPLAY_CAPSULE sha256={capsule_sha} code_sha256={loaded.code_object.sha256} "
                  "adapter=triton_aot arch=gfx950 kernel=copy_kernel",
-                 "AKA_REPLAY_RESULT pass" if replay_passed
-                 else "AKA_REPLAY_RESULT fail: output allocation a2 mismatched golden blob"]
+                 *{"pass": ["AKA_REPLAY_RESULT pass"],
+                   "differs": ["AKA_REPLAY_OUTPUT allocation=a2 bytes=16 differing=3", "AKA_REPLAY_RESULT differs"],
+                   "crashed": []}[replay]]
     (output / "replay.log").write_text("\n".join(log_lines) + "\n")
     (output / "race.log").write_text(_RACE_REPORT)
     (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "entries": [{
         "directory": "launch-00", "kernel_name": "copy_kernel", "capsule": capsule.relative_to(output).as_posix(),
-        "capsule_sha256": capsule_sha, "returncode": 1, "log": "replay.log", "race_log": "race.log"}]}))
+        "capsule_sha256": capsule_sha, "returncode": {"pass": 0, "differs": 4, "crashed": 245}[replay],
+        "log": "replay.log", "race_log": "race.log"}]}))
     return context
 
 
-def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu_output(tmp_path):
-    faithful = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "pass", replay_passed=True), execution())
-    assert faithful.finding == FindingStatus.FOUND and faithful.findings[0].kind == "lds-race"
-    # A replay whose outputs differ from the captured GPU outputs is not the
-    # launch the GPU ran: its race report is recorded as inconclusive.
-    unfaithful = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "fail", replay_passed=False),
-                                              execution())
-    assert unfaithful.finding == FindingStatus.INCONCLUSIVE
-    assert "rocjitsu_v3_race_on_unattested_replay" in unfaithful.summary
+def test_rocjitsu_v3_reports_a_race_from_a_replay_that_ran_the_whole_launch(tmp_path):
+    exact = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "pass", replay="pass"), execution())
+    assert exact.finding == FindingStatus.FOUND and exact.findings[0].kind == "lds-race"
+    assert exact.metadata["replay_outputs"] == {"exact": 1, "differs": 0, "incomplete": 0}
+    # Outputs that differ from the GPU's (emulated matrix instructions need not
+    # round like the hardware) still come from the launch the GPU ran.
+    differs = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "differs", replay="differs"), execution())
+    assert differs.finding == FindingStatus.FOUND
+    assert differs.metadata["replay_outputs"] == {"exact": 0, "differs": 1, "incomplete": 0}
+    # A replay that stopped before the launch completed is not evidence either way.
+    crashed = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "crashed", replay="crashed"), execution())
+    assert crashed.finding == FindingStatus.INCONCLUSIVE
+    assert "rocjitsu_v3_race_on_unattested_replay" in crashed.summary
+
+
+def test_rocjitsu_v3_is_clean_on_a_completed_replay_with_differing_outputs(tmp_path):
+    context = _rocjitsu_artifacts(tmp_path, replay="differs")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text('[rocjitsu] Kernel dispatch: "copy_kernel"\n')
+    assert get_plugin("rocjitsu").parse(context, execution()).finding == FindingStatus.CLEAN
 
 
 def test_code_object_target_reads_the_elf_header():
@@ -749,3 +769,56 @@ def test_v3_aggregate_is_partial_when_any_kernel_is_unverified():
     clean = ParseResult(PASS, reason_code="ok", attested=True)
     assert v3_tools.aggregate("x", [clean], []).status == PASS
     assert v3_tools.aggregate("x", [clean], ["launch-01: capsule: tensor descriptor"]).status == "inconclusive"
+
+
+def test_race_config_enables_the_race_plugin_and_keeps_the_base_settings(tmp_path):
+    from src.eval_tools.adapters.aka_v3_entrypoint import race_config
+
+    base = tmp_path / "gfx950_mi350x.json"
+    base.write_text(json.dumps({"arch": "gfx950", "wait_checking": "off",
+                                "plugins": {"throughput": {}, "race": {"trace_context": 64}}}))
+    config = race_config(base, tmp_path / "reports")
+    assert config["arch"] == "gfx950" and config["wait_checking"] == "on" and config["require_all_plugins"] is True
+    assert config["plugins"] == {"throughput": {}, "race": {"trace_context": 64, "lds_waw": True}}
+    assert config["sinks"] == {"types": ["stderr", "file"], "dir": str(tmp_path / "reports")}
+
+
+def _hip_rocjitsu_artifacts(tmp_path: Path, *, adapter: str = "hip_launch", entry_adapter: str | None = None):
+    from tests.eval_tools.test_hip_launch_capture import recorded_copy_capsule
+
+    context = v3_context(tmp_path / "workspace", "hip", "hip")
+    output = Path(context.artifact_dir) / "v3-rocjitsu"
+    capsule = recorded_copy_capsule(output)
+    loaded = ReplayCapsule.load(capsule, verify_files=True)
+    directory = capsule.parent.name
+    capsule_sha = hashlib.sha256(capsule.read_bytes()).hexdigest()
+    kernel = loaded.code_object.kernel_name
+    (output / "capture" / "capture.json").write_text(json.dumps({
+        "schema_version": 1, "code_objects": [], "skipped": [],
+        "launches": [{"directory": directory, "kernel_name": kernel, "recorder": "hip_runtime",
+                      "code_object": f"{directory}/kernel.co", "code_object_sha256": loaded.code_object.sha256}]}))
+    (output / "replay.log").write_text("\n".join([
+        f'[rocjitsu] Kernel dispatch: "copy" symbol="{kernel}"',
+        f"AKA_REPLAY_CAPSULE sha256={capsule_sha} code_sha256={loaded.code_object.sha256} adapter={adapter} "
+        f"arch=gfx950 kernel={kernel}", "AKA_REPLAY_RESULT pass"]) + "\n")
+    (output / "race.log").write_text(
+        f"RACE kernel=copy symbol={kernel} dispatch=1 type=LDS access=read reg=8 wave=1 lane=3 wg=0,0,0 "
+        "conflict=unknown\n  Conflict: load into LDS at PC 0x10, wave 0.\nEND_RACE\n")
+    (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "entries": [{
+        "directory": directory, "kernel_name": kernel, "capsule": capsule.relative_to(output).as_posix(),
+        "capsule_sha256": capsule_sha, "adapter": entry_adapter or adapter, "returncode": 0,
+        "log": "replay.log", "race_log": "race.log"}]}))
+    return context
+
+
+def test_rocjitsu_v3_reports_a_race_in_an_attested_hip_launch_replay(tmp_path):
+    found = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "hip"), execution())
+    assert found.finding == FindingStatus.FOUND
+    assert found.findings[0].kind == "lds-race" and found.findings[0].locations == ("wave=1,lane=3",)
+    # The replay must name the adapter the capsule was built by.
+    wrong = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "wrong", adapter="triton_aot"),
+                                         execution())
+    assert wrong.finding == FindingStatus.INCONCLUSIVE
+    mixed = get_plugin("rocjitsu").parse(
+        _hip_rocjitsu_artifacts(tmp_path / "mixed", entry_adapter="triton_aot"), execution())
+    assert mixed.finding == FindingStatus.INCONCLUSIVE

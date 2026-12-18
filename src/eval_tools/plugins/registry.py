@@ -10,6 +10,7 @@ from .consan import ConSanPlugin
 from .rocjitsu import RocJitsuPlugin
 from .triton_fpsan import TritonFpSanPlugin
 from .v3_lanes import CsanPlugin, PageFaultGuardPlugin, TileLensPlugin
+from .volta import VoltaPlugin
 from .waitcheck import WaitcheckPlugin
 
 
@@ -25,6 +26,7 @@ _PLUGINS = {
         PageFaultGuardPlugin(),
         CsanPlugin(),
         TileLensPlugin(),
+        VoltaPlugin(),
     )
 }
 

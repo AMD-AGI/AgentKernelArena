@@ -199,6 +199,11 @@ class NativeLauncherContract:
             ]
         )
 
+        # Every output is compared with the bytes the GPU wrote. A difference is
+        # reported per allocation (emulated matrix and conversion instructions
+        # need not round like the hardware) and makes the exit status 4 once
+        # the whole launch has been checked; a missing golden blob is status 3.
+        lines.append("  bool outputs_differ = false;")
         for i, allocation in enumerate(capsule.allocations):
             if allocation.expected_blob:
                 lines.extend(
@@ -206,9 +211,18 @@ class NativeLauncherContract:
                         f"  std::vector<unsigned char> actual_{i}({allocation.byte_size});",
                         f"  HIP_OK(hipMemcpy(actual_{i}.data(), device_{i}, {allocation.byte_size}, hipMemcpyDeviceToHost));",
                         f"  auto expected_{i} = read_exact(capsule_path(capsule_root, {_cpp_string(allocation.expected_blob)}), {allocation.byte_size});",
-                        f"  if (expected_{i}.size() != {allocation.byte_size} || actual_{i} != expected_{i}) {{",
-                        f'    std::fprintf(stderr, "output allocation {allocation.id} mismatched golden blob\\n");',
-                        "    return 4;",
+                        f"  if (expected_{i}.size() != {allocation.byte_size}) {{",
+                        f'    std::fprintf(stderr, "invalid golden blob {i}\\n");',
+                        "    return 3;",
+                        "  }",
+                        "  {",
+                        "    std::size_t differing = 0;",
+                        f"    for (std::size_t at = 0; at < {allocation.byte_size}; ++at) differing += actual_{i}[at] != expected_{i}[at];",
+                        "    if (differing) {",
+                        "      outputs_differ = true;",
+                        f'      std::printf("AKA_REPLAY_OUTPUT allocation={allocation.id} bytes={allocation.byte_size} differing=%zu\\n", differing);',
+                        f'      std::fprintf(stderr, "output allocation {allocation.id} mismatched golden blob\\n");',
+                        "    }",
                         "  }",
                     ]
                 )
@@ -220,6 +234,7 @@ class NativeLauncherContract:
                 "  if (global_scratch) HIP_OK(hipFree(global_scratch));",
                 "  if (profile_scratch) HIP_OK(hipFree(profile_scratch));",
                 "  HIP_OK(hipModuleUnload(module));",
+                '  if (outputs_differ) { std::puts("AKA_REPLAY_RESULT differs"); return 4; }',
                 '  std::puts("AKA_REPLAY_RESULT pass");',
                 "  return 0;",
                 "}",

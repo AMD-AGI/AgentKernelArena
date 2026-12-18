@@ -43,9 +43,11 @@ Lanes:
     (bare-metal hosts only: the ASan runtime needs XNACK host-memory access).
 ``capture``
     One call on the smallest case that records each kernel the role dispatched:
-    its final code object and, for Triton and Gluon, a replay record (launch
-    geometry, arguments and memory before and after) from which the framework
-    builds rocJITsu replay capsules.
+    its final code object and a replay record (launch geometry, arguments and
+    memory before and after) from which the framework builds rocJITsu replay
+    capsules and Volta launch descriptions. Triton and Gluon launches are
+    recorded at Triton's launcher, the others at the HIP runtime
+    (``launch_capture``).
 """
 from __future__ import annotations
 
@@ -964,6 +966,12 @@ def _asm_code_objects(output: Path) -> list[dict]:
     return objects
 
 
+def _device_arch() -> str:
+    import torch
+
+    return str(torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName).split(":")[0]
+
+
 def capture(contract, role: str) -> dict:
     evaluate = _evaluate()
     output = Path(os.environ.get(OUTPUT_ENV, ""))
@@ -979,13 +987,27 @@ def capture(contract, role: str) -> dict:
     # The recording hooks go in before the integrity snapshot that _load_role
     # takes and stay until after its last check, so the evaluator's bindings
     # are identical at every comparison.
-    recorder, original, observed, previous_profile = None, None, [], None
+    recorder, original, observed, previous_profile, runtime = None, None, [], None, None
     if language in ("triton", "gluon"):
         recorder = _Capture(output)
         original = recorder.install()
-    elif language == "flydsl":
-        previous_profile = sys.getprofile()
-        sys.setprofile(_flydsl_observer(observed))
+    else:
+        from . import launch_capture
+
+        runtime = launch_capture.LaunchRecorder(output, arch=_device_arch(), max_launches=CAPTURE_MAX_LAUNCHES,
+                                                max_bytes=CAPTURE_MAX_BYTES)
+        if language == "asm":
+            from . import asm
+
+            asm.set_launch_hook(runtime.asm_hook)
+        else:
+            try:
+                runtime.install()
+            except (OSError, RuntimeError, AttributeError) as exc:
+                manifest["skipped"].append(f"launch recording unavailable: {exc}")
+        if language == "flydsl":
+            previous_profile = sys.getprofile()
+            sys.setprofile(_flydsl_observer(observed))
     try:
         # FlyDSL's launch audit would replace this lane's profile hook; the
         # call keeps its integrity check and ran audited in correctness.
@@ -999,25 +1021,42 @@ def capture(contract, role: str) -> dict:
             manifest["skipped"] = recorder.skipped
             manifest["code_objects"] = [{"code_object": item["hsaco"], "sha256": item["hsaco_sha256"],
                                          "kernels": [item["kernel_name"]]} for item in recorder.launches]
-        elif language == "hip":
-            _run_once(contract, call, case, device)
-            library = Path(implementation.get("library") or "")
-            objects = hip_code_objects(library, output) if library.is_file() else []
-            manifest["code_objects"] = [{"code_object": item.name,
-                                         "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
-                                         "kernels": None} for item in objects]
-            if not objects:
-                manifest["skipped"].append("no device code object could be unbundled from the HIP extension")
-        elif language == "asm":
-            _run_once(contract, call, case, device)
-            manifest["code_objects"] = _asm_code_objects(output)
-            if not manifest["code_objects"]:
-                manifest["skipped"].append("no assembly code object was loaded")
         else:
-            _run_once(contract, call, case, device)
-            manifest["code_objects"] = _flydsl_code_objects(observed, output)
-            if not manifest["code_objects"]:
-                manifest["skipped"].append("no FlyDSL code object was observed")
+            objects = []
+            if language == "hip":
+                library = Path(implementation.get("library") or "")
+                objects = hip_code_objects(library, output) if library.is_file() else []
+                if objects:
+                    runtime.use_library(library, objects)
+            _run_once(contract, call, case, device)  # warm-up: JIT compilation and module loads
+            runtime.active = True
+            try:
+                _run_once(contract, call, case, device)
+            finally:
+                runtime.active = False
+            if language == "hip":
+                manifest["code_objects"] = [{"code_object": item.name,
+                                             "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
+                                             "kernels": None} for item in objects]
+                if not objects:
+                    manifest["skipped"].append("no device code object could be unbundled from the HIP extension")
+            elif language == "asm":
+                manifest["code_objects"] = _asm_code_objects(output)
+                if not manifest["code_objects"]:
+                    manifest["skipped"].append("no assembly code object was loaded")
+            else:
+                manifest["code_objects"] = _flydsl_code_objects(observed, output)
+                if not manifest["code_objects"]:
+                    manifest["skipped"].append("no FlyDSL code object was observed")
+            # Modules the role loaded at run time (hipModuleLoadData) are its code too.
+            listed = {item["sha256"] for item in manifest["code_objects"]}
+            for digest, data in runtime.module_objects.items():
+                if digest not in listed:
+                    path = output / f"module-{len(manifest['code_objects']):02d}.co"
+                    path.write_bytes(data)
+                    manifest["code_objects"].append({"code_object": path.name, "sha256": digest, "kernels": None})
+            manifest["launches"] = runtime.launches
+            manifest["skipped"].extend(runtime.skipped)
         if check is not None:
             check("sanitize")
     finally:
@@ -1025,6 +1064,12 @@ def capture(contract, role: str) -> dict:
             from triton.runtime.jit import JITFunction
 
             JITFunction.run = original
+        if runtime is not None:
+            runtime.uninstall()
+        if language == "asm":
+            from . import asm
+
+            asm.set_launch_hook(None)
         if language == "flydsl":
             sys.setprofile(previous_profile)
     (output / "capture.json").write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")

@@ -1,0 +1,348 @@
+"""Volta: symbolic execution of each captured kernel launch's ISA (schema-v3 tasks).
+
+The image-owned entry point (``adapters/aka_v3_entrypoint.py volta``) captures
+the role's launches on the GPU, builds a replay capsule per launch, rewrites
+the code object as assembly and the launch as Volta's JSON description, and
+runs ``volta solve``. This plugin judges each run with six rules:
+
+VR1 ``lds_race``
+    Volta's memory-conflict check fails with a read/write conflict, or the run
+    aborts at an LDS race other than two lanes writing one word. A
+    write/write conflict alone is unverified: Volta cannot compare the values
+    written or whether the word is read afterwards.
+VR2 ``barrier_epoch``
+    The named-barrier epoch check fails, or the trace deadlocks.
+VR3 ``pending_read``
+    The run aborts reading a register that still has a load pending.
+VR4 ``lds_bounds``
+    The run aborts at an LDS access outside the allocation (or an aligned one
+    Volta could not place).
+VR5 ``lds_uninitialized_read``
+    A read of an LDS word no wave wrote; never a finding (padding and masked
+    lanes read such words legitimately), only unverified.
+VR6 ``global_bounds``
+    The run aborts at a global access past the end of an array (inside its
+    alignment padding).
+
+A rejected rule is a finding; a run Volta could not complete (unsupported
+instruction, memory or CPU limit, an undecided check) is unverified. Arrays
+are whole allocations, so an access past a tensor but inside its allocation
+is not out of bounds here.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..adapters.aka_v3_capsules import launch_code_object_sha256
+from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
+from ..contracts import (
+    CapabilityCheck,
+    CapabilityState,
+    ToolCapability,
+    ToolContext,
+    ToolInvocation,
+    ToolName,
+    ToolRunResult,
+)
+from . import aka_v3, v3_tools
+from .base import (
+    FINDING,
+    INCONCLUSIVE,
+    PASS,
+    TOOL_ERROR,
+    FindingRecord,
+    ParseResult,
+    blocked_check,
+    parsed_to_run_result,
+    ready_check,
+    sidecar_path,
+)
+
+ARRAY_ALIGNMENT = 0x10000
+_CHECK = re.compile(r"^  (\S.*?) \([^()\n]*\)\s+(PASS|FAIL|UNKNOWN)\n((?: {6}.*\n)*)", re.MULTILINE)
+_EVENT = re.compile(r"^\s+e\d+\s+(t\d+|async op \d+|generation \d+)\s+(.*)$")
+_CONFLICT = re.compile(r"MemoryConflict \{ kind: (\w+), location: ByteLocation \{ space: (\w+), addr: (\d+) \}")
+_WRITE_WRITE = re.compile(r"MemoryConflict \{ kind: WriteWrite, ")
+_LANES_WRITE_ONE_WORD = re.compile(
+    r": LDS race at 0x[0-9a-f]+: wave \d+ lanes \d+ and \d+ both write it at instruction \d+, in no specified order$")
+_EPOCH = re.compile(r"EpochViolation \{ barrier: SyncObjectId\((\d+)\), generation: GenerationId\((\d+)\),"
+                    r" next: GenerationId\((\d+)\)")
+_EXIT_CODES = {"VERIFIED": 0, "REJECTED": 1, "UNKNOWN": 2}
+WAW_UNVERIFIED = "waw-unverified: Volta cannot compare concurrent write values or read liveness"
+
+
+class VoltaLogError(ValueError):
+    """Volta's log contradicts itself; the run is not evidence either way."""
+
+
+@dataclass(frozen=True)
+class VoltaCheck:
+    status: str
+    witnesses: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = ()
+    omitted: int = 0
+
+
+@dataclass(frozen=True)
+class VoltaLog:
+    failure: str = ""
+    checks: dict[str, VoltaCheck] = field(default_factory=dict)
+    abort: str = ""
+    deadlock: str = ""
+    arrays: tuple[tuple[int, int], ...] = ()
+
+    @property
+    def incomplete(self) -> str:
+        if self.abort:
+            return f"aborted: {self.abort}"
+        return f"deadlocked: {self.deadlock}" if self.deadlock else ""
+
+    def is_past_an_array(self, address: int) -> bool:
+        return any(end <= address < (end // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT for _, end in self.arrays)
+
+
+def _check(status: str, listed: str) -> VoltaCheck:
+    witnesses: list[tuple[str, list[str], list[str]]] = []
+    omitted = 0
+    for line in listed.splitlines():
+        event = _EVENT.match(line)
+        more = re.fullmatch(r"\s+\.\.\. \((\d+) more\)", line)
+        if event is not None and witnesses:
+            witnesses[-1][1].append(" ".join(event[2].split()))
+            witnesses[-1][2].append(event[1])
+        elif more is not None:
+            omitted += int(more[1])
+        else:
+            witnesses.append((line.strip(), [], []))
+    return VoltaCheck(status, tuple((text, tuple(events), tuple(sources)) for text, events, sources in witnesses),
+                      omitted)
+
+
+def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ...], failure: str = "") -> VoltaLog:
+    """The checks, abort and deadlock of one ``volta solve`` run."""
+    if failure:
+        return VoltaLog(failure=failure)
+    conclusion = re.search(r"^GRAPH VERIFICATION: (\w+)", log, re.MULTILINE)
+    if conclusion is None:
+        error = re.search(r"^error: (.*)$", log, re.MULTILINE)
+        if error is not None:
+            return VoltaLog(failure=f"unsupported: {error[1].strip()}"[:600])
+        return VoltaLog(failure=f"crashed: volta exited {returncode} without a conclusion")
+    if _EXIT_CODES.get(conclusion[1]) != returncode:
+        raise VoltaLogError(f"volta concluded {conclusion[1]} and exited {returncode}")
+    checks = {name: _check(status, listed) for name, status, listed in _CHECK.findall(log)}
+    if not checks:
+        raise VoltaLogError("volta listed no check")
+    failed = sorted(name for name, check in checks.items() if check.status == "FAIL")
+    deadlock = re.search(r"^  trace: deadlock, (.*)$", log, re.MULTILINE)
+    if (conclusion[1] == "REJECTED") != bool(failed or deadlock):
+        raise VoltaLogError(f"volta concluded {conclusion[1]} with the checks {failed} failed")
+    aborted = re.search(r"aborted at (instruction \d+: .*)", log)
+    return VoltaLog(checks=checks, abort=aborted[1].strip() if aborted else "",
+                    deadlock=f"the trace deadlocked, {deadlock[1].strip()}" if deadlock else "", arrays=arrays)
+
+
+def conflict_text(text: str, events: tuple[str, ...], sources: tuple[str, ...]) -> str:
+    conflict = _CONFLICT.match(text)
+    if conflict is None or len(events) != 2:
+        return text
+    tags = [f" ({source})" if events[0] == events[1] else "" for source in sources]
+    return (f"{conflict[1]} conflict at {conflict[2]} 0x{int(conflict[3]):x}"
+            f" between `{events[0]}`{tags[0]} and `{events[1]}`{tags[1]}")
+
+
+@dataclass(frozen=True)
+class Verdict:
+    rule: str
+    number: int
+    status: str  # proved | rejected | unchecked
+    detail: str = ""
+
+
+def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> Verdict:
+    check = run.checks.get(check_name)
+    if check is None:
+        return Verdict(rule, number, "unchecked", f"volta did not run its check of {check_name}")
+    aborted = f"; the run aborted at {run.abort}" if run.abort else ""
+    status, witness = "", ""
+    if check.status == "FAIL":
+        if rule == "lds_race":
+            read_write = next((w for w in check.witnesses if _WRITE_WRITE.match(w[0]) is None), None)
+            if read_write is not None:
+                status, witness = "rejected", conflict_text(*read_write)
+            elif check.witnesses:
+                first = conflict_text(*check.witnesses[0])
+                status = "unchecked"
+                witness = (f"undecided: volta omitted {check.omitted} more conflicts after {first}" if check.omitted
+                           else f"{WAW_UNVERIFIED}: {first}")
+            else:
+                status, witness = "rejected", f"volta failed {check_name} without a witness"
+        else:
+            if check.witnesses:
+                text, events, _ = check.witnesses[0]
+                violation = _EPOCH.match(text)
+                if violation is not None:
+                    text = (f"generation {violation[2]} of barrier {violation[1]}"
+                            f" is not separated from generation {violation[3]}")
+                witness = text + (": " + ", ".join(f"`{e}`" for e in events) if events else "")
+            status, witness = "rejected", witness or f"volta failed {check_name} without a witness"
+        if status == "rejected":
+            return Verdict(rule, number, status, witness + aborted)
+    if rule == "lds_race":
+        stopped = run.abort if re.search(r": LDS race at ", run.abort) and not _LANES_WRITE_ONE_WORD.search(run.abort) \
+            else ""
+    else:
+        stopped = run.deadlock
+    if stopped:
+        return Verdict(rule, number, "rejected", stopped)
+    if status:
+        return Verdict(rule, number, status, witness + aborted)
+    if rule == "lds_race" and _LANES_WRITE_ONE_WORD.search(run.abort):
+        return Verdict(rule, number, "unchecked", f"{WAW_UNVERIFIED}: the run aborted at {run.abort}")
+    if run.incomplete:
+        return Verdict(rule, number, "unchecked", run.incomplete)
+    if check.status == "UNKNOWN":
+        return Verdict(rule, number, "unchecked", "unknown: " + "; ".join(text for text, _, _ in check.witnesses))
+    return Verdict(rule, number, "proved")
+
+
+def _abort_rule(run: VoltaLog, number: int, rule: str, defect: bool) -> Verdict:
+    if run.abort and defect:
+        return Verdict(rule, number, "rejected", run.abort)
+    if run.incomplete:
+        return Verdict(rule, number, "unchecked", run.incomplete)
+    return Verdict(rule, number, "proved")
+
+
+def judge(run: VoltaLog) -> tuple[Verdict, ...]:
+    """VR1-VR6 for one Volta run."""
+    names = ("lds_race", "barrier_epoch", "pending_read", "lds_bounds", "lds_uninitialized_read", "global_bounds")
+    if run.failure:
+        return tuple(Verdict(name, number, "unchecked", run.failure) for number, name in enumerate(names, 1))
+    pending = re.search(r": (?:scalar|vector) register \S+ (?:in lane \d+ )?has a pending load$", run.abort)
+    lds = re.search(r": LDS access at 0x([0-9a-f]+) is misaligned or outside the (\d+)-byte allocation$", run.abort)
+    lds_defect = lds is not None and (int(lds[1], 16) % 4 == 0 or int(lds[1], 16) >= int(lds[2]))
+    uninitialized = re.search(r": LDS read at 0x[0-9a-f]+ of a word no wave has written$", run.abort)
+    global_access = re.search(r": 4-byte (read|write) at 0x([0-9a-f]+) is not an element of an (?:input|output) "
+                              r"array$", run.abort)
+    global_defect = global_access is not None and run.is_past_an_array(int(global_access[2], 16))
+    if uninitialized:
+        vr5 = Verdict(names[4], 5, "unchecked", f"uninitialized-read: {run.abort}")
+    elif run.incomplete:
+        vr5 = Verdict(names[4], 5, "unchecked", run.incomplete)
+    else:
+        vr5 = Verdict(names[4], 5, "proved")
+    return (
+        _graph_rule(run, 1, names[0], "memory-conflict freedom"),
+        _graph_rule(run, 2, names[1], "barrier epochs (named barriers)"),
+        _abort_rule(run, 3, names[2], pending is not None),
+        _abort_rule(run, 4, names[3], lds_defect),
+        vr5,
+        _abort_rule(run, 6, names[5], global_defect),
+    )
+
+
+def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
+    # A finding's location is its rule: the witness text names addresses that
+    # move with the allocation layout, and the baseline comparison matches on
+    # kind, kernel and location.
+    rejected = [item for item in verdicts if item.status == "rejected"]
+    if rejected:
+        findings = tuple(
+            FindingRecord(kind=f"volta-{item.rule}", message=f"Volta VR{item.number} {item.rule}: {item.detail}"[:2000],
+                          kernel=kernel, location=f"VR{item.number}",
+                          metadata={"rule": f"VR{item.number}", "detail": item.detail[:2000]})
+            for item in rejected)
+        return ParseResult(FINDING, findings, "volta_rejected", attested=True)
+    unchecked = [item for item in verdicts if item.status == "unchecked"]
+    # VR5 is never decided; an otherwise complete run is clean.
+    decisive = [item for item in unchecked if item.rule != "lds_uninitialized_read"]
+    if decisive:
+        reasons = sorted({f"VR{item.number} {item.detail.partition(':')[0]}" for item in decisive})
+        return ParseResult(INCONCLUSIVE, reason_code="volta_unchecked", details="; ".join(reasons)[:4000],
+                           attested=True)
+    return ParseResult(PASS, reason_code="volta_proved", attested=True)
+
+
+def _arrays(config: dict) -> tuple[tuple[int, int], ...]:
+    extents = []
+    for array in config.get("arrays", []):
+        base = int(str(array["base"]), 16)
+        extents.append((base, base + 4 * int(array["shape"][0])))
+    return tuple(extents)
+
+
+# ---------------------------------------------------------------- plugin
+
+
+def volta_engine(context: ToolContext) -> CapabilityCheck:
+    if not aka_v3.is_v3(context):
+        return blocked_check(CapabilityState.NOT_APPLICABLE, "volta_requires_v3_runner",
+                             "Volta analyses launches captured by the schema-v3 workspace runner; this task has none.")
+    return v3_tools._engine(context, "volta", {"triton", "gluon", "hip", "flydsl", "asm"}, {})
+
+
+class VoltaPlugin:
+    name = ToolName.VOLTA.value
+    version = "1"
+    baseline_check = True
+    # Volta runs on the CPU after one GPU capture; the entry point bounds the
+    # analysis inside this deadline.
+    timeout_s = 1800
+    analysis_budget_s = 900
+
+    def assess(self, context: ToolContext, runtime: CapabilityCheck) -> ToolCapability:
+        return v3_tools.capability(self, context, runtime, volta_engine(context))
+
+    def build_invocation(self, context: ToolContext) -> ToolInvocation:
+        binary = sidecar_path(context, "volta_binary", required=True)
+        budget = int(context.options.get("analysis_budget_s", self.analysis_budget_s))
+        invocation = v3_tools.entrypoint_invocation(
+            self, context, "volta", ["--volta", str(binary), "--analysis-budget", str(budget)])
+        return invocation
+
+    def parse(self, context: ToolContext, execution) -> ToolRunResult:
+        if execution.timed_out:
+            return parsed_to_run_result(self.name, ParseResult(TOOL_ERROR, reason_code="volta_v3_timeout"), execution)
+        index, manifest, problem = v3_tools._load_index(context, "volta")
+        if problem is not None:
+            return parsed_to_run_result(self.name, problem, execution, metadata=v3_tools._metadata(index, []))
+        output = v3_tools._output_dir(context, "volta")
+        captured = {item["directory"]: launch_code_object_sha256(item) for item in manifest.get("launches", [])}
+        parsed, unverified, seconds = [], list(index.get("skipped") or []), 0.0
+        for entry in index.get("entries", []):
+            if "error" in entry:
+                unverified.append(f"{entry.get('directory')}: {entry['error']}")
+                continue
+            try:
+                capsule = ReplayCapsule.load(output / entry["capsule"], verify_files=True)
+            except (OSError, ValueError, CapsuleValidationError) as error:
+                unverified.append(f"{entry['directory']}: capsule revalidation failed: {error}")
+                continue
+            if captured.get(entry["directory"]) != capsule.code_object.sha256 or \
+                    entry.get("code_object_sha256") != capsule.code_object.sha256:
+                unverified.append(f"{entry['directory']}: the analysed code object is not the captured one")
+                continue
+            seconds += float(entry.get("seconds") or 0)
+            try:
+                config = json.loads((output / entry["launch_config"]).read_text(encoding="utf-8"))
+                log = (output / entry["log"]).read_text(encoding="utf-8", errors="replace")
+                run = read_log(log, entry.get("returncode"), _arrays(config), str(entry.get("failure") or ""))
+            except (OSError, ValueError, KeyError) as error:
+                unverified.append(f"{entry['directory']}: {type(error).__name__}: {error}"[:600])
+                continue
+            if run.failure:
+                unverified.append(f"{entry['directory']} {capsule.code_object.kernel_name}: {run.failure}"[:600])
+                continue
+            parsed.append(judged_result(judge(run), capsule.code_object.kernel_name))
+        metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
+                    "analysis_seconds": round(seconds, 1)}
+        return parsed_to_run_result(self.name, v3_tools.aggregate("volta", parsed, unverified), execution,
+                                    metadata=metadata)
+
+
+__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "judge", "judged_result", "read_log",
+           "volta_engine"]

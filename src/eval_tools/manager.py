@@ -375,7 +375,9 @@ class EvalToolManager:
                 gpu_arch=gpu_arch,
                 runtime_ref=tool_plan.runtime_ref,
                 env=env or {},
-                options=tool_plan.options,
+                # The plan's deadline, so an adapter can bound its own steps
+                # inside it (the invocation's timeout is set from it below).
+                options={**dict(tool_plan.options), "timeout_s": tool_plan.timeout_s},
                 source_evidence=evidence,
             )
 

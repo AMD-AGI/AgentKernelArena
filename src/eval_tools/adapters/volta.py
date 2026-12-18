@@ -1,0 +1,313 @@
+"""Image-owned Volta ISA verification of one captured kernel launch.
+
+Volta (``volta solve``) symbolically executes an AMDGPU kernel's ISA for one
+launch and checks it for LDS races, barrier-epoch violations, reads of
+registers with a pending load, and out-of-bounds LDS and global accesses. It
+takes the kernel as assembly source and the launch as a JSON description:
+grid, block, dynamic LDS, the global arrays the kernel can reach, and the
+complete kernel-argument segment as a list of pointer and 32-bit words.
+
+This module derives both from a validated replay capsule, so Volta analyses
+the exact code object and arguments the GPU ran:
+
+* :func:`assembly` rebuilds an assemblable ``.s`` from the code object (the
+  disassembled text with branch labels, each kernel descriptor and the
+  metadata note);
+* :func:`launch_config` lays out one array per distinct pointer argument and
+  writes the kernel-argument segment, with the hidden arguments a HIP launch
+  fills (block counts, group sizes, grid dimensions, dynamic LDS size);
+* :func:`run` runs Volta with an address-space and CPU-time limit, retrying
+  under a larger memory tier when it runs out of memory.
+
+Volta's verdict is judged by the scoring process (``plugins/volta.py``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import resource
+import signal
+import struct
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+from .replay_capsule import ReplayCapsule
+
+ARRAY_ALIGNMENT = 0x10000
+# Concrete values are given for small input arrays, so loaded indices and
+# offsets stay concrete instead of making every dependent access symbolic.
+CONTENTS_LIMIT_WORDS = 1 << 16
+MEMORY_TIERS = (4 << 30, 16 << 30)
+CPU_SECONDS = 120
+_ROCM_LLVM = Path(os.environ.get("ROCM_PATH", "/opt/rocm")) / "llvm" / "bin"
+_INSTRUCTION = re.compile(r"^\s+(\S.*?)\s*// ([0-9A-Fa-f]+): [0-9A-Fa-f ]+(?:<[^>]*>)?$")
+_BRANCH = re.compile(r"^(s_branch|s_cbranch_\w+|s_call_b64\s+s\[\d+:\d+\],)\s+(\d+)$")
+_SYMTAB = 2
+_DESCRIPTOR_BYTES = 64
+_RSRC2_OFFSET = 52
+
+
+class VoltaInputError(ValueError):
+    """The launch cannot be described to Volta."""
+
+
+def _tool(name: str) -> str:
+    path = _ROCM_LLVM / name
+    if not path.is_file():
+        raise VoltaInputError(f"ROCm's {name} is not installed at {path}")
+    return str(path)
+
+
+def _run_tool(*argv: str) -> str:
+    return subprocess.run(argv, capture_output=True, text=True, check=True, timeout=300).stdout
+
+
+def _descriptors(code_object: bytes) -> dict[str, bytes]:
+    section_offset = struct.unpack_from("<Q", code_object, 0x28)[0]
+    entry_size, n_sections = struct.unpack_from("<HH", code_object, 0x3A)
+    sections = [struct.unpack_from("<IIQQQQIIQQ", code_object, section_offset + i * entry_size)
+                for i in range(n_sections)]
+    descriptors = {}
+    for _, kind, _, _, offset, size, link, _, _, symbol_size in sections:
+        if kind != _SYMTAB or not symbol_size:
+            continue
+        names = sections[link][4]
+        for at in range(offset, offset + size, symbol_size):
+            name_at, _, _, index, value, extent = struct.unpack_from("<IBBHQQ", code_object, at)
+            name = code_object[names + name_at:code_object.index(b"\0", names + name_at)].decode()
+            if name.endswith(".kd") and extent == _DESCRIPTOR_BYTES and index < len(sections):
+                start = sections[index][4] + value - sections[index][3]
+                descriptors[name[:-3]] = code_object[start:start + _DESCRIPTOR_BYTES]
+    return descriptors
+
+
+def assembly(code_object: bytes) -> str:
+    """An assembly source equivalent to ``code_object`` (one AMDHSA ELF), as Volta reads it."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory, "kernel.co")
+        path.write_bytes(code_object)
+        notes = _run_tool(_tool("llvm-readobj"), "--notes", str(path))
+        if "---\n" not in notes or "\n...\n" not in notes:
+            raise VoltaInputError("the code object has no readable AMDGPU metadata note")
+        metadata = notes[notes.index("---\n"):notes.index("\n...\n") + 5]
+        target_match = re.search(r"amdhsa\.target:\s+(\S+)", metadata)
+        if target_match is None:
+            raise VoltaInputError("the metadata names no amdhsa.target")
+        target = target_match[1].strip("'\"")
+        mcpu = f"--mcpu={target.rpartition('--')[2].partition(':')[0]}"
+        text = _run_tool(_tool("llvm-objdump"), "-d", mcpu, str(path))
+        rodata = _run_tool(_tool("llvm-objdump"), "-d", "-j", ".rodata", mcpu, str(path))
+    lines = [f'\t.amdgcn_target "{target}"', "\t.text"]
+    for function in re.split(r"\n(?=[0-9a-f]{16} <)", text)[1:]:
+        head, *body = function.strip("\n").splitlines()
+        name_match = re.match(r"[0-9a-f]{16} <(.*)>:$", head)
+        if name_match is None:
+            raise VoltaInputError(f"cannot read the disassembly heading {head!r}")
+        name = name_match[1]
+        instructions, targets = [], set()
+        for line in body:
+            if not line.strip() or line.strip() == "...":
+                continue
+            found = _INSTRUCTION.match(line)
+            if found is None:
+                raise VoltaInputError(f"{name}: cannot read the disassembly line {line.strip()!r}")
+            address, instruction = int(found[2], 16), found[1]
+            branch = _BRANCH.match(instruction)
+            if branch is not None:
+                offset = int(branch[2])
+                target_address = address + 4 + 4 * (offset - (0x10000 if offset >= 0x8000 else 0))
+                targets.add(target_address)
+                instruction = f"{branch[1]} .L{name}_{target_address:x}"
+            instructions.append((address, instruction))
+        lines += [f"\t.globl {name}", f"\t.type {name},@function", f"{name}:"]
+        for address, instruction in instructions:
+            if address in targets:
+                lines.append(f".L{name}_{address:x}:")
+            lines.append(f"\t{instruction}")
+        lines.append(f".Lfunc_end_{name}:")
+    lines.append("\t.rodata")
+    descriptors = _descriptors(code_object)
+    for block in re.findall(r"^\.amdhsa_kernel .*?^\.end_amdhsa_kernel", rodata, re.MULTILINE | re.DOTALL):
+        if ".amdhsa_user_sgpr_count" not in block:
+            descriptor = descriptors.get(block.split()[1])
+            if descriptor is None:
+                raise VoltaInputError(f"no kernel descriptor for {block.split()[1]}")
+            rsrc2 = struct.unpack_from("<I", descriptor, _RSRC2_OFFSET)[0]
+            block = block.replace("\n.end_amdhsa_kernel",
+                                  f"\n\t.amdhsa_user_sgpr_count {(rsrc2 >> 1) & 0x1F}\n.end_amdhsa_kernel")
+        lines.append(block)
+    lines += ["\t.amdgpu_metadata", metadata.rstrip("\n"), "\t.end_amdgpu_metadata"]
+    return "\n".join(lines) + "\n"
+
+
+def _hidden_value(kind: str, grid: Sequence[int], block: Sequence[int], dynamic_lds: int) -> int | None:
+    if kind.startswith("hidden_block_count_"):
+        return grid["xyz".index(kind[-1])]
+    if kind.startswith("hidden_group_size_"):
+        return block["xyz".index(kind[-1])]
+    if kind == "hidden_grid_dims":
+        return 3
+    if kind == "hidden_dynamic_lds_size":
+        return dynamic_lds
+    return None
+
+
+def kernel_arguments(info: Any, grid: Sequence[int], block: Sequence[int], dynamic_lds: int,
+                     pointers: Mapping[int, str], values: Mapping[int, bytes]) -> list[dict[str, Any]]:
+    """Volta's ``params``: the whole kernel-argument segment as pointer and 32-bit words.
+
+    ``pointers`` maps an argument offset to the array it points at, ``values``
+    an offset to the argument's bytes; the hidden arguments a HIP launch fills
+    are written from the geometry, every other byte is zero.
+    """
+    data = bytearray(-(-max(info.kernarg_segment_size, 1) // 64) * 64)
+    for offset, payload in values.items():
+        data[offset:offset + len(payload)] = payload
+    for argument in info.arguments:
+        value = _hidden_value(argument.value_kind, grid, block, dynamic_lds)
+        if value is not None and argument.offset + argument.size <= len(data):
+            data[argument.offset:argument.offset + argument.size] = int(value).to_bytes(argument.size, "little")
+    params: list[dict[str, Any]] = []
+    offset = 0
+    while offset < len(data):
+        if offset in pointers:
+            params.append({"ptr": pointers[offset]})
+            offset += 8
+        elif offset + 4 <= len(data):
+            params.append({"int": struct.unpack_from("<i", data, offset)[0]})
+            offset += 4
+        else:
+            break
+    return params
+
+
+def lay_out(arrays: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """``arrays`` with bases: each starts at the first alignment boundary past the one before."""
+    laid_out, base = [], ARRAY_ALIGNMENT
+    for array in arrays:
+        laid_out.append({**array, "base": f"0x{base:x}"})
+        base = ((base + 4 * array["shape"][0]) // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT
+    return laid_out
+
+
+def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]) -> dict[str, Any]:
+    """Volta's launch description of ``capsule`` (``info``: the kernel's metadata from ``codeobject``).
+
+    ``changed`` says, per allocation, whether the launch wrote it on the GPU:
+    a written allocation is an output array, the others are inputs. Arrays
+    are 32-bit words: the capture does not record element types.
+    """
+    explicit = info.explicit
+    if len(explicit) != len(capsule.abi):
+        raise VoltaInputError(f"the capsule has {len(capsule.abi)} arguments; the kernel takes {len(explicit)}")
+    allocations = {item.id: item for item in capsule.allocations}
+    arrays: dict[tuple[str, int], dict[str, Any]] = {}
+    pointers: dict[int, str] = {}
+    values: dict[int, bytes] = {}
+    scratch_sizes = {"scratch:global": capsule.scratch.global_bytes, "scratch:profile": capsule.scratch.profile_bytes}
+    for argument, declared in zip(capsule.abi, explicit):
+        if argument.kind == "pointer":
+            allocation = allocations[argument.ref]
+            key = (allocation.id, argument.byte_offset)
+            if key not in arrays:
+                words = -(-(allocation.byte_size - argument.byte_offset) // 4)
+                array = {"name": f"a{len(arrays)}", "kind": "out" if changed.get(allocation.id) else "in",
+                         "dtype": "i32", "shape": [words]}
+                if array["kind"] == "in" and words <= CONTENTS_LIMIT_WORDS:
+                    blob = capsule.resolve(allocation.before_blob).read_bytes()[argument.byte_offset:]
+                    blob += b"\0" * (4 * words - len(blob))
+                    array["contents"] = list(struct.unpack(f"<{words}i", blob))
+                arrays[key] = array
+            pointers[declared.offset] = arrays[key]["name"]
+        elif argument.kind == "implicit":
+            size = scratch_sizes.get(argument.ref or "", 0)
+            if size:
+                key = (argument.ref, 0)
+                arrays.setdefault(key, {"name": f"a{len(arrays)}", "kind": "out", "dtype": "i32",
+                                        "shape": [-(-size // 4)]})
+                pointers[declared.offset] = arrays[key]["name"]
+        else:
+            from .native_launcher import _scalar_bytes
+
+            values[declared.offset] = _scalar_bytes(argument)
+    launch = capsule.launch
+    return {"kernel": capsule.code_object.kernel_name, "grid": list(launch.grid), "block": list(launch.block),
+            "dynamic_shared_bytes": launch.dynamic_smem_bytes, "arrays": lay_out(list(arrays.values())),
+            "params": kernel_arguments(info, launch.grid, launch.block, launch.dynamic_smem_bytes, pointers, values)}
+
+
+@dataclass(frozen=True)
+class VoltaRun:
+    returncode: int | None
+    log: str
+    memory_bytes: int
+    seconds: float
+    failure: str = ""
+
+
+def run(binary: str, isa: Path, config: Path, *, cpu_seconds: int = CPU_SECONDS,
+        memory_tiers: Sequence[int] = MEMORY_TIERS, deadline: float | None = None) -> VoltaRun:
+    """Run ``volta solve`` under each memory tier until one concludes (or fails for another reason)."""
+    argv = [binary, "solve", str(isa), "--config", str(config), "--no-log-file", "--print-outputs", "0"]
+    started = time.monotonic()
+    result = VoltaRun(None, "", 0, 0.0, failure="no memory tier was tried")
+    for memory in memory_tiers:
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining < 10:
+            return VoltaRun(None, result.log, memory, time.monotonic() - started,
+                            failure="timeout: the analysis budget ran out")
+
+        def limited(memory: int = memory) -> None:
+            resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 10))
+
+        wall = cpu_seconds * 3 if remaining is None else min(cpu_seconds * 3, remaining)
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=wall,
+                                  preexec_fn=limited)
+        except subprocess.TimeoutExpired as exc:
+            log = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            return VoltaRun(None, log, memory, time.monotonic() - started,
+                            failure=f"timeout: volta ran {int(wall)} s")
+        log = done.stdout + done.stderr
+        if done.returncode == -signal.SIGXCPU:
+            return VoltaRun(done.returncode, log, memory, time.monotonic() - started,
+                            failure=f"timeout: volta ran {cpu_seconds} s of CPU time")
+        result = VoltaRun(done.returncode, log, memory, time.monotonic() - started)
+        if re.search(r"^GRAPH VERIFICATION: (\w+)", log, re.MULTILINE) or re.search(r"^error: ", log, re.MULTILINE) \
+                or done.returncode == 0:
+            return result
+    return result
+
+
+def describe(binary: str) -> str:
+    """Volta's version line, or an empty string when ``binary`` is not the Volta prover."""
+    try:
+        banner = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=60, check=False)
+        version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if not banner.stdout.startswith("The Volta PTX analysis engine"):
+        return ""
+    return version.stdout.strip() or "volta"
+
+
+def write_inputs(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool], directory: Path) -> tuple[Path, Path]:
+    """Write ``kernel.s`` and ``launch.json`` for one capsule into ``directory``."""
+    directory.mkdir(parents=True, exist_ok=True)
+    code = capsule.resolve(capsule.code_object.path).read_bytes()
+    isa = directory / "kernel.s"
+    isa.write_text(assembly(code), encoding="utf-8")
+    config = directory / "launch.json"
+    config.write_text(json.dumps(launch_config(capsule, info, changed), indent=1), encoding="utf-8")
+    return isa, config
+
+
+__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "describe",
+           "kernel_arguments", "launch_config", "lay_out", "run", "write_inputs"]

@@ -1,0 +1,276 @@
+"""HIP-runtime launch capture (HIP, FlyDSL and asm roles) and its replay capsules."""
+
+from __future__ import annotations
+
+import ctypes
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+from src.eval_tools.adapters.aka_v3_capsules import build_capsule, launch_code_object_sha256
+from src.eval_tools.adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
+from src.tools.arena_eval import codeobject
+from src.tools.arena_eval.launch_capture import CaptureSkip, LaunchRecorder, _from_buffer
+
+
+# ------------------------------------------------------------- code objects
+
+
+def _msgpack(value) -> bytes:
+    """The MessagePack subset LLVM writes for AMDGPU metadata."""
+    if isinstance(value, bool):
+        return b"\xc3" if value else b"\xc2"
+    if isinstance(value, int):
+        if 0 <= value <= 0x7F:
+            return bytes([value])
+        if 0 <= value <= 0xFFFFFFFF:
+            return b"\xce" + value.to_bytes(4, "big")
+        return b"\xd3" + value.to_bytes(8, "big", signed=True)
+    if isinstance(value, str):
+        data = value.encode()
+        return (bytes([0xA0 | len(data)]) if len(data) < 32 else b"\xd9" + bytes([len(data)])) + data
+    if isinstance(value, list):
+        return bytes([0x90 | len(value)]) + b"".join(_msgpack(item) for item in value)
+    if isinstance(value, dict):
+        return bytes([0x80 | len(value)]) + b"".join(_msgpack(k) + _msgpack(v) for k, v in value.items())
+    raise TypeError(value)
+
+
+def kernel_metadata(name: str, args: list[tuple[int, int, str]], kernarg: int | None = None) -> dict:
+    """One ``amdhsa.kernels`` entry; ``args`` are (offset, size, value_kind)."""
+    end = max((offset + size for offset, size, _ in args), default=0)
+    return {".name": name, ".symbol": f"{name}.kd", ".kernarg_segment_size": kernarg or end,
+            ".group_segment_fixed_size": 0,
+            ".args": [{".offset": offset, ".size": size, ".value_kind": kind} for offset, size, kind in args]}
+
+
+def code_object(*kernels: dict, abi_version: int = 3, xnack_on: bool = False) -> bytes:
+    """A little-endian ELF64 AMDHSA code object holding only an NT_AMDGPU_METADATA note."""
+    desc = _msgpack({"amdhsa.version": [1, 2], "amdhsa.target": "amdgcn-amd-amdhsa--gfx950",
+                     "amdhsa.kernels": list(kernels)})
+    name = b"AMDGPU\0"
+    note = struct.pack("<III", len(name), len(desc), codeobject.NT_AMDGPU_METADATA)
+    note += name + b"\0" * (-len(name) % 4) + desc + b"\0" * (-len(desc) % 4)
+    note_offset = 64
+    section_offset = note_offset + len(note)
+    header = bytearray(64)
+    header[:4] = b"\x7fELF"
+    header[4], header[5], header[6], header[8] = 2, 1, 1, abi_version
+    struct.pack_into("<HHI", header, 16, 3, 224, 1)  # ET_DYN, EM_AMDGPU
+    struct.pack_into("<Q", header, 0x28, section_offset)
+    struct.pack_into("<I", header, 0x30, 0x300 if xnack_on else 0x200)
+    struct.pack_into("<HHHHHH", header, 0x34, 64, 0, 0, 64, 2, 0)
+    null_section = bytes(64)
+    note_section = struct.pack("<IIQQQQIIQQ", 0, 7, 0, 0, note_offset, len(note), 0, 0, 4, 0)
+    return bytes(header) + note + null_section + note_section
+
+
+def offload_bundle(entries: dict[str, bytes]) -> bytes:
+    table, payload = b"", b""
+    header_size = 32 + sum(24 + len(triple) for triple in entries)
+    for triple, data in entries.items():
+        table += struct.pack("<QQQ", header_size + len(payload), len(data), len(triple)) + triple.encode()
+        payload += data
+    return b"__CLANG_OFFLOAD_BUNDLE__" + struct.pack("<Q", len(entries)) + table + payload
+
+
+_COPY_ARGS = [(0, 8, "global_buffer"), (8, 8, "global_buffer"), (16, 4, "by_value"), (24, 8, "global_buffer"),
+              (32, 4, "hidden_block_count_x"), (36, 4, "hidden_block_count_y"), (40, 4, "hidden_block_count_z"),
+              (44, 2, "hidden_group_size_x"), (46, 2, "hidden_group_size_y"), (48, 2, "hidden_group_size_z"),
+              (64, 2, "hidden_grid_dims"), (72, 4, "hidden_dynamic_lds_size")]
+
+
+def copy_kernel(kernarg: int = 256) -> bytes:
+    return code_object(kernel_metadata("_Z4copyPKfPfiS_", _COPY_ARGS, kernarg))
+
+
+def test_codeobject_reads_kernels_and_their_explicit_arguments():
+    data = code_object(kernel_metadata("k", [(0, 8, "global_buffer"), (8, 4, "by_value"), (16, 4, "hidden_grid_dims")]))
+    info = codeobject.kernels(data)["k"]
+    assert info.symbol == "k.kd" and info.kernarg_segment_size == 20
+    assert [argument.value_kind for argument in info.explicit] == ["global_buffer", "by_value"]
+    assert codeobject.target(data) == "amdgcn-amd-amdhsa--gfx950"
+    assert codeobject.image_size(data + b"trailing bytes") == len(data)
+
+
+def test_codeobject_unbundles_the_requested_architecture():
+    gfx942 = code_object(kernel_metadata("old", []))
+    gfx950 = code_object(kernel_metadata("new", []))
+    bundle = offload_bundle({"host-x86_64-unknown-linux-gnu--": b"", "hipv4-amdgcn-amd-amdhsa--gfx942": gfx942,
+                             "hipv4-amdgcn-amd-amdhsa--gfx950:sramecc+:xnack-": gfx950})
+    assert codeobject.elf_for_arch(bundle, "gfx950") == gfx950
+    assert codeobject.image_size(bundle + b"\0" * 32) == len(bundle)
+    with pytest.raises(codeobject.CodeObjectError):
+        codeobject.elf_for_arch(bundle, "gfx1100")
+
+
+def test_codeobject_rejects_a_file_without_metadata():
+    with pytest.raises(codeobject.CodeObjectError):
+        codeobject.kernels(b"\x7fELF" + bytes(60))
+
+
+# ---------------------------------------------------------- the recorder
+
+
+class _FakeRecorder(LaunchRecorder):
+    """The recorder over fake device memory: ``memory`` maps an allocation base to its bytes."""
+
+    def __init__(self, tmp_path: Path, memory: dict[int, bytearray], **limits):
+        super().__init__(tmp_path / "capture", arch="gfx950", max_launches=limits.get("max_launches", 8),
+                         max_bytes=limits.get("max_bytes", 1 << 20))
+        self.memory = memory
+        self._hip = object()  # no HIP runtime: memory is read from ``memory``
+
+    def _blocks(self):
+        return sorted((base, len(data)) for base, data in self.memory.items())
+
+    def _allocation(self, pointer, blocks):
+        for base, size in blocks:
+            if base <= pointer < base + size:
+                return base, size
+        raise CaptureSkip(f"pointer 0x{pointer:x} is outside every device allocation")
+
+    def _read(self, base, size):
+        return bytes(self.memory[base][:size])
+
+    def _sync(self):
+        pass
+
+
+_SOURCE, _DESTINATION = 0x7F0000100000, 0x7F0000200000
+
+
+def _copy_buffer(destination: int = _DESTINATION, count: int = 4, extra: int = 0) -> bytes:
+    packed = bytearray(256)
+    struct.pack_into("<QQiQ", packed, 0, _SOURCE, destination, count, extra)
+    return bytes(packed)
+
+
+def _record_copy(tmp_path: Path, packed: bytes) -> _FakeRecorder:
+    memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+
+    def run():
+        memory[_DESTINATION][:] = memory[_SOURCE]
+
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, packed, run)
+    return recorder
+
+
+def test_a_launch_is_recorded_with_its_arguments_and_reachable_memory(tmp_path):
+    recorder = _record_copy(tmp_path, _copy_buffer(destination=_DESTINATION + 4))
+    assert recorder.skipped == []
+    (launch,) = recorder.launches
+    directory = recorder.output / launch["directory"]
+    record = json.loads((directory / "launch.json").read_text())
+    assert record["recorder"] == "hip_runtime" and record["api"] == "aka_asm"
+    assert record["grid"] == [2, 1, 1] and record["block"] == [64, 1, 1]
+    assert launch_code_object_sha256(launch) == hashlib.sha256((directory / "kernel.co").read_bytes()).hexdigest()
+    kinds = [(argument["kind"], argument.get("byte_offset")) for argument in record["arguments"]]
+    # The destination pointer is 4 bytes into its allocation; a null pointer is no allocation.
+    assert kinds == [("pointer", 0), ("pointer", 4), ("bytes", None), ("null", None)]
+    assert record["arguments"][2]["bytes_hex"] == struct.pack("<i", 4).hex()
+    changed = {item["id"]: item["changed"] for item in record["allocations"]}
+    assert changed == {f"a{_SOURCE:x}": False, f"a{_DESTINATION:x}": True}
+    assert (directory / f"a{_DESTINATION:x}.after.bin").read_bytes() == bytes(range(16))
+
+
+def test_a_by_value_argument_holding_a_device_pointer_is_not_recorded(tmp_path):
+    packed = bytearray(_copy_buffer())
+    struct.pack_into("<Q", packed, 16, _SOURCE + 8)  # the by-value int slot widened to a pointer
+    kernel = code_object(kernel_metadata("k", [(0, 8, "global_buffer"), (8, 8, "global_buffer"),
+                                               (16, 8, "by_value")]))
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+    ran = []
+    recorder.asm_hook(kernel, "k", (1, 1, 1), (64, 1, 1), 0, bytes(packed), lambda: ran.append(True))
+    # The launch itself always runs; only its record is dropped, with the reason.
+    assert ran == [True] and recorder.launches == []
+    assert "holds a device pointer" in recorder.skipped[0]
+
+
+def test_recording_limits_skip_launches_but_never_the_launch(tmp_path):
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory, max_bytes=16)
+    recorder.active = True
+    ran = []
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, _copy_buffer(),
+                      lambda: ran.append(True))
+    assert ran == [True] and recorder.launches == [] and "memory limit" in recorder.skipped[0]
+
+
+def test_an_inactive_recorder_only_runs_the_launch(tmp_path):
+    recorder = _FakeRecorder(tmp_path, {})
+    assert recorder.asm_hook(b"", "k", (1, 1, 1), (1, 1, 1), 0, b"", lambda: "ran") == "ran"
+    assert recorder.launches == [] and recorder.skipped == []
+
+
+def test_arguments_are_read_from_kernel_params_or_the_extra_buffer():
+    info = codeobject.kernels(copy_kernel())["_Z4copyPKfPfiS_"]
+    values = [ctypes.c_uint64(_SOURCE), ctypes.c_uint64(_DESTINATION), ctypes.c_int32(7), ctypes.c_uint64(0)]
+    params = (ctypes.c_void_p * 4)(*[ctypes.cast(ctypes.pointer(value), ctypes.c_void_p) for value in values])
+    from_params = LaunchRecorder._values(info, params, None)
+    assert from_params[2] == struct.pack("<i", 7) and int.from_bytes(from_params[1], "little") == _DESTINATION
+
+    packed = ctypes.create_string_buffer(_copy_buffer(count=7), 256)
+    size = ctypes.c_size_t(256)
+    extra = (ctypes.c_void_p * 5)(1, ctypes.cast(packed, ctypes.c_void_p), 2,
+                                  ctypes.cast(ctypes.pointer(size), ctypes.c_void_p), 3)
+    assert LaunchRecorder._values(info, None, extra) == from_params
+    with pytest.raises(CaptureSkip):
+        _from_buffer(info.explicit, b"\0" * 20)
+
+
+def test_ext_module_launch_geometry_is_given_in_work_items():
+    assert LaunchRecorder._geometry(2, [256, 2, 1, 64, 1, 1]) == ((4, 2, 1), (64, 1, 1))
+    assert LaunchRecorder._geometry(1, [4, 2, 1, 64, 1, 1]) == ((4, 2, 1), (64, 1, 1))
+    with pytest.raises(CaptureSkip):
+        LaunchRecorder._geometry(2, [100, 1, 1, 64, 1, 1])
+
+
+# --------------------------------------------------------------- capsules
+
+
+def recorded_copy_capsule(tmp_path: Path) -> Path:
+    recorder = _record_copy(tmp_path, _copy_buffer())
+    directory = recorder.output / recorder.launches[0]["directory"]
+    return build_capsule(directory, manifest={"case": "t1", "seed": 3, "role": "candidate"}, task_id="t",
+                         image_digest="sha256:image", rocm_version="10.0.0", framework_version="hip")
+
+
+def test_a_recorded_hip_launch_becomes_a_validated_replay_capsule(tmp_path):
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path), verify_files=True)
+    assert capsule.producer.adapter == "hip_launch"
+    assert capsule.code_object.kernel_name == "_Z4copyPKfPfiS_"
+    assert capsule.launch.grid == (2, 1, 1) and capsule.launch.block == (64, 1, 1)
+    assert [(argument.kind, argument.ref) for argument in capsule.abi] == [
+        ("pointer", f"a{_SOURCE:x}"), ("pointer", f"a{_DESTINATION:x}"), ("bytes", None), ("implicit", "null")]
+    assert capsule.abi[2].bytes_hex == struct.pack("<i", 4).hex()
+    assert capsule.target.code_object_version == 5 and capsule.target.xnack is False
+
+
+def _edit_record(directory: Path, change) -> None:
+    path = directory / "launch.json"
+    record = json.loads(path.read_text())
+    change(record)
+    path.write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize("change,message", [
+    (lambda record: record["arguments"][2].update(offset=20), "disagrees"),
+    (lambda record: record["arguments"].pop(), "arguments"),
+    (lambda record: record["arguments"][2].update(bytes_hex="00"), "bytes"),
+    (lambda record: record.update(kernel_name="other"), "not described"),
+    (lambda record: record.update(code_object_sha256="0" * 64), "hash"),
+])
+def test_a_hip_launch_record_that_disagrees_with_its_code_object_is_rejected(tmp_path, change, message):
+    recorder = _record_copy(tmp_path, _copy_buffer())
+    directory = recorder.output / recorder.launches[0]["directory"]
+    _edit_record(directory, change)
+    with pytest.raises(CapsuleValidationError, match=message):
+        build_capsule(directory, manifest={}, task_id="t", image_digest="d", rocm_version="r", framework_version="f")

@@ -58,12 +58,12 @@ void write_json_string(std::ostream &output, std::string_view value) {
   output << '"';
 }
 
-void diagnostic_callback(const rj_waitcheck_diagnostic_t *input, void *opaque) {
+void diagnostic_callback(const rj_experimental_waitcheck_diagnostic_t *input, void *opaque) {
   if (input == nullptr || opaque == nullptr)
     return;
   auto &diagnostics = *static_cast<std::vector<Diagnostic> *>(opaque);
   Diagnostic value;
-  value.code = copy_string(rj_waitcheck_diagnostic_code_name(input->code));
+  value.code = copy_string(rj_experimental_waitcheck_diagnostic_code_name(input->code));
   value.kernel_name = copy_string(input->kernel_name);
   value.kernel_entry = input->kernel_entry_offset;
   value.counter = static_cast<int>(input->counter);
@@ -136,10 +136,10 @@ int main(int argc, char **argv) {
 
   std::vector<Diagnostic> diagnostics;
   std::string analysis_error;
-  rj_waitcheck_options_t options{};
-  rj_waitcheck_result_t result{};
-  if (rj_waitcheck_options_init(&options, sizeof(options)) != ROCJITSU_STATUS_SUCCESS ||
-      rj_waitcheck_result_init(&result, sizeof(result)) != ROCJITSU_STATUS_SUCCESS) {
+  rj_experimental_waitcheck_options_t options{};
+  rj_experimental_waitcheck_result_t result{};
+  if (rj_experimental_waitcheck_options_init(&options, sizeof(options)) != ROCJITSU_STATUS_SUCCESS ||
+      rj_experimental_waitcheck_result_init(&result, sizeof(result)) != ROCJITSU_STATUS_SUCCESS) {
     std::cerr << "could not initialize waitcheck ABI structures\n";
     return 2;
   }
@@ -154,7 +154,7 @@ int main(int argc, char **argv) {
     std::string *error;
   } state{&diagnostics, &analysis_error};
   options.user_data = &state;
-  options.diagnostic_callback = [](const rj_waitcheck_diagnostic_t *value, void *opaque) {
+  options.diagnostic_callback = [](const rj_experimental_waitcheck_diagnostic_t *value, void *opaque) {
     auto *callback_state = static_cast<CallbackState *>(opaque);
     diagnostic_callback(value, callback_state->diagnostics);
   };
@@ -163,12 +163,12 @@ int main(int argc, char **argv) {
     error_callback(value, callback_state->error);
   };
 
-  const rj_status_t status = rj_waitcheck_analyze_kernel(
+  const rj_status_t status = rj_experimental_waitcheck_analyze_kernel(
       bytes.data(), bytes.size(), kernel_entry, &options, &result);
   std::cout << "AKA_WAITCHECK_CAPI_RESULT {\"schema_version\":1,\"api_status\":"
             << static_cast<int>(status) << ",\"analysis_complete\":"
             << (status == ROCJITSU_STATUS_SUCCESS ? "true" : "false") << ",\"target\":";
-  write_json_string(std::cout, rj_waitcheck_target_name(result.target));
+  write_json_string(std::cout, rj_experimental_waitcheck_target_name(result.target));
   std::cout << ",\"instructions_analyzed\":" << result.instructions_analyzed
             << ",\"memory_events_tracked\":" << result.memory_events_tracked
             << ",\"kernels_discovered\":" << result.kernels_discovered

@@ -131,6 +131,7 @@ def test_registry_uses_core_plugin_contracts(tmp_path):
         "rocjitsu_waitcheck",
         "tilelens",
         "triton_fpsan",
+        "volta",
     )
     plugin = get_plugin("triton-fpsan")
     capability = plugin.assess(
@@ -155,6 +156,7 @@ def test_builtins_register_in_core_registry():
         "rocjitsu_waitcheck",
         "tilelens",
         "triton_fpsan",
+        "volta",
     )
 
 

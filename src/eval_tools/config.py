@@ -51,6 +51,7 @@ RUNTIME_OPTION_KEYS: dict[str, frozenset[str]] = {
     ),
     "rocjitsu_consan": frozenset({"consan_hook"}),
     "hip_fpsan": frozenset({"include_dir", "public_header"}),
+    "volta": frozenset({"volta_binary"}),
 }
 
 
@@ -97,6 +98,7 @@ _ADAPTER_OPTION_KEYS = {
     "page_fault_guard": frozenset(),
     "csan": frozenset(),
     "tilelens": frozenset({"num_sms"}),
+    "volta": frozenset({"analysis_budget_s"}),
 }
 _ARGV_OPTIONS = frozenset({"command", "comparison_command", "launcher", "oracle_command"})
 

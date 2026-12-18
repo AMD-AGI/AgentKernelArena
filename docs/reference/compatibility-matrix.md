@@ -66,21 +66,21 @@ The following software versions are required or verified.
 ## Evaluation-tool sidecars
 
 The page-fault guard, PyTorch CSAN, TileLens, Triton FpSan, GPU ASan,
-rocJITsu Race Detector, rocJITsu Waitcheck, rocJITsu ConSan, and HIP-FpSan
-dependencies are kept out of the scoring image and installed in one isolated
+rocJITsu Race Detector, Volta, rocJITsu Waitcheck, rocJITsu ConSan, and
+HIP-FpSan dependencies are kept out of the scoring image and installed in one isolated
 sidecar image per tool. Enabling a tool does not install packages into the
 scoring image or change its dependency versions.
 
 On MI355X (`gfx950`), a run configuration without an `evaluation_tools`
 section runs the default set on every schema-v3 kernel task: the page-fault
-guard, PyTorch CSAN, TileLens, rocJITsu Waitcheck, the rocJITsu race detector
-and Triton FpSan. The runner builds missing default images on first use. GPU
+guard, PyTorch CSAN, TileLens, rocJITsu Waitcheck, the rocJITsu race detector,
+Volta and Triton FpSan. The runner builds missing default images on first use. GPU
 ASan and the other tools stay opt-in. See
 [Default sanitizers](../how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks).
 
 | GPU architecture | Sidecar status | Notes |
 | --- | --- | --- |
-| `gfx950` (MI355X) | Migration qualification incomplete, candidate-dependent | Five ROCm 10 runtime startup controls pass; GPU ASan safe probes fail on the tested hosts and remain unqualified. See the [runtime guide](mi355x-runtime.md). End-to-end readiness still depends on language, artifact, adapter, and candidate attestation. Waitcheck and ConSan are qualified only for explicitly configured advisory pilots. Trusted single-dispatch Triton/FlyDSL rocJITsu capsule replay is implemented, but automatic evaluator-owned capsule capture and binding to the correctness run remain advisory-only gaps. |
+| `gfx950` (MI355X) | Migration qualification incomplete, candidate-dependent | Five ROCm 10 runtime startup controls pass; GPU ASan safe probes fail on the tested hosts and remain unqualified. See the [runtime guide](mi355x-runtime.md). End-to-end readiness still depends on language, artifact, adapter, and candidate attestation. Waitcheck and ConSan are qualified only for explicitly configured advisory pilots. Schema-v3 tasks capture every language's launches as replay capsules for rocJITsu and Volta; task-declared rocJITsu capsules remain advisory-only. |
 | `gfx942` (MI300X/MI325X) | Unverified | No equivalent image/adapter/positive-control qualification has completed; the host runner currently rejects evaluation-tool sidecars. |
 | `gfx1201` (RDNA4) | Unverified | Runtime task checks do not qualify evaluation-tool sidecars; the host runner rejects them. |
 | `gfx1100` (Radeon PRO W7900) | Unsupported | The integrations are qualified only for `gfx950`. The host runner rejects the sidecars, and `main.py` refuses a W7900 run config that enables `evaluation_tools` before creating a run directory. |

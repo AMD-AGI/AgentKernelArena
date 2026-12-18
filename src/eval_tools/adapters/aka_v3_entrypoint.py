@@ -1,16 +1,22 @@
-"""Image-owned schema-v3 entry point for Waitcheck and rocJITsu race detection.
+"""Image-owned schema-v3 entry point for Waitcheck, rocJITsu race detection and Volta.
 
-    python -I aka_v3_entrypoint.py {waitcheck|rocjitsu} --workspace W --role R --output-dir O ...
+    python -I aka_v3_entrypoint.py {waitcheck|rocjitsu|volta} --workspace W --role R --output-dir O ...
 
 1. Runs the workspace runner's ``ROLE sanitize capture`` lane on the GPU,
-   which records the role's dispatched kernels (code objects, and for
-   Triton/Gluon a replay record per launch) under ``O/capture``.
+   which records the role's dispatched kernels under ``O/capture``: their code
+   objects, and a replay record per launch (Triton/Gluon at Triton's launcher;
+   HIP, FlyDSL and assembly at the HIP runtime, through the launch recorder
+   this entry point builds from ``launch_recorder.c`` and preloads into the
+   capture process only).
 2. Waitcheck: lists every kernel of each captured code object, then runs the
    image-owned single-kernel bridge on each one recorded as dispatched (all of
    them for a HIP extension or FlyDSL module, whose code object holds only the
    role's own kernels).
    rocJITsu: builds one replay capsule per recorded launch and replays it
-   under the race detector through the image-owned trusted replay helper.
+   under the race detector (LDS races including direct-to-LDS transfers,
+   register wait hazards) through the image-owned trusted replay helper.
+   Volta: builds the same capsule, rewrites the code object as assembly and
+   the launch as Volta's JSON description, and symbolically executes it.
 3. Writes ``O/index.json``: one entry per analysed kernel or capsule with the
    exact log the plugin parses, plus what the capture skipped.
 
@@ -24,8 +30,10 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Sequence
 
@@ -39,6 +47,23 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _recorder_library(output: Path) -> tuple[Path | None, str]:
+    """Build the HIP launch recorder; (None, reason) when no C compiler can."""
+    source = _ADAPTERS / "launch_recorder.c"
+    library = output / "libaka_launch_recorder.so"
+    errors = []
+    for compiler in ("cc", "gcc", "clang", "/opt/rocm/llvm/bin/clang"):
+        path = shutil.which(compiler)
+        if path is None:
+            continue
+        built = subprocess.run([path, "-shared", "-fPIC", "-O2", "-o", str(library), str(source), "-ldl",
+                                "-lpthread"], capture_output=True, text=True, check=False, timeout=120)
+        if built.returncode == 0 and library.is_file():
+            return library, ""
+        errors.append(f"{compiler}: {built.stderr.strip()[-400:]}")
+    return None, "; ".join(errors) or "no C compiler"
+
+
 def _capture(args, output: Path) -> tuple[dict | None, str | None]:
     capture_dir = output / "capture"
     capture_dir.mkdir(parents=True, exist_ok=True)
@@ -46,6 +71,14 @@ def _capture(args, output: Path) -> tuple[dict | None, str | None]:
     cache.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, "PYTHONPATH": "", "PYTHONDONTWRITEBYTECODE": "1",
            "AKA_SANITIZE_OUTPUT_DIR": str(capture_dir), "TRITON_CACHE_DIR": str(cache)}
+    # The recorder forwards every HIP call unchanged; it is preloaded into the
+    # capture process only, never into the evaluation's timed runs.
+    library, problem = _recorder_library(output)
+    if library is not None:
+        env["LD_PRELOAD"] = ":".join(item for item in (str(library), os.environ.get("LD_PRELOAD", "")) if item)
+        env["AKA_LAUNCH_RECORDER"] = str(library)
+    else:
+        (output / "launch-recorder.log").write_text(problem, encoding="utf-8")
     completed = subprocess.run(
         [args.python, "-m", "_aka_eval.evaluate", args.role, "sanitize", "capture"],
         cwd=args.workspace, env=env, capture_output=True, text=True, timeout=args.capture_timeout, check=False)
@@ -120,46 +153,131 @@ def _task_id(args) -> str:
         return args.workspace.name or "unknown"
 
 
-def _rocjitsu(args, output: Path, manifest: dict) -> list[dict]:
+def _capsule(args, output: Path, manifest: dict, launch: dict) -> Path:
     from src.eval_tools.adapters.aka_v3_capsules import build_capsule
 
-    task_id = _task_id(args)
-    capture_dir = output / "capture"
+    launch_dir = (output / "capture" / launch["directory"]).resolve(strict=True)
+    if not launch_dir.is_relative_to((output / "capture").resolve()):
+        raise ValueError("a launch directory escapes the capture directory")
+    return build_capsule(launch_dir, manifest=manifest, task_id=_task_id(args),
+                         image_digest=os.environ.get("AKA_EVAL_TOOL_RUNTIME_REF") or "unrecorded",
+                         rocm_version=args.rocm_version, framework_version=args.framework_version)
+
+
+# The race plugin with ordinary register wait checking, LDS write-after-write
+# reports, and a hard failure when a plugin cannot be loaded.
+RACE_SETTINGS = {"wait_checking": "on", "require_all_plugins": True, "plugins": {"race": {"lds_waw": True}}}
+
+
+def race_config(base: Path, report_dir: Path) -> dict:
+    """``base`` with the race plugin enabled and its reports written to ``report_dir/race.log`` and stderr."""
+    config = json.loads(base.read_text(encoding="utf-8"))
+    config["wait_checking"] = RACE_SETTINGS["wait_checking"]
+    config["require_all_plugins"] = True
+    plugins = dict(config.get("plugins") or {})
+    plugins["race"] = {**dict(plugins.get("race") or {}), **RACE_SETTINGS["plugins"]["race"]}
+    config["plugins"] = plugins
+    config["sinks"] = {"types": ["stderr", "file"], "dir": str(report_dir)}
+    return config
+
+
+def _rocjitsu(args, output: Path, manifest: dict) -> list[dict]:
     entries = []
     for launch in manifest.get("launches", []):
-        launch_dir = (capture_dir / launch["directory"]).resolve(strict=True)
         entry = {"directory": launch["directory"], "kernel_name": launch["kernel_name"]}
         try:
-            capsule = build_capsule(launch_dir, manifest=manifest, task_id=task_id,
-                                    image_digest=os.environ.get("AKA_EVAL_TOOL_RUNTIME_REF") or "unrecorded",
-                                    rocm_version=args.rocm_version, framework_version=args.framework_version)
+            capsule = _capsule(args, output, manifest, launch)
+            adapter = json.loads(capsule.read_text(encoding="utf-8"))["producer"]["adapter"]
         except Exception as error:  # an unbuildable capsule is that launch's unverified result
             entries.append({**entry, "error": f"capsule: {type(error).__name__}: {error}"[:2000]})
+            continue
+        remaining = args.deadline - time.monotonic()
+        if remaining < 30:
+            entries.append({**entry, "error": "not analysed: the tool's deadline was reached"})
             continue
         replay_dir = output / "replay" / launch["directory"]
         report_dir = replay_dir / "rocjitsu-report"
         report_dir.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "RJ_RACE": "1", "RJ_LOG": "1", "RJ_SINKS": "stderr,file", "RJ_SINK_DIR": str(report_dir)}
-        completed = subprocess.run(
-            [args.python, "-I", str(_ADAPTERS / "rocjitsu_replay_entrypoint.py"), "--capsule", str(capsule),
-             "--output-dir", str(replay_dir / "launcher"), "--rocjitsu", str(args.rocjitsu), "--config",
-             str(args.config), "--hipcc", args.hipcc, "--expected-adapter", "triton_aot", "--expected-arch",
-             args.target, "--expected-kernel", launch["kernel_name"], "--expected-capsule-sha256",
-             _sha256(capsule)],
-            capture_output=True, text=True, env=env, check=False, timeout=args.kernel_timeout)
+        config = replay_dir / "rocjitsu-config.json"
+        config.write_text(json.dumps(race_config(args.config, report_dir), indent=1), encoding="utf-8")
+        started = time.monotonic()
+        try:
+            completed = subprocess.run(
+                [args.python, "-I", str(_ADAPTERS / "rocjitsu_replay_entrypoint.py"), "--capsule", str(capsule),
+                 "--output-dir", str(replay_dir / "launcher"), "--rocjitsu", str(args.rocjitsu), "--config",
+                 str(config), "--hipcc", args.hipcc, "--expected-adapter", adapter, "--expected-arch",
+                 args.target, "--expected-kernel", launch["kernel_name"], "--expected-capsule-sha256",
+                 _sha256(capsule)],
+                capture_output=True, text=True, check=False, timeout=min(args.kernel_timeout, remaining))
+            returncode, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+        except subprocess.TimeoutExpired as error:
+            returncode, stdout = None, error.stdout if isinstance(error.stdout, str) else ""
+            stderr = f"replay timed out after {min(args.kernel_timeout, remaining):.0f} s"
         log = replay_dir / "replay.log"
-        log.write_text(completed.stdout + "\n" + completed.stderr, encoding="utf-8")
+        log.write_text(stdout + "\n" + stderr, encoding="utf-8")
         race_log = report_dir / "race.log"
-        entries.append({**entry, "capsule": capsule.relative_to(output).as_posix(), "capsule_sha256": _sha256(capsule),
-                        "returncode": completed.returncode, "log": log.relative_to(output).as_posix(),
+        entries.append({**entry, "adapter": adapter, "capsule": capsule.relative_to(output).as_posix(),
+                        "capsule_sha256": _sha256(capsule), "returncode": returncode,
+                        "seconds": round(time.monotonic() - started, 3), "log": log.relative_to(output).as_posix(),
                         "race_log": race_log.relative_to(output).as_posix() if race_log.is_file() else None})
+    return entries
+
+
+def _volta(args, output: Path, manifest: dict) -> list[dict]:
+    from src.eval_tools.adapters import volta
+    from src.eval_tools.adapters.replay_capsule import ReplayCapsule
+    from src.tools.arena_eval import codeobject
+
+    deadline = min(time.monotonic() + args.analysis_budget, args.deadline)
+    entries, seen = [], set()
+    for launch in manifest.get("launches", []):
+        entry = {"directory": launch["directory"], "kernel_name": launch["kernel_name"]}
+        try:
+            capsule_path = _capsule(args, output, manifest, launch)
+            capsule = ReplayCapsule.load(capsule_path, verify_files=True)
+        except Exception as error:
+            entries.append({**entry, "error": f"capsule: {type(error).__name__}: {error}"[:2000]})
+            continue
+        # Volta's verdict depends on the code, the geometry and the arguments,
+        # not on the data, so a repeated launch is analysed once.
+        key = (capsule.code_object.sha256, capsule.code_object.kernel_name, capsule.launch,
+               tuple((arg.kind, arg.bytes_hex, arg.value) for arg in capsule.abi))
+        if key in seen:
+            continue
+        seen.add(key)
+        if len(seen) > args.max_launches:
+            entries.append({**entry, "error": f"not analysed: Volta analyses at most {args.max_launches} "
+                            "distinct launches per role"})
+            continue
+        if time.monotonic() > deadline - 10:
+            entries.append({**entry, "error": "not analysed: the analysis budget ran out"})
+            continue
+        directory = output / "volta" / launch["directory"]
+        try:
+            data = capsule.resolve(capsule.code_object.path).read_bytes()
+            info = codeobject.kernels(data)[capsule.code_object.kernel_name]
+            record = json.loads((capsule_path.parent / "launch.json").read_text(encoding="utf-8"))
+            changed = {item["id"]: bool(item.get("changed", True)) for item in record.get("allocations", [])}
+            isa, config = volta.write_inputs(capsule, info, changed, directory)
+        except Exception as error:
+            entries.append({**entry, "error": f"volta input: {type(error).__name__}: {error}"[:2000]})
+            continue
+        run = volta.run(str(args.volta), isa, config, cpu_seconds=args.cpu_seconds, deadline=deadline)
+        log = directory / "volta.log"
+        log.write_text(run.log, encoding="utf-8")
+        entries.append({**entry, "capsule": capsule_path.relative_to(output).as_posix(),
+                        "capsule_sha256": _sha256(capsule_path), "code_object_sha256": capsule.code_object.sha256,
+                        "returncode": run.returncode, "failure": run.failure, "memory_bytes": run.memory_bytes,
+                        "seconds": round(run.seconds, 3), "log": log.relative_to(output).as_posix(),
+                        "launch_config": config.relative_to(output).as_posix(),
+                        "isa_sha256": _sha256(isa)})
     return entries
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     sys.path.insert(0, str(_FRAMEWORK_ROOT))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tool", choices=("waitcheck", "rocjitsu"))
+    parser.add_argument("tool", choices=("waitcheck", "rocjitsu", "volta"))
     parser.add_argument("--workspace", required=True, type=Path)
     parser.add_argument("--role", required=True, choices=("candidate", "baseline"))
     parser.add_argument("--output-dir", required=True, type=Path)
@@ -173,9 +291,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--rocjitsu", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--hipcc", default="/opt/rocm/bin/hipcc")
+    parser.add_argument("--volta", type=Path)
+    parser.add_argument("--analysis-budget", type=float, default=900)
+    parser.add_argument("--tool-timeout", type=float, default=0,
+                        help="the plugin's deadline for this whole run; analysis stops 60 s before it")
+    parser.add_argument("--max-launches", type=int, default=8)
+    parser.add_argument("--cpu-seconds", type=int, default=120)
     parser.add_argument("--rocm-version", default="10.0.0")
     parser.add_argument("--framework-version", default="unknown")
     args = parser.parse_args(argv)
+    args.deadline = time.monotonic() + args.tool_timeout - 60 if args.tool_timeout else float("inf")
     output = args.output_dir
     output.mkdir(parents=True, exist_ok=True)
     index = {"schema_version": INDEX_SCHEMA, "tool": args.tool, "role": args.role, "entries": [], "skipped": []}
@@ -188,8 +313,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         index["language"] = manifest.get("language")
         index["skipped"] = list(manifest.get("skipped") or [])
-        index["entries"] = _waitcheck(args, output, manifest) if args.tool == "waitcheck" else \
-            _rocjitsu(args, output, manifest)
+        analyse = {"waitcheck": _waitcheck, "rocjitsu": _rocjitsu, "volta": _volta}[args.tool]
+        index["entries"] = analyse(args, output, manifest)
+        if args.tool == "volta":
+            from src.eval_tools.adapters.volta import describe
+
+            index["volta_version"] = describe(str(args.volta))
     (output / "index.json").write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
     print("AKA_V3_INDEX " + json.dumps({"entries": len(index["entries"]), "error": index.get("error")}), flush=True)
     return 0 if manifest is not None else 3
