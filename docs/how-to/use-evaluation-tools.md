@@ -207,8 +207,13 @@ default per-tool deadline is 1200 seconds.
   The capture records the second of two calls (the first compiles and loads
   modules); a role kernel only the first call launched, such as a one-time
   initialisation, leaves rocJITsu and Volta unverified for a HIP, FlyDSL or
-  asm role, and its module's code is still given to Waitcheck. Waitcheck reads code objects, not launches: a launch the
-  recorder skipped leaves it short only when its code object is missing too.
+  asm role (a kernel is its code object and symbol: the same name in another
+  module is another kernel), and its module's code is still given to
+  Waitcheck. Waitcheck reads code objects, not launches: its capture takes
+  no memory snapshot and writes no replay record, and a launch the recorder
+  skipped leaves it short only when its code object is missing too. The
+  recorder forwards each HIP call to the runtime's own definition, also when
+  a Python extension loaded the runtime into a local scope.
   Of a module the role loaded at run time, or a FlyDSL or asm code object,
   it checks the kernels launched from it (every kernel when a launch went
   through an API the recorder does not decode); a kernel its deadline left
@@ -228,7 +233,10 @@ default per-tool deadline is 1200 seconds.
   order of the captured addresses, so a branch on a pointer's alignment or on
   which of two pointers is lower takes the GPU's path, and an access past
   an array's end reaches no other array; distances between allocations are
-  not kept. The capture names each allocation by its device address. A global address in a finding's
+  not kept. An access past an array's end that, taken from that array, falls
+  inside another allocation of the launch at the captured addresses leaves
+  VR6 unverified, not a finding: on the GPU it may have been that
+  allocation's element. The capture names each allocation by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
@@ -238,7 +246,8 @@ default per-tool deadline is 1200 seconds.
   files, that the capsule is the one built beside its launch's record and
   says what that record says (code object, kernel, grid and the memory every
   pointer reaches; for a HIP-runtime launch also its block, dynamic LDS and
-  every argument, for a Triton launch its pointer and scalar arguments;
+  every argument, for a Triton launch its workgroup size (`num_warps` times
+  the warp size), dynamic LDS and its pointer and scalar arguments;
   rocJITsu checks the same), and recomputes the description from the
   capsule. Volta's AMD
   model has only input and output arrays; an allocation the launch changed is

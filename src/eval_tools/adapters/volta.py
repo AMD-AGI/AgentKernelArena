@@ -261,7 +261,7 @@ def lay_out(arrays: Sequence[Mapping[str, Any]],
     return [{**array, "base": f"0x{bases[index]:x}"} for index, array in enumerate(arrays)]
 
 
-def _captured_address(allocation_id: str) -> int:
+def captured_address(allocation_id: str) -> int:
     """The device address the capture read an allocation from (its id is ``a`` + the address)."""
     match = re.fullmatch(r"a([0-9a-f]+)", allocation_id)
     if match is None:
@@ -316,7 +316,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
                     blob += b"\0" * (4 * words - len(blob))
                     array["contents"] = list(struct.unpack(f"<{words}i", blob))
                 arrays[allocation.id] = array
-                addresses[allocation.id] = _captured_address(allocation.id)
+                addresses[allocation.id] = captured_address(allocation.id)
             references.append((declared.offset, allocation.id, argument.byte_offset))
         elif argument.kind == "implicit":
             size = scratch_sizes.get(argument.ref or "", 0)
@@ -444,5 +444,5 @@ def write_inputs(isa_text: str, config: Mapping[str, Any], directory: Path) -> t
     return isa, path
 
 
-__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "changed_allocations", "describe", "describe_launch", "elf_target",
+__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "captured_address", "changed_allocations", "describe", "describe_launch", "elf_target",
            "kernel_arguments", "launch_config", "launch_key", "lay_out", "run", "write_inputs", "written_input"]

@@ -188,6 +188,10 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
         if tuple(capsule.abi) != hip_launch_abi(record, data):
             return "the capsule's arguments are not its launch's"
     else:
+        metadata = record.get("metadata") or {}
+        block = [int(metadata.get("num_warps", 0)) * int(metadata.get("warp_size", 64)), 1, 1]
+        if (list(capsule.launch.block), capsule.launch.dynamic_smem_bytes) != (block, int(metadata.get("shared", 0))):
+            return "the capsule's block or dynamic LDS is not its launch's"
         # A Triton capsule names each argument after its index in the call.
         arguments = {int(argument["index"]): argument for argument in record["arguments"]}
         bound = [argument for argument in capsule.abi if argument.kind in ("pointer", "scalar")]

@@ -769,6 +769,19 @@ def test_rocjitsu_v3_reads_a_race_only_for_the_launch_its_triton_capsule_describ
     assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings and message in result.summary
 
 
+@pytest.mark.parametrize("change", [{"num_warps": 8}, {"warp_size": 32}, {"shared": 4096}])
+def test_rocjitsu_v3_reads_a_race_only_for_its_launchs_workgroup_and_lds(tmp_path, change):
+    # A capsule run with another workgroup size or LDS size can make or hide a cross-wave race.
+    context = _rocjitsu_artifacts(tmp_path, replay="pass")
+    path = Path(context.artifact_dir) / "v3-rocjitsu" / "capture" / "launch-00" / "launch.json"
+    record = json.loads(path.read_text())
+    record["metadata"].update(change)
+    path.write_text(json.dumps(record))
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    assert "block or dynamic LDS" in result.summary
+
+
 def test_rocjitsu_v3_accounts_for_every_captured_launch_and_its_own_capsule(tmp_path):
     context = _rocjitsu_artifacts(tmp_path / "missing", replay="pass")
     capture = Path(context.artifact_dir) / "v3-rocjitsu" / "capture" / "capture.json"
@@ -890,6 +903,24 @@ def test_waitcheck_starts_nothing_after_the_deadline_and_records_what_it_did_not
     entries = aka_v3_entrypoint._waitcheck(args, tmp_path, manifest)
     assert started == ["inventory"] and [item["kernel_name"] for item in entries] == ["a", "b"]
     assert all(item["error"].startswith("not analysed") for item in entries)
+
+
+@pytest.mark.parametrize("tool,code_only", [("waitcheck", True), ("rocjitsu", False), ("volta", False)])
+def test_only_the_waitcheck_capture_is_code_only(tmp_path, monkeypatch, tool, code_only):
+    from types import SimpleNamespace
+
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    environments = []
+    monkeypatch.setattr(aka_v3_entrypoint, "_recorder_library", lambda *a, **k: (None, "no compiler"))
+    monkeypatch.setattr(aka_v3_entrypoint, "run_bounded",
+                        lambda argv, **kwargs: (environments.append(kwargs["env"]), (1, "", "stopped"))[1])
+    monkeypatch.delenv("AKA_SANITIZE_CODE_ONLY", raising=False)
+    args = SimpleNamespace(tool=tool, deadline=float("inf"), capture_timeout=60, python="python3",
+                           role="candidate", workspace=tmp_path)
+    assert aka_v3_entrypoint._capture(args, tmp_path / "out") == (None, "capture failed: stopped")
+    (env,) = environments
+    assert (env.get("AKA_SANITIZE_CODE_ONLY") == "1") is code_only
 
 
 def test_the_recorder_build_keeps_to_a_quarter_of_the_time_left(tmp_path, monkeypatch):

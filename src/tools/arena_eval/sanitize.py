@@ -73,6 +73,7 @@ FPSAN_PREFIX = "AKA_FPSAN_RESULT "
 CAPTURE_SCHEMA = 1
 # Capture is bounded: a replay record holds every allocation a launch touches.
 CAPTURE_MAX_LAUNCHES = 16
+CODE_ONLY_ENV = "AKA_SANITIZE_CODE_ONLY"
 CAPTURE_MAX_BYTES = 256 << 20
 
 
@@ -1029,7 +1030,11 @@ def capture(contract, role: str) -> dict:
     else:
         from . import launch_capture
 
-        runtime = launch_capture.LaunchRecorder(output, arch=_device_arch(), max_launches=CAPTURE_MAX_LAUNCHES,
+        # A code-only capture (Waitcheck's) tracks modules and dispatches but
+        # takes no memory snapshot and writes no replay record.
+        code_only = os.environ.get(CODE_ONLY_ENV) == "1"
+        runtime = launch_capture.LaunchRecorder(output, arch=_device_arch(),
+                                                max_launches=0 if code_only else CAPTURE_MAX_LAUNCHES,
                                                 max_bytes=CAPTURE_MAX_BYTES)
         if language == "asm":
             from . import asm
@@ -1076,8 +1081,9 @@ def capture(contract, role: str) -> dict:
             # A kernel only the warm-up call launched (a one-time
             # initialisation) was not recorded, so no replay checked it.
             manifest["replay_skipped"].extend(
-                f"{name}: launched only in the warm-up call, which is not recorded"
-                for name in sorted(runtime.warmup_kernels - runtime.dispatched_kernels))
+                f"{name}{f' (code object {digest[:12]})' if digest else ''}: launched only in the warm-up call, "
+                "which is not recorded"
+                for digest, name in sorted(runtime.warmup_kernels - runtime.dispatched_kernels))
             if language == "hip":
                 manifest["code_objects"] = [{"code_object": item.name,
                                              "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),

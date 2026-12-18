@@ -20,6 +20,7 @@
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <link.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -214,9 +215,34 @@ int aka_launch_recorder_function(const void *function, unsigned char **image, si
 
 void aka_launch_recorder_release(void *pointer) { free(pointer); }
 
+static int find_hip_runtime(struct dl_phdr_info *info, size_t size, void *data) {
+  (void)size;
+  if (info->dlpi_name && strstr(info->dlpi_name, "libamdhip64.so")) {
+    *(const char **)data = info->dlpi_name;
+    return 1;
+  }
+  return 0;
+}
+
+/* The HIP runtime's own definition of a symbol. A runtime a Python extension
+   loaded into a local scope (RTLD_LOCAL) is not in the global lookup that
+   RTLD_NEXT searches, so the loaded runtime is then asked directly. */
+static void *hip_symbol(const char *symbol) {
+  void *found = dlsym(RTLD_NEXT, symbol);
+  if (found) return found;
+  const char *path = NULL;
+  dl_iterate_phdr(find_hip_runtime, &path);
+  if (!path) return NULL;
+  void *handle = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
+  if (!handle) return NULL;
+  found = dlsym(handle, symbol);
+  dlclose(handle); /* a RTLD_NOLOAD handle: the runtime stays loaded */
+  return found;
+}
+
 #define NEXT(symbol, type)                                                                         \
   static __typeof__(type) next_##symbol;                                                          \
-  if (!next_##symbol) next_##symbol = (type)dlsym(RTLD_NEXT, #symbol);                             \
+  if (!next_##symbol) next_##symbol = (type)hip_symbol(#symbol);                                   \
   if (!next_##symbol) {                                                                            \
     fprintf(stderr, "aka launch recorder: %s is not in the HIP runtime\n", #symbol);               \
     abort();                                                                                       \

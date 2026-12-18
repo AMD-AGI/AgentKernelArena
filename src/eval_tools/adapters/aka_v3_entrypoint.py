@@ -112,6 +112,9 @@ def _capture(args, output: Path) -> tuple[dict | None, str | None]:
            "AKA_SANITIZE_OUTPUT_DIR": str(capture_dir), "TRITON_CACHE_DIR": str(cache)}
     # The recorder forwards every HIP call unchanged; it is preloaded into the
     # capture process only, never into the evaluation's timed runs.
+    if args.tool == "waitcheck":
+        # Waitcheck reads code objects and the kernels launched from them, not memory.
+        env["AKA_SANITIZE_CODE_ONLY"] = "1"
     library, problem = _recorder_library(output, args.deadline)
     if library is not None:
         env["LD_PRELOAD"] = ":".join(item for item in (str(library), os.environ.get("LD_PRELOAD", "")) if item)

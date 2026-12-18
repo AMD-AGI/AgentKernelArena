@@ -153,8 +153,8 @@ class LaunchRecorder:
         # are noted: one that the recorded call does not launch again was not
         # checked by any replay.
         self.warmup = False
-        self.warmup_kernels: set[str] = set()
-        self.dispatched_kernels: set[str] = set()
+        self.warmup_kernels: set[tuple[str, str]] = set()      # (code object SHA256, kernel)
+        self.dispatched_kernels: set[tuple[str, str]] = set()
         # The launch each thread has between its two callbacks; one lock
         # serialises the bookkeeping, since HIP calls arrive on any thread.
         self._inflight: dict[int, dict] = {}
@@ -282,7 +282,8 @@ class LaunchRecorder:
     def _begin(self, api: str, data: bytes, info: codeobject.KernelInfo, dims, shared: int, values: list[bytes]):
         """Decode the arguments and snapshot the reachable memory before the launch."""
         if len(self.launches) >= self.max_launches:
-            raise CaptureSkip(f"launch limit {self.max_launches}")
+            raise CaptureSkip(f"launch limit {self.max_launches}" if self.max_launches
+                              else "a code-only capture records no launch")
         blocks = self._blocks()
         arguments, allocations = [], {}
         for index, (argument, raw) in enumerate(zip(info.explicit, values)):
@@ -454,7 +455,7 @@ class LaunchRecorder:
                 digest = hashlib.sha256(data).hexdigest()
                 self.module_objects.setdefault(digest, data)
                 self.module_kernels.setdefault(digest, set()).add(info.name)
-            self.dispatched_kernels.add(info.name)
+            self.dispatched_kernels.add((hashlib.sha256(data).hexdigest(), info.name))
             grid, block = self._geometry(api, dims)
             values = self._values(info, args, extra)
             self._record(entry, info.name,
@@ -471,14 +472,14 @@ class LaunchRecorder:
                 name, by_stub = _UNRECORDED[api]
                 if self._ours_by_stub(function) if by_stub else self._ours_by_caller(caller):
                     self.unrecorded_launches += 1
-                    self.warmup_kernels.add(f"a {name} launch")  # names no kernel a later launch could match
+                    self.warmup_kernels.add(("", f"a {name} launch"))  # no later launch can match it
                     if not by_stub:
                         self._keep_module(name, function)
                 return
             if api in _STUB_APIS:
                 if not self._ours_by_stub(function):
                     return
-                _, info = self._stub_kernel(function or 0, stream or 0)
+                data, info = self._stub_kernel(function or 0, stream or 0)
             else:
                 if not self._ours_by_caller(caller):
                     return
@@ -486,12 +487,12 @@ class LaunchRecorder:
                 digest = hashlib.sha256(data).hexdigest()
                 self.module_objects.setdefault(digest, data)
                 self.module_kernels.setdefault(digest, set()).add(info.name)
-            self.warmup_kernels.add(info.name)
+            self.warmup_kernels.add((hashlib.sha256(data).hexdigest(), info.name))
         except (CaptureSkip, codeobject.CodeObjectError) as exc:
-            self.warmup_kernels.add(f"a launch whose kernel is not known ({exc})")
+            self.warmup_kernels.add(("", f"a launch whose kernel is not known ({exc})"))
             self.unidentified.append(f"warm-up call: a launch whose code object is not known ({exc})")
         except Exception as exc:  # noting must never break the role's launch
-            self.warmup_kernels.add(f"a launch the recorder could not note ({type(exc).__name__})")
+            self.warmup_kernels.add(("", f"a launch the recorder could not note ({type(exc).__name__})"))
 
     def _keep_module(self, name: str, function) -> None:
         """Keep the code object of a module launch that is not recorded, so Waitcheck still checks it."""
@@ -516,9 +517,9 @@ class LaunchRecorder:
         """Called by ``aka_asm`` for each launch; ``run`` performs it."""
         if not self.active:
             if self.warmup:
-                self.warmup_kernels.add(symbol)
+                self.warmup_kernels.add((hashlib.sha256(image).hexdigest(), symbol))
             return run()
-        self.dispatched_kernels.add(symbol)
+        self.dispatched_kernels.add((hashlib.sha256(image).hexdigest(), symbol))
         entry = self._arrive()
         try:
             self._hip = self._hip or _hip_runtime()

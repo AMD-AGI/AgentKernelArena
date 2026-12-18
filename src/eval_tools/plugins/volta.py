@@ -99,6 +99,9 @@ class VoltaLog:
     arrays: tuple[tuple[int, int], ...] = ()
     conclusion: str = ""
     kernel_line: int = 0   # the assembly line of the kernel's label: witness lines are counted from it
+    # Each array's extent on the GPU, where the capture read it (None for
+    # scratch, which it did not read), in the order of ``arrays``.
+    captured: tuple[tuple[int, int] | None, ...] = ()
 
     @property
     def incomplete(self) -> str:
@@ -108,6 +111,28 @@ class VoltaLog:
 
     def is_past_an_array(self, address: int) -> bool:
         return any(end <= address < (end // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT for _, end in self.arrays)
+
+    def relocated(self, address: int) -> str:
+        """Why an access past an array may have been inside another allocation on the GPU, or ``""``.
+
+        The layout moves allocations apart, so an offset from one array that
+        ran past its end into a neighbouring allocation on the GPU lands in
+        padding here. Taken from the array it is past, the access is mapped
+        back to the captured addresses; when it falls in another allocation
+        of the launch there, the overflow is not definite.
+        """
+        for index, (base, end) in enumerate(self.arrays):
+            if not end <= address < (end // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT:
+                continue
+            extent = self.captured[index] if index < len(self.captured) else None
+            if extent is None:
+                continue
+            device = extent[0] + address - base
+            for other, neighbour in enumerate(self.captured):
+                if other != index and neighbour is not None and neighbour[0] <= device < neighbour[1]:
+                    return (f"relocated: a{index}+{address - base:#x} is inside a{other} "
+                            f"(a{other}+{device - neighbour[0]:#x}) at the captured addresses")
+        return ""
 
 
 def _check(status: str, listed: str) -> VoltaCheck:
@@ -136,8 +161,9 @@ def kernel_line(assembly: str, kernel: str) -> int:
 
 
 def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ...], failure: str = "",
-             kernel_line: int = 0) -> VoltaLog:
-    """The checks, abort and deadlock of one ``volta solve`` run (``kernel_line``: see :func:`kernel_line`)."""
+             kernel_line: int = 0, captured: tuple[tuple[int, int] | None, ...] = ()) -> VoltaLog:
+    """The checks, abort and deadlock of one ``volta solve`` run (``kernel_line``: see :func:`kernel_line`;
+    ``captured``: see :class:`VoltaLog`)."""
     if failure:
         return VoltaLog(failure=failure)
     conclusion = re.search(r"^GRAPH VERIFICATION: (\w+)", log, re.MULTILINE)
@@ -158,7 +184,7 @@ def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ..
     aborted = re.search(r"aborted at (instruction \d+: .*)", log)
     return VoltaLog(checks=checks, abort=aborted[1].strip() if aborted else "",
                     deadlock=f"the trace deadlocked, {deadlock[1].strip()}" if deadlock else "", arrays=arrays,
-                    conclusion=conclusion[1], kernel_line=kernel_line)
+                    conclusion=conclusion[1], kernel_line=kernel_line, captured=captured)
 
 
 def conflict_text(text: str, events: tuple[str, ...], sources: tuple[str, ...]) -> str:
@@ -271,6 +297,7 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
     global_access = re.search(r": 4-byte (read|write) at 0x([0-9a-f]+) is not an element of an (?:input|output) "
                               r"array$", run.abort)
     global_defect = global_access is not None and run.is_past_an_array(int(global_access[2], 16))
+    relocated = run.relocated(int(global_access[2], 16)) if global_defect else ""
     if uninitialized:
         vr5 = Verdict(names[4], 5, "unchecked", f"uninitialized-read: {run.abort}")
     elif run.incomplete:
@@ -283,7 +310,7 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
         _abort_rule(run, 3, names[2], pending is not None),
         _abort_rule(run, 4, names[3], lds_defect),
         vr5,
-        _abort_rule(run, 6, names[5], global_defect),
+        Verdict(names[5], 6, "unchecked", relocated) if relocated else _abort_rule(run, 6, names[5], global_defect),
     )
     unread = sorted(name for name, check in run.checks.items()
                     if check.status != "PASS" and name not in _RULE_CHECKS)
@@ -434,16 +461,34 @@ def _input_mismatch(output: Path, entry: dict, capsule: ReplayCapsule) -> str:
     return ""
 
 
-def _launch_key(capsule: ReplayCapsule) -> str:
-    """The key the entry point deduplicates launches on: code object and launch description."""
+def _description(capsule: ReplayCapsule) -> tuple[dict, list[str]]:
+    """The capsule's launch description and the allocation (or scratch) of each of its arrays."""
     from src.tools.arena_eval import codeobject
 
     from ..adapters import volta as volta_adapter
 
     code = capsule.resolve(capsule.code_object.path).read_bytes()
     info = codeobject.kernels(code)[capsule.code_object.kernel_name]
-    description = volta_adapter.launch_config(capsule, info, volta_adapter.changed_allocations(capsule))
-    return volta_adapter.launch_key(capsule.code_object.sha256, description)
+    return volta_adapter.describe_launch(capsule, info, volta_adapter.changed_allocations(capsule))
+
+
+def _launch_key(capsule: ReplayCapsule) -> str:
+    """The key the entry point deduplicates launches on: code object and launch description."""
+    from ..adapters import volta as volta_adapter
+
+    return volta_adapter.launch_key(capsule.code_object.sha256, _description(capsule)[0])
+
+
+def _captured_extents(capsule: ReplayCapsule) -> tuple[tuple[int, int] | None, ...]:
+    """Each analysed array's extent where the capture read it (``None`` for scratch); see :class:`VoltaLog`."""
+    from ..adapters import volta as volta_adapter
+
+    sizes = {item.id: item.byte_size for item in capsule.allocations}
+    extents = []
+    for key in _description(capsule)[1]:
+        start = volta_adapter.captured_address(key) if key in sizes else None
+        extents.append(None if start is None else (start, start + sizes[key]))
+    return tuple(extents)
 
 
 def _duplicate_mismatch(output: Path, entry: dict, captured: dict, verified: dict) -> str:
@@ -543,11 +588,12 @@ class VoltaPlugin:
                     unverified.append(f"{entry['directory']}: {problem}")
                     continue
                 key = _launch_key(capsule)
+                extents = _captured_extents(capsule)
                 line = kernel_line((output / entry["isa"]).read_text(encoding="utf-8", errors="replace"), kernel)
                 logs = [read_log((output / item["log"]).read_text(encoding="utf-8", errors="replace"),
                                  item.get("returncode"),
                                  _arrays(json.loads((output / item["launch_config"]).read_text(encoding="utf-8"))),
-                                 str(item.get("failure") or ""), line) for item in runs]
+                                 str(item.get("failure") or ""), line, extents) for item in runs]
             except (OSError, ValueError, KeyError) as error:
                 unverified.append(f"{entry['directory']}: {type(error).__name__}: {error}"[:600])
                 continue

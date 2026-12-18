@@ -14,6 +14,7 @@ from src.eval_tools.adapters.aka_v3_capsules import build_capsule
 from src.eval_tools.adapters.replay_capsule import ReplayCapsule
 from src.eval_tools.contracts import CapabilityCheck, CapabilityState, FindingStatus
 from src.eval_tools.plugins import get_plugin
+from src.eval_tools.plugins import volta as volta_plugin
 from src.eval_tools.plugins.volta import VoltaLog, VoltaLogError, judge, judged_result, kernel_line, read_log
 from src.tools.arena_eval import codeobject
 from tests.eval_tools.test_hip_launch_capture import (
@@ -177,6 +178,34 @@ def test_reads_past_different_arrays_at_one_instruction_are_apart():
     assert location(0x200200010).endswith("read at a1+0x10 is not an element of an input array")
 
 
+def test_an_overflow_into_a_neighbouring_allocation_on_the_gpu_is_not_definite():
+    # On the GPU a1 sat 0x100 bytes after a0's start; the layout moved it to
+    # its own block. A read 0x100 bytes past a0 hit a1 there, padding here.
+    arrays = ((0x100100000, 0x100100010), (0x200200000, 0x200200010))
+    log, code = volta_log(abort="wave 1 aborted at instruction 6: 4-byte read at 0x100100100 is not an element of "
+                                "an input array")
+    adjacent = ((0x7F0000100000, 0x7F0000100010), (0x7F0000100100, 0x7F0000100110))
+    verdicts = {item.rule: item for item in judge(read_log(log, code, arrays, captured=adjacent))}
+    assert verdicts["global_bounds"].status == "unchecked"
+    assert verdicts["global_bounds"].detail == "relocated: a0+0x100 is inside a1 (a1+0x0) at the captured addresses"
+    assert judged_result(tuple(verdicts.values()), "k").status == "inconclusive"
+    # Apart on the GPU too, or with no captured address (scratch): definite.
+    apart = ((0x7F0000100000, 0x7F0000100010), (0x7F0000200000, 0x7F0000200010))
+    for captured in (apart, (None, adjacent[1]), ()):
+        assert judged_result(judge(read_log(log, code, arrays, captured=captured)), "k").status == "finding"
+
+
+def test_the_captured_extents_follow_the_launch_description(tmp_path):
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path), verify_files=True)
+    extents = volta_plugin._captured_extents(capsule)
+    description, keys = volta_plugin._description(capsule)
+    assert extents and len(extents) == len(description["arrays"]) == len(keys)
+    sizes = {item.id: item.byte_size for item in capsule.allocations}
+    for key, extent in zip(keys, extents):
+        start = volta_adapter.captured_address(key)
+        assert extent == (start, start + sizes[key])
+
+
 def test_defects_at_one_instruction_number_on_different_resources_are_apart():
     # A pending read of v1 and one of v9, both at instruction 7, are two
     # defects: a baseline with the first must not excuse the second.
@@ -300,9 +329,9 @@ def test_an_array_keeps_the_low_bits_of_its_captured_address():
     # A kernel that branches on a pointer's alignment takes the path it took on the GPU.
     assert [item["base"] for item in volta_adapter.lay_out(arrays, [0x7F0000101100, 0x7F010000FF00])] == \
         ["0x100101100", "0x20000ff00"]
-    assert volta_adapter._captured_address("a7f0000101100") == 0x7F0000101100
+    assert volta_adapter.captured_address("a7f0000101100") == 0x7F0000101100
     with pytest.raises(volta_adapter.VoltaInputError, match="device address"):
-        volta_adapter._captured_address("buffer")
+        volta_adapter.captured_address("buffer")
 
 
 def test_arrays_are_placed_in_the_order_of_their_captured_addresses():

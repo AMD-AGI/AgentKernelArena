@@ -214,7 +214,33 @@ def test_a_kernel_launched_only_in_the_warm_up_call_is_noted(tmp_path):
                       lambda: ran.append("copy"))
     assert ran == ["init", "copy", "copy"] and len(recorder.launches) == 1
     # The initialisation kernel ran on the GPU but no replay checked it.
-    assert recorder.warmup_kernels - recorder.dispatched_kernels == {"_Z4initv"}
+    digest = hashlib.sha256(copy_kernel()).hexdigest()
+    assert recorder.warmup_kernels - recorder.dispatched_kernels == {(digest, "_Z4initv")}
+    # A kernel of the same name in another code object is another kernel.
+    other = bytes(copy_kernel()) + b"\0"
+    recorder.warmup, recorder.active = True, False
+    recorder.asm_hook(other, "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    assert (hashlib.sha256(other).hexdigest(), "_Z4copyPKfPfiS_") in \
+        recorder.warmup_kernels - recorder.dispatched_kernels
+
+
+def test_a_code_only_capture_reads_no_memory(tmp_path):
+    # Waitcheck's capture: the kernel is noted, its memory is never read.
+    class NoMemory(_FakeRecorder):
+        def _read(self, base, size):
+            raise AssertionError("a code-only capture read device memory")
+
+        def _blocks(self):
+            raise AssertionError("a code-only capture listed the allocations")
+
+    recorder = NoMemory(tmp_path, {}, max_launches=0)
+    ran = []
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(),
+                      lambda: ran.append("copy"))
+    assert ran == ["copy"] and recorder.launches == []
+    assert recorder.skipped == ["a code-only capture records no launch"]
+    assert recorder.dispatched_kernels == {(hashlib.sha256(copy_kernel()).hexdigest(), "_Z4copyPKfPfiS_")}
 
 
 def test_allocator_blocks_are_taken_at_the_size_their_tensor_requested():
