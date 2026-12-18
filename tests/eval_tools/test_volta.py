@@ -628,6 +628,7 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
             capsule, _info(capsule), {**volta_adapter.changed_allocations(capsule),
                                       **dict.fromkeys(attempt_written, True)})))
         earlier.append({"returncode": attempt_code, "failure": "", "log": f"volta/{directory}/volta-{number}.log",
+                        "log_sha256": digest(f"volta-{number}.log"),
                         "launch_config": f"volta/{directory}/launch-{number}.json",
                         "launch_config_sha256": digest(f"launch-{number}.json"),
                         "written_allocations": list(recorded[0] if recorded else attempt_written)})
@@ -640,6 +641,7 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
             (runs / f"launch-confirm-{number}.json").write_text(json.dumps(exact))
             earlier[-1]["confirm"] = {"returncode": attempt_code, "failure": "", "seconds": 0.5,
                                       "log": f"volta/{directory}/volta-confirm-{number}.log",
+                                      "log_sha256": digest(f"volta-confirm-{number}.log"),
                                       "launch_config": f"volta/{directory}/launch-confirm-{number}.json",
                                       "launch_config_sha256": digest(f"launch-confirm-{number}.json")}
 
@@ -653,6 +655,7 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
         (runs / "launch-confirm.json").write_text(json.dumps(exact))
         confirmation = {"confirm": {"returncode": confirm_code, "failure": confirm_failure,
                                     "log": f"volta/{directory}/volta-confirm.log",
+                                    "log_sha256": digest("volta-confirm.log"),
                                     "launch_config": f"volta/{directory}/launch-confirm.json",
                                     "launch_config_sha256": digest("launch-confirm.json")}}
     (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "volta_version": "volta 0.1.0",
@@ -661,7 +664,8 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
         "capsule": capsule_path.relative_to(output).as_posix(),
         "capsule_sha256": hashlib.sha256(capsule_path.read_bytes()).hexdigest(),
         "code_object_sha256": capsule.code_object.sha256, "returncode": returncode, "failure": failure,
-        "seconds": 1.5, "log": f"volta/{directory}/volta.log", "launch_config": f"volta/{directory}/launch.json",
+        "seconds": 1.5, "log": f"volta/{directory}/volta.log", "log_sha256": digest("volta.log"),
+        "launch_config": f"volta/{directory}/launch.json",
         "launch_config_sha256": digest("launch.json"), "isa": f"volta/{directory}/kernel.s",
         "isa_sha256": digest("kernel.s"),
         "written_allocations": list(written if recorded_written is None else recorded_written),
@@ -896,6 +900,35 @@ def test_volta_describes_an_unchanged_allocation_it_wrote_as_an_output_and_runs_
     assert json.loads((tmp_path / "out" / earlier["launch_config"]).read_text())["arrays"][0]["kind"] == "in"
     assert json.loads((tmp_path / "out" / entry["launch_config"]).read_text())["arrays"][0]["kind"] == "out"
     assert (tmp_path / "out" / entry["log"]).read_text() == "verified"
+
+
+@pytest.mark.parametrize("change, problem", [
+    ("outside", "not inside the tool's output"),
+    ("edited", "is not the file its index entry names"),
+    ("link", "symbolic link"),
+    ("confirm", "is not the file its index entry names"),
+])
+def test_volta_reads_a_verdict_only_from_the_log_its_entry_point_wrote(tmp_path, change, problem):
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    context = _volta_artifacts(tmp_path, log, code)
+    output = Path(context.artifact_dir) / "v3-volta"
+    index = json.loads((output / "index.json").read_text())
+    entry = index["entries"][0]
+    if change == "outside":
+        (tmp_path / "other.log").write_text(log)
+        entry["log"] = "../../other.log"
+    elif change == "edited":
+        (output / entry["log"]).write_text(volta_log()[0])
+    elif change == "link":
+        (output / "elsewhere.log").write_text(log)
+        (output / entry["log"]).unlink()
+        (output / entry["log"]).symlink_to(output / "elsewhere.log")
+    else:
+        (output / entry["confirm"]["log"]).write_text(volta_log()[0])
+    (output / "index.json").write_text(json.dumps(index))
+    result = get_plugin("volta").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    assert problem in result.summary or change == "confirm"
 
 
 def test_volta_ignores_an_analysis_of_a_code_object_that_was_not_captured(tmp_path):

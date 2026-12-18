@@ -365,7 +365,7 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
                         "capsule_sha256": _sha256(capsule_path), "code_object_sha256": capsule.code_object.sha256,
                         "returncode": run.returncode, "failure": run.failure, "memory_bytes": run.memory_bytes,
                         "seconds": round(run.seconds, 3), "log": log.relative_to(output).as_posix(),
-                        "launch_config": config.relative_to(output).as_posix(),
+                        "log_sha256": _sha256(log), "launch_config": config.relative_to(output).as_posix(),
                         "launch_config_sha256": _sha256(config), "isa": isa.relative_to(output).as_posix(),
                         "isa_sha256": _sha256(isa), "written_allocations": written, "attempts": attempts,
                         "confirm": confirm})
@@ -383,8 +383,8 @@ def _volta_confirm(args, output: Path, directory: Path, isa: Path, description: 
     log = directory / f"volta-confirm{suffix}.log"
     log.write_text(run.log, encoding="utf-8")
     return {"returncode": run.returncode, "failure": run.failure, "seconds": round(run.seconds, 3),
-            "log": log.relative_to(output).as_posix(), "launch_config": config.relative_to(output).as_posix(),
-            "launch_config_sha256": _sha256(config)}
+            "log": log.relative_to(output).as_posix(), "log_sha256": _sha256(log),
+            "launch_config": config.relative_to(output).as_posix(), "launch_config_sha256": _sha256(config)}
 
 
 def _volta_attempt(output: Path, directory: Path, number: int, run, config: Path, written: list[str]) -> dict:
@@ -393,7 +393,8 @@ def _volta_attempt(output: Path, directory: Path, number: int, run, config: Path
     log.write_text(run.log, encoding="utf-8")
     kept.write_bytes(config.read_bytes())
     return {"returncode": run.returncode, "failure": run.failure, "log": log.relative_to(output).as_posix(),
-            "launch_config": kept.relative_to(output).as_posix(), "launch_config_sha256": _sha256(kept),
+            "log_sha256": _sha256(log), "launch_config": kept.relative_to(output).as_posix(),
+            "launch_config_sha256": _sha256(kept),
             "written_allocations": list(written)}
 
 

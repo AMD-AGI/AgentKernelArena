@@ -459,6 +459,31 @@ def test_a_buffer_holding_a_device_address_is_not_recorded(tmp_path):
         assert f"a{holder:x} holds the device address 0x{address:x} at byte 8" in recorder.skipped[0]
 
 
+def test_a_pointer_table_naming_a_hipmalloc_buffer_is_not_recorded(tmp_path, monkeypatch):
+    from src.tools.arena_eval import launch_capture
+
+    scratch = 0x7F0000900000  # hipMalloc'd: not PyTorch's, and no argument names it
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    struct.pack_into("<Q", memory[_SOURCE], 8, scratch + 64)
+    recorder = _FakeRecorder(tmp_path, memory, runtime_only={scratch: 4096})
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    assert recorder.launches == []
+    assert f"holds the device address 0x{scratch + 64:x} at byte 8" in recorder.skipped[0]
+    # Words the runtime does not know are no addresses; more than the lookups cover leave it unrecorded.
+    words = [0x100000000 + 16 * index for index in range(4)]
+    memory = {_SOURCE: bytearray(struct.pack("<4Q", *words)), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path / "unknown", memory)
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    assert recorder.skipped == [] and len(recorder.launches) == 1
+    monkeypatch.setattr(launch_capture, "RUNTIME_LOOKUPS", 3)
+    recorder = _FakeRecorder(tmp_path / "many", memory)
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    assert recorder.launches == [] and "than 3 lookups cover" in recorder.skipped[0]
+
+
 def test_buffer_words_that_are_no_device_address_are_recorded(tmp_path):
     memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
     # Two floats 1.0, and the address just past the destination's block.
@@ -494,6 +519,7 @@ def test_a_triton_launch_whose_tensor_holds_another_tensors_address_is_not_recor
     values = torch.arange(8, dtype=torch.float32)
     table = torch.tensor([0, values.data_ptr() + 4], dtype=torch.int64)   # an array of pointers
     capture = _Capture(tmp_path)
+    capture._hsa = None   # no HSA runtime here: only the launch's own allocations are looked for
     capture.active = True
     jit = SimpleNamespace(__name__="gather", signature=inspect.signature(lambda table, values: None))
     kernel = SimpleNamespace(name="gather_kernel", asm={"hsaco": b"\x7fELF gather"})

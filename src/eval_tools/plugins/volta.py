@@ -462,7 +462,7 @@ def _input_mismatch(output: Path, entry: dict, capsule: ReplayCapsule) -> str:
     for name, digest in (("capsule", "capsule_sha256"), ("isa", "isa_sha256"), ("launch_config", "launch_config_sha256")):
         if not entry.get(name) or not entry.get(digest):
             return f"the entry does not record the analysed {name}"
-        if hashlib.sha256((output / entry[name]).read_bytes()).hexdigest() != entry[digest]:
+        if hashlib.sha256(v3_tools.artifact_file(output, entry[name]).read_bytes()).hexdigest() != entry[digest]:
             return f"the analysed {name} changed"
     code = capsule.resolve(capsule.code_object.path).read_bytes()
     info = codeobject.kernels(code)[capsule.code_object.kernel_name]
@@ -612,7 +612,7 @@ def _confirm_log(output: Path, entry: dict, capsule: ReplayCapsule, line: int,
         return None, ""
     if not isinstance(confirm, dict) or not confirm.get("launch_config") or not confirm.get("launch_config_sha256"):
         return None, "the entry does not record the run at the captured addresses"
-    path = output / confirm["launch_config"]
+    path = v3_tools.artifact_file(output, confirm["launch_config"])
     if hashlib.sha256(path.read_bytes()).hexdigest() != confirm["launch_config_sha256"]:
         return None, "the description of the run at the captured addresses changed"
     code = capsule.resolve(capsule.code_object.path).read_bytes()
@@ -623,7 +623,7 @@ def _confirm_log(output: Path, entry: dict, capsule: ReplayCapsule, line: int,
     config = json.loads(path.read_text(encoding="utf-8"))
     if config != expected:
         return None, "the run at the captured addresses is not the capsule's launch"
-    return read_log((output / confirm["log"]).read_text(encoding="utf-8", errors="replace"), confirm.get("returncode"),
+    return read_log(v3_tools.verified_text(output, confirm.get("log"), confirm.get("log_sha256")), confirm.get("returncode"),
                     _arrays(config), str(confirm.get("failure") or ""), line, extents), ""
 
 
@@ -711,9 +711,11 @@ class VoltaPlugin:
                 key = _launch_key(capsule)
                 extents = _captured_extents(capsule)
                 line = kernel_line((output / entry["isa"]).read_text(encoding="utf-8", errors="replace"), kernel)
-                logs = [read_log((output / item["log"]).read_text(encoding="utf-8", errors="replace"),
+                # Each log must be the file the entry point wrote for that run.
+                logs = [read_log(v3_tools.verified_text(output, item.get("log"), item.get("log_sha256")),
                                  item.get("returncode"),
-                                 _arrays(json.loads((output / item["launch_config"]).read_text(encoding="utf-8"))),
+                                 _arrays(json.loads(v3_tools.artifact_file(output, item["launch_config"])
+                                                    .read_text(encoding="utf-8"))),
                                  str(item.get("failure") or ""), line, extents) for item in runs]
                 checked = [_confirm_log(output, item, capsule, line, extents) for item in runs]
             except (OSError, ValueError, KeyError, TypeError) as error:

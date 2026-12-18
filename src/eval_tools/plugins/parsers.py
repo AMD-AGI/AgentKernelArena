@@ -11,6 +11,7 @@ import json
 import re
 from typing import Iterable, Optional, Sequence
 
+from ..contracts import BASELINE_EXCUSABLE
 from .base import FINDING, INCONCLUSIVE, PASS, TOOL_ERROR, FindingRecord, ParseResult
 
 
@@ -251,6 +252,9 @@ def parse_rocjitsu(
                     "counter": fields.get("counter"),
                     "required_wait": fields.get("required_wait"),
                     "dispatch": fields.get("dispatch"),
+                    # With no site, a baseline race on the same byte and lane
+                    # could come from other instructions: it excuses nothing.
+                    **({BASELINE_EXCUSABLE: False} if site == "?" else {}),
                 },
             )
         )

@@ -1110,6 +1110,12 @@ def test_rocjitsu_v3_reports_a_race_in_an_attested_hip_launch_replay(tmp_path):
     found = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "hip"), execution())
     assert found.finding == FindingStatus.FOUND
     assert found.findings[0].kind == "lds-race" and found.findings[0].locations == ("wave=1,lane=3,lds=8,site=?",)
+    # With no site, a baseline race on the same byte and lane may be another defect: it excuses nothing.
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from src.eval_tools.manager import _baseline_reports_every
+
+    assert found.findings[0].metadata[BASELINE_EXCUSABLE] is False
+    assert not _baseline_reports_every(found.findings, found.findings)
     # The replay must name the adapter the capsule was built by.
     wrong = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "wrong", adapter="triton_aot"),
                                          execution())

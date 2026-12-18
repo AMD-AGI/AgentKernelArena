@@ -259,6 +259,30 @@ def unaccounted(manifest: dict, index: dict) -> list[str]:
             for launch in manifest.get("launches", []) if launch.get("directory") not in listed]
 
 
+def artifact_file(output: Path, name: object) -> Path:
+    """A file an index entry names: a regular file inside the tool's output directory, reached without links."""
+    relative = Path(str(name or ""))
+    if not str(name or "") or relative.is_absolute() or ".." in relative.parts:
+        raise ValueError(f"{name!r} is not inside the tool's output")
+    path = output / relative
+    for part in (path, *path.parents):
+        if part == output:
+            break
+        if part.is_symlink():
+            raise ValueError(f"{name} is reached through a symbolic link")
+    if not path.is_file():
+        raise ValueError(f"{name} is not a regular file")
+    return path
+
+
+def verified_text(output: Path, name: object, digest: object) -> str:
+    """The text of a file an index entry names with its SHA-256 (see :func:`artifact_file`)."""
+    data = artifact_file(output, name).read_bytes()
+    if not digest or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"{name} is not the file its index entry names")
+    return data.decode("utf-8", errors="replace")
+
+
 def capsule_digest_mismatch(output: Path, entry: dict) -> str:
     """Why the capsule file is not the one the index entry (and so its replay marker) names, or ``""``."""
     digest = hashlib.sha256((output / str(entry.get("capsule", ""))).read_bytes()).hexdigest()

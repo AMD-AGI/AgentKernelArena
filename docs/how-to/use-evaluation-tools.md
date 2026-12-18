@@ -113,7 +113,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   hazard), and the site: the two accesses' instructions and their offsets in
   the code object, which the replay launcher reads from where the runtime
   loaded it. A report whose load address is unknown keeps its absolute PCs,
-  so it matches a baseline finding only at the same address. A Volta
+  so it matches a baseline finding only at the same address; one with no
+  program counter at all names no site and excuses nothing, since a
+  baseline race on the same byte and lane may come from other instructions.
+  A Volta
   location is its rule, VR1 to VR6, and its site: the instruction the run
   stopped at with what it did there (the register and lane of a pending
   read, the LDS offset), or the witness, whose lines are counted from the
@@ -205,9 +208,11 @@ default per-tool deadline is 1200 seconds.
   not recorded when the memory it reaches holds, in an aligned 8-byte word,
   an address inside one of its allocations or a caching-allocator block (an
   array of pointers, a descriptor, or stale contents of an output buffer that
-  happen to hold one); an address of memory outside both (a raw `hipMalloc`)
-  is not looked for, and a replay that follows one does not reproduce the
-  GPU's outputs, so it attests nothing. A HIP-runtime launch is not
+  happen to hold one), or any other word from 4 GiB up to the 48-bit
+  address limit that the HSA runtime says is memory it allocated, pinned or
+  registered (a pointer table naming a `hipMalloc`'d buffer; at most 65536
+  distinct words are looked up per launch, and a launch with more is not
+  recorded). A word below 4 GiB is not looked up. A HIP-runtime launch is not
   recorded when its code object was loaded before recording began, when a
   packed argument buffer (`aka_asm`'s, or a module launch's `extra`) holds a
   nonzero byte in no argument the kernel's metadata declares (the kernel
@@ -299,8 +304,9 @@ default per-tool deadline is 1200 seconds.
   device-enqueue field: printf, assert and device malloc use them); the
   geometry, dynamic LDS size and the arguments that are zero for a recorded
   launch (remainders, global offsets) are filled. The scoring process checks that the
-  analysed capsule, assembly and launch description are the entry point's
-  files, that the capsule is the one built beside its launch's record and
+  analysed capsule, assembly and launch description, and every run's log, are
+  the entry point's files (regular files inside its output, with the digests
+  it recorded), that the capsule is the one built beside its launch's record and
   says what that record says (code object, kernel, grid and the memory every
   pointer reaches; for a HIP-runtime launch also its block, dynamic LDS and
   every argument, for a Triton launch its workgroup size (`num_warps` times

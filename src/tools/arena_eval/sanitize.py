@@ -798,6 +798,19 @@ class _Capture:
         self.recorded_kernels: set[tuple[str, str]] = set()
         self._keys: dict[int, tuple[tuple[str, str], object]] = {}   # id(kernel) -> (key, kernel), hashed once
 
+    def _runtime_memory(self):
+        """``address -> bool`` from the HSA runtime HIP loaded (memory it knows), or None without one."""
+        from . import launch_capture
+
+        if not hasattr(self, "_hsa"):
+            try:
+                self._hsa = launch_capture._hsa_runtime()
+            except OSError:
+                self._hsa = None
+        if self._hsa is None:
+            return None
+        return lambda address: launch_capture.runtime_memory(self._hsa, address)
+
     def _storage(self, tensor):
         storage = tensor.untyped_storage()
         return storage.data_ptr(), storage.nbytes(), storage
@@ -866,9 +879,13 @@ class _Capture:
         before = {key: self._bytes(storage, nbytes) for key, (_, nbytes, storage) in storages.items()}
         from . import launch_capture
 
-        held = launch_capture.embedded_address(
-            before, [(base, base + nbytes) for base, nbytes, _ in storages.values()]
-            + [(base, base + size) for base, _, size in launch_capture.allocator_blocks(torch.cuda.memory_snapshot())])
+        try:
+            held = launch_capture.embedded_address(
+                before, [(base, base + nbytes) for base, nbytes, _ in storages.values()]
+                + [(base, base + size) for base, _, size in launch_capture.allocator_blocks(torch.cuda.memory_snapshot())],
+                self._runtime_memory())
+        except launch_capture.CaptureSkip as exc:
+            held = str(exc)
         if held:
             self.skipped.append(f"{function}: {held}, which replay does not relocate")
             return run()

@@ -109,8 +109,22 @@ def _hsa_runtime():
     return hsa
 
 
+def runtime_memory(hsa, address: int) -> bool:
+    """Whether ``address`` is in memory the runtime allocated, pinned, registered or imported."""
+    info = _HsaPointerInfo(size=ctypes.sizeof(_HsaPointerInfo))
+    status = hsa.hsa_amd_pointer_info(ctypes.c_void_p(address), ctypes.byref(info), None, None, None)
+    if status != 0:
+        raise CaptureSkip(f"hsa_amd_pointer_info failed with status 0x{status:x}")
+    return info.type != 0  # HSA_EXT_POINTER_TYPE_UNKNOWN
+
+
 # The lowest address Linux maps (vm.mmap_min_addr's default): no word below it is a pointer.
 _LOWEST_MAPPED_ADDRESS = 0x10000
+# Words of a snapshot from 4 GiB up to the 48-bit address limit that lie in no
+# allocation of the launch are looked up in the runtime (memory it allocated
+# outside PyTorch, such as a hipMalloc'd buffer a pointer table names), at most
+# this many distinct ones per launch; a launch with more is not recorded.
+RUNTIME_LOOKUPS = 1 << 16
 
 
 class CaptureSkip(Exception):
@@ -140,13 +154,15 @@ def allocator_blocks(snapshot: list[dict]) -> list[tuple[int, int, int]]:
     return sorted(blocks)
 
 
-def embedded_address(snapshots: dict[str, bytes], extents) -> str:
-    """Name the first aligned 8-byte word of a snapshot that is an address inside ``extents``; "" when none is.
+def embedded_address(snapshots: dict[str, bytes], extents, device=None) -> str:
+    """Name an aligned 8-byte word of a snapshot that is a device address; "" when none is.
 
     ``extents`` are (start, end) device ranges: the launch's allocations and
-    the caching allocator's blocks. A buffer holding such an address (an
-    array of pointers, a descriptor) would send the replay to the captured
-    process's memory, since replay relocates arguments, not memory contents.
+    the caching allocator's blocks. ``device(address)``, when given, asks the
+    runtime about the other words that could be addresses (see
+    ``RUNTIME_LOOKUPS``). A buffer holding such an address (an array of
+    pointers, a descriptor) would send the replay to the captured process's
+    memory, since replay relocates arguments, not memory contents.
     """
     import numpy as np
 
@@ -172,6 +188,21 @@ def embedded_address(snapshots: dict[str, bytes], extents) -> str:
         if inside.size:
             at = int(near[inside[0]])
             return f"{key} holds the device address 0x{int(words[at]):x} at byte {8 * at}"
+    if device is None:
+        return ""
+    budget = RUNTIME_LOOKUPS
+    for key, data in snapshots.items():
+        words = np.frombuffer(data, dtype="<u8", count=len(data) // 8)
+        near = np.flatnonzero((words >= np.uint64(1 << 32)) & (words < np.uint64(1 << 48)))
+        if not near.size:
+            continue
+        values, first = np.unique(words[near], return_index=True)
+        if values.size > budget:
+            return f"{key} holds more words that could be device addresses than {RUNTIME_LOOKUPS} lookups cover"
+        budget -= values.size
+        for value, at in zip(values.tolist(), first.tolist()):
+            if device(int(value)):
+                return f"{key} holds the device address 0x{int(value):x} at byte {8 * int(near[at])}"
     return ""
 
 
@@ -313,11 +344,7 @@ class LaunchRecorder:
         """Whether ``address`` is in memory the runtime allocated, pinned, registered or imported."""
         if self._hsa is None:
             self._hsa = _hsa_runtime()
-        info = _HsaPointerInfo(size=ctypes.sizeof(_HsaPointerInfo))
-        status = self._hsa.hsa_amd_pointer_info(ctypes.c_void_p(address), ctypes.byref(info), None, None, None)
-        if status != 0:
-            raise CaptureSkip(f"hsa_amd_pointer_info failed with status 0x{status:x}")
-        return info.type != 0  # HSA_EXT_POINTER_TYPE_UNKNOWN
+        return runtime_memory(self._hsa, address)
 
     def _read(self, base: int, size: int) -> bytes:
         buffer = ctypes.create_string_buffer(size)
@@ -373,7 +400,7 @@ class LaunchRecorder:
         self._sync()
         before = {key: self._read(base, size) for key, (base, size) in allocations.items()}
         held = embedded_address(before, [(base, base + size) for base, size in allocations.values()]
-                                + [(base, base + size) for base, _, size in blocks])
+                                + [(base, base + size) for base, _, size in blocks], self._device_memory)
         if held:
             raise CaptureSkip(f"{info.name}: {held}, which replay does not relocate")
         return {"api": api, "data": data, "info": info, "dims": dims, "shared": shared, "arguments": arguments,
@@ -635,4 +662,4 @@ def _from_buffer(explicit, packed: bytes, strict: bool = False) -> list[bytes]:
     return values
 
 
-__all__ = ["CaptureSkip", "LaunchRecorder", "RECORDER", "RECORDER_ENV"]
+__all__ = ["CaptureSkip", "LaunchRecorder", "RECORDER", "RECORDER_ENV", "embedded_address", "runtime_memory"]
