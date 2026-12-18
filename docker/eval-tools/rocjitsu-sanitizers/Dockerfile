@@ -85,7 +85,7 @@ RUN cmake -S /src/rocm-systems/emulation/rocjitsu -B /build/rocjitsu -G Ninja \
     && mkdir -p /opt/rocjitsu/include /opt/rocjitsu/lib \
     && cp -a /src/rocm-systems-waitcheck/emulation/rocjitsu/lib/rocjitsu/include/rocjitsu \
         /opt/rocjitsu/include/ \
-    && cp -a /build/rocjitsu-waitcheck/librocjitsu_waitcheck.so* /opt/rocjitsu/lib/ \
+    && cp -a /build/rocjitsu-waitcheck/lib/rocjitsu/librocjitsu_waitcheck.so* /opt/rocjitsu/lib/ \
     && install -D -m 0755 \
         /build/rocjitsu/lib/rocjitsu/src/rocjitsu/hooks/librocjitsu_dbi_hooks.so \
         /opt/rocjitsu/lib/librocjitsu_dbi_hooks.so \
@@ -125,6 +125,7 @@ ENV AKA_WAITCHECK_BINARY=/opt/rocjitsu/bin/rj_waitcheck \
     AKA_ROCJITSU_SANITIZERS_COMMIT=38accdf9ec047866b681071f15cd14a79579430c
 
 RUN /opt/rocjitsu/bin/rj_waitcheck --help >/dev/null \
+    && /opt/rocjitsu/bin/aka-waitcheck-capi --help >/dev/null \
     && /opt/venv/bin/python -I \
         /opt/aka-eval-tools/src/eval_tools/adapters/waitcheck_entrypoint.py \
         --help >/dev/null
