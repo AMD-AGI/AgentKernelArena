@@ -399,9 +399,14 @@ def _build_command(
     resume_id: str | None = None, state_home: str | None = None,
 ) -> list[str]:
     """Build literal argv; None selects stdin prompt transport without a shell."""
+    # No sandbox of the CLI's own: the run already sits in the benchmark's container. This is spelled as
+    # two configuration overrides. The CLI's bypass flag gives the same access but also sets the approval
+    # policy to "never", which an account's managed requirements can forbid; the CLI then rejects every
+    # command of the agent. With full access a command needs no approval, so "on-request" never asks.
     cmd = [
         agent_bin, "exec", "--json",
-        "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
+        "-c", 'sandbox_mode="danger-full-access"', "-c", 'approval_policy="on-request"',
+        "--skip-git-repo-check",
     ]
     # Only a limits run continues an interrupted thread, so only it persists one.
     if not resumes_sessions(resolve_budget_mode(config)):

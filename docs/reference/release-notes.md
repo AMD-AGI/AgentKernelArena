@@ -11,6 +11,14 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- The Codex launcher asks for full access with two configuration overrides
+  (`sandbox_mode="danger-full-access"`, `approval_policy="on-request"`) in place
+  of `--dangerously-bypass-approvals-and-sandbox`. The flag also sets the
+  approval policy to `never`. An account whose managed requirements forbid that
+  policy had every command of the agent rejected, so a run ended without the
+  agent having done anything. What the agent may do in the container is
+  unchanged
+  ([Invocation and failure contract](agent-model-defaults.md#invocation-and-failure-contract)).
 - An agent no longer finds the records of what an agent CLI did before
   ([What a task gets from the host](../how-to/agents.md#what-a-task-gets-from-the-host)).
   A container of a run gets the selected CLI's login file and its

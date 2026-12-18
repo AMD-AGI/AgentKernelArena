@@ -92,6 +92,23 @@ def test_codex_effort_is_literal_toml_string():
 
 @pytest.mark.parametrize("budget_mode", ["limits", "iterations"])
 @pytest.mark.parametrize("resume_id", [None, "thread-id"])
+def test_codex_full_access_is_two_overrides_not_the_bypass_flag(budget_mode, resume_id):
+    # The bypass flag also sets approval policy "never". An account whose managed requirements forbid
+    # that policy has every command of the agent rejected, in a new session and in a continued one.
+    module = importlib.import_module("agents.codex.launch_agent")
+    config = module._load_agent_config({"agent": {"budget_mode": budget_mode}})
+    cmd = module._build_command("codex", "/workspace", None, config, resume_id)
+    assert "--dangerously-bypass-approvals-and-sandbox" not in cmd
+    overrides = {}
+    for index, arg in enumerate(cmd[:cmd.index("--")]):
+        if arg == "-c":
+            overrides.update(tomllib.loads(cmd[index + 1]))
+    assert overrides["sandbox_mode"] == "danger-full-access"
+    assert overrides["approval_policy"] == "on-request"
+
+
+@pytest.mark.parametrize("budget_mode", ["limits", "iterations"])
+@pytest.mark.parametrize("resume_id", [None, "thread-id"])
 def test_codex_memories_are_off_in_every_command(budget_mode, resume_id):
     # Not a run option: no run config can let a task read what the CLI remembered from another.
     module = importlib.import_module("agents.codex.launch_agent")
