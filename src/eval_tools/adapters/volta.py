@@ -455,12 +455,15 @@ def run(binary: str, isa: Path, config: Path, *, cpu_seconds: int = CPU_SECONDS,
                 returncode = done.returncode
             except subprocess.TimeoutExpired:
                 returncode = None
+            truncated = report.seek(0, os.SEEK_END) >= LOG_LIMIT_BYTES
             report.seek(0)
             log = report.read(LOG_LIMIT_BYTES).decode(errors="replace")
         if returncode is None:
             return VoltaRun(None, log, memory, time.monotonic() - started,
                             failure=f"timeout: volta ran {int(wall)} s")
-        if returncode == -signal.SIGXFSZ:
+        # The limit stops a write (SIGXFSZ, or an error where the signal is
+        # ignored); a report that reached it is incomplete either way.
+        if returncode == -signal.SIGXFSZ or truncated:
             return VoltaRun(returncode, log, memory, time.monotonic() - started,
                             failure=f"report: volta wrote more than {LOG_LIMIT_BYTES} bytes")
         if returncode == -signal.SIGXCPU:
