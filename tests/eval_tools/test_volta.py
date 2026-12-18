@@ -824,8 +824,10 @@ def test_volta_describes_an_unchanged_allocation_it_wrote_as_an_output_and_runs_
 
     monkeypatch.setattr(volta_adapter, "run", run)
     (entry,) = entrypoint._volta(args, tmp_path / "out", manifest)
-    assert kinds == [["in", "out"], ["out", "out"]]
+    # The last run at the captured addresses describes it as an output too.
+    assert kinds == [["in", "out"], ["out", "out"], ["out", "out"]]
     assert len(entry["written_allocations"]) == 1
+    assert json.loads((tmp_path / "out" / entry["confirm"]["launch_config"]).read_text())["arrays"][0]["kind"] == "out"
     (earlier,) = entry["attempts"]
     assert earlier["written_allocations"] == [] and "aborted at instruction 6" in (
         tmp_path / "out" / earlier["log"]).read_text()
@@ -906,22 +908,20 @@ def test_an_address_is_named_by_the_array_that_holds_it_even_in_a_shared_block()
     assert _relative_to_arrays("4-byte read at 0x7f0000100200 x", arrays) == "4-byte read at a1+0x100 x"
 
 
-@pytest.mark.parametrize("log, expected", [
-    ("GRAPH VERIFICATION: VERIFIED (x)\n", False),
-    ("GRAPH VERIFICATION: REJECTED (x)\n", True),
-    ("wave 0 aborted at instruction 3: unsupported instruction\nGRAPH VERIFICATION: UNKNOWN\n", False),
-    ("wave 0 aborted at instruction 7: vector register v1 in lane 0 has a pending load\n", True),
-    ("wave 0 aborted at instruction 9: LDS access at 0x2 is misaligned or outside the 256-byte allocation\n", True),
-    ("wave 0 aborted at instruction 6: 4-byte read at 0x20000 is not an element of an input array\n", True),
-    # A store into an allocation described as an input is a repeat, not a finding.
-    ("wave 0 aborted at instruction 6: 4-byte write at 0x10000 is not an element of an output array\n", False),
-])
-def test_only_a_run_that_may_have_found_something_is_run_again_at_the_captured_addresses(log, expected):
-    config = {"arrays": [{"name": "a0", "kind": "in", "base": "0x10000", "shape": [4]}]}
-    assert volta_adapter.may_reject(log, config, ["a10000"]) is expected
+def test_a_proof_counts_only_when_the_run_at_the_captured_addresses_proves_it_too(tmp_path):
+    clean, clean_code = volta_log()
+    found, found_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    result = get_plugin("volta").parse(_volta_artifacts(tmp_path / "both", clean, clean_code), execution())
+    assert result.finding == FindingStatus.CLEAN
+    # Apart the allocations proved it; at the captured addresses the kernel took another path.
+    for name, confirm in (("rejected", (found, found_code, "")), ("failed", ("", None, "timeout: volta ran 360 s")),
+                          ("none", None)):
+        result = get_plugin("volta").parse(_volta_artifacts(tmp_path / name, clean, clean_code, confirm=confirm),
+                                           execution())
+        assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings, name
 
 
-def test_the_entry_point_confirms_what_a_run_may_have_found_at_the_captured_addresses(tmp_path, monkeypatch):
+def test_the_entry_point_runs_every_launch_again_at_the_captured_addresses(tmp_path, monkeypatch):
     entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 1)
     monkeypatch.setattr(volta_adapter, "assembly", lambda data, *, deadline=None: "\t.text\n")
     configs = []
@@ -938,13 +938,13 @@ def test_the_entry_point_confirms_what_a_run_may_have_found_at_the_captured_addr
                                         exact=True)
     assert len(configs) == 2 and configs[1] == exact
     assert json.loads((tmp_path / "out" / entry["confirm"]["launch_config"]).read_text()) == exact
-    # A run that found nothing is not run again.
+    # A run that found nothing is run again too: a proof must hold at the captured addresses.
     configs.clear()
     entrypoint, args, manifest = _entrypoint_args(tmp_path / "again", monkeypatch, 1)
     monkeypatch.setattr(volta_adapter, "run", lambda binary, isa, config, **kwargs: (
         configs.append(config), volta_adapter.VoltaRun(0, "GRAPH VERIFICATION: VERIFIED (x)\n", 0, 0.1))[1])
     (entry,) = entrypoint._volta(args, tmp_path / "again" / "out", manifest)
-    assert len(configs) == 1 and "confirm" not in entry
+    assert len(configs) == 2 and entry["confirm"]["failure"] == ""
 
 
 def test_the_entry_points_check_the_deadline_before_building_a_capsule(tmp_path, monkeypatch):

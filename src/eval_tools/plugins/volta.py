@@ -533,9 +533,11 @@ def _judged_runs(runs: list[VoltaLog], kernel: str, confirm: VoltaLog | None,
                  unconfirmed: str = "") -> tuple[ParseResult | None, str]:
     """The verdict of a launch's runs (earlier runs a repeat replaced, then the last), or why there is none.
 
-    A rejection counts only when ``confirm``, the run with every allocation
-    at its captured address, rejects the same rule at the same site; any
-    other is unverified (``unconfirmed`` says why when there is no such run).
+    ``confirm`` is the run with every allocation at its captured address. A
+    rule is proved only when it proved it too, and a rejection counts only
+    when it rejects the same rule at the same instruction and access; any
+    other verdict is unverified (``unconfirmed`` says why when there is no
+    such run).
     """
     # What an earlier run found before it stopped is a witness too.
     earlier = [item for run in runs[:-1] if not run.failure for item in judge(run) if item.status == "rejected"]
@@ -543,18 +545,28 @@ def _judged_runs(runs: list[VoltaLog], kernel: str, confirm: VoltaLog | None,
     if run.failure and not earlier:
         return None, f"{kernel}: {run.failure}"
     verdicts = (() if run.failure else judge(run)) + tuple(earlier)
-    if any(item.status == "rejected" for item in verdicts):
-        if confirm is None:
-            why, found = unconfirmed or "no run at the captured addresses", set()
-        elif confirm.failure:
-            why, found = f"the run at the captured addresses did not conclude ({confirm.failure})", set()
+    if confirm is None or confirm.failure:
+        why = unconfirmed or "no run at the captured addresses" if confirm is None else \
+            f"the run at the captured addresses did not conclude ({confirm.failure})"
+        there: tuple[Verdict, ...] = ()
+    else:
+        why, there = "", judge(confirm)
+    found = {_confirmation_key(item) for item in there if item.status == "rejected"}
+    proved = {item.rule for item in there if item.status == "proved"}
+    rejected = {item.rule: item for item in there if item.status == "rejected"}
+
+    def agreed(item: Verdict) -> Verdict:
+        if item.status == "rejected" and _confirmation_key(item) not in found:
+            detail = why or "the run at the captured addresses did not reproduce it"
+        elif item.status == "proved" and item.rule not in proved:
+            detail = why or (f"the run at the captured addresses rejected it: "
+                             f"{rejected[item.rule].site or rejected[item.rule].detail}" if item.rule in rejected
+                             else "the run at the captured addresses did not prove it")
         else:
-            why = "the run at the captured addresses did not reproduce it"
-            found = {_confirmation_key(item) for item in judge(confirm) if item.status == "rejected"}
-        verdicts = tuple(Verdict(item.rule, item.number, "unchecked", f"unconfirmed: {why}")
-                         if item.status == "rejected" and _confirmation_key(item) not in found else item
-                         for item in verdicts)
-    return judged_result(_distinct_verdicts(verdicts), kernel), ""
+            return item
+        return Verdict(item.rule, item.number, "unchecked", f"unconfirmed: {detail}"[:2000])
+
+    return judged_result(_distinct_verdicts(tuple(agreed(item) for item in verdicts)), kernel), ""
 
 
 def _confirmation_key(item: Verdict) -> tuple[str, str]:
@@ -660,7 +672,9 @@ class VoltaPlugin:
             if mismatch:
                 unverified.append(f"{entry['directory']}: {mismatch}")
                 continue
-            seconds += float(entry.get("seconds") or 0)
+            confirm_run = entry.get("confirm")
+            seconds += float(entry.get("seconds") or 0) + float(
+                (confirm_run.get("seconds") if isinstance(confirm_run, dict) else 0) or 0)
             kernel = capsule.code_object.kernel_name
             try:
                 # Earlier runs a repeat replaced (an allocation described as

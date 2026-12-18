@@ -387,26 +387,6 @@ def written_input(log: str, config: Mapping[str, Any], keys: Sequence[str]) -> s
     return None
 
 
-# What a run reports that may become a finding: a failed check, or a stop at
-# a pending load, an LDS access or a global access outside the arrays.
-_MAY_REJECT = re.compile(r"^GRAPH VERIFICATION: REJECTED|aborted at instruction \d+: (?:(?:scalar|vector) register "
-                         r"\S+ (?:in lane \d+ )?has a pending load|LDS access at |4-byte (?:read|write) at )",
-                         re.MULTILINE)
-
-
-def may_reject(log: str, config: Mapping[str, Any] | None = None, keys: Sequence[str] = ()) -> bool:
-    """Whether a run's report may hold a finding, which a run at the captured addresses must then confirm.
-
-    A run that stopped writing an allocation ``config`` described as an input
-    (see :func:`written_input`) found nothing there, unless a check failed.
-    """
-    if re.search(r"^GRAPH VERIFICATION: REJECTED", log, re.MULTILINE):
-        return True
-    if config is not None and written_input(log, config, keys) is not None:
-        return False
-    return _MAY_REJECT.search(log) is not None
-
-
 def changed_allocations(capsule: ReplayCapsule) -> dict[str, bool]:
     """Per allocation, whether the launch wrote it on the GPU (its bytes after differ from those before)."""
     return {item.id: item.before_sha256 != item.expected_sha256 for item in capsule.allocations}
@@ -502,4 +482,4 @@ def write_inputs(isa_text: str, config: Mapping[str, Any], directory: Path) -> t
 
 
 __all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "LOG_LIMIT_BYTES", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "captured_address", "changed_allocations", "describe", "describe_launch", "elf_target",
-           "kernel_arguments", "launch_config", "launch_key", "lay_out", "may_reject", "run", "write_inputs", "written_input"]
+           "kernel_arguments", "launch_config", "launch_key", "lay_out", "run", "write_inputs", "written_input"]

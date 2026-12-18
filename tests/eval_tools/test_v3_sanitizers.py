@@ -811,6 +811,13 @@ def test_rocjitsu_v3_counts_only_its_capsules_kernel(tmp_path):
         + _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel", "kernel=copy<float> symbol=?"))
     result = get_plugin("rocjitsu").parse(context, execution())
     assert result.finding == FindingStatus.FOUND and "copy_kernel" in repr(result.findings[0])
+    # A display name the dispatch records map to another symbol is that symbol's, even when it
+    # spells the capsule's kernel.
+    context = _rocjitsu_artifacts(tmp_path / "mapped", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(
+        '[rocjitsu] Kernel dispatch: "copy_kernel" symbol="__amd_rocclr_copyBuffer"\n'
+        + _RACE_REPORT.replace("symbol=copy_kernel", "symbol=?"))
+    assert get_plugin("rocjitsu").parse(context, execution()).finding == FindingStatus.CLEAN
     # Also a display name with spaces.
     context = _rocjitsu_artifacts(tmp_path / "spaces", replay="pass")
     (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(

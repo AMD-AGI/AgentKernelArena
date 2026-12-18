@@ -216,6 +216,8 @@ def test_a_kernel_launched_only_in_the_warm_up_call_is_noted(tmp_path):
     # The initialisation kernel ran on the GPU but no replay checked it.
     digest = hashlib.sha256(copy_kernel()).hexdigest()
     assert recorder.warmup_kernels - recorder.dispatched_kernels == {(digest, "_Z4initv")}
+    # Waitcheck checks the kernels launched from the object in either call, and no other.
+    assert recorder.module_kernels[digest] == {"_Z4initv", "_Z4copyPKfPfiS_"}
     # A kernel of the same name in another code object is another kernel.
     other = bytes(copy_kernel()) + b"\0"
     recorder.warmup, recorder.active = True, False
@@ -262,6 +264,24 @@ def test_a_code_only_triton_capture_keeps_each_kernels_code_and_no_memory(tmp_pa
     assert [item["kernels"] for item in objects] == [["add_kernel"], ["mul_kernel"]]
     for item in objects:
         assert hashlib.sha256((tmp_path / item["code_object"]).read_bytes()).hexdigest() == item["sha256"]
+
+
+def test_a_stub_kernel_defined_in_two_code_objects_is_not_recorded(tmp_path):
+    from types import SimpleNamespace
+
+    first, second = tmp_path / "a.co", tmp_path / "b.co"
+    first.write_bytes(copy_kernel())
+    second.write_bytes(bytes(copy_kernel()) + b"\0")  # another translation unit's file-local kernel
+    recorder = _FakeRecorder(tmp_path, {})
+    recorder.use_library(tmp_path / "ext.so", [first, second])
+    recorder._hip = SimpleNamespace(hipKernelNameRefByPtr=lambda function, stream: b"_Z4copyPKfPfiS_")
+    with pytest.raises(CaptureSkip, match="several of the role's code objects"):
+        recorder._stub_kernel(1, 0)
+    # One code object listed twice is not ambiguous.
+    recorder = _FakeRecorder(tmp_path / "once", {})
+    recorder.use_library(tmp_path / "ext.so", [first, first])
+    recorder._hip = SimpleNamespace(hipKernelNameRefByPtr=lambda function, stream: b"_Z4copyPKfPfiS_")
+    assert recorder._stub_kernel(1, 0)[0] == copy_kernel()
 
 
 def test_allocator_blocks_are_taken_at_the_size_their_tensor_requested():

@@ -160,6 +160,9 @@ class LaunchRecorder:
         self._inflight: dict[int, dict] = {}
         self._lock = threading.RLock()
         self._kernels: dict[str, tuple[bytes, codeobject.KernelInfo]] = {}
+        # Names defined in several of the extension's code objects (file-local
+        # kernels of two translation units): a stub names no single one.
+        self._ambiguous: set[str] = set()
         self._hip = None
         self._hsa = None
         self._lib = None
@@ -172,6 +175,8 @@ class LaunchRecorder:
             data = path.read_bytes()
             try:
                 for name, info in codeobject.kernels(data).items():
+                    if name in self._kernels and self._kernels[name][0] != data:
+                        self._ambiguous.add(name)
                     self._kernels.setdefault(name, (data, info))
             except codeobject.CodeObjectError as exc:
                 self.skipped.append(f"{path.name}: {exc}")
@@ -226,6 +231,8 @@ class LaunchRecorder:
         name = (raw or b"").decode(errors="replace")
         if name not in self._kernels:
             raise CaptureSkip(f"kernel {name or '?'} is not in the role's unbundled code objects")
+        if name in self._ambiguous:
+            raise CaptureSkip(f"kernel {name} is defined in several of the role's code objects")
         return self._kernels[name]
 
     # -- memory ---------------------------------------------------------------------------------------
@@ -515,11 +522,15 @@ class LaunchRecorder:
     # -- aka_asm ----------------------------------------------------------------------------------------
     def asm_hook(self, image: bytes, symbol: str, grid, block, shared_bytes: int, packed: bytes, run) -> None:
         """Called by ``aka_asm`` for each launch; ``run`` performs it."""
+        digest = hashlib.sha256(image).hexdigest()
+        if self.active or self.warmup:
+            # Waitcheck checks only the kernels the role launched from the object.
+            self.module_kernels.setdefault(digest, set()).add(symbol)
         if not self.active:
             if self.warmup:
-                self.warmup_kernels.add((hashlib.sha256(image).hexdigest(), symbol))
+                self.warmup_kernels.add((digest, symbol))
             return run()
-        self.dispatched_kernels.add((hashlib.sha256(image).hexdigest(), symbol))
+        self.dispatched_kernels.add((digest, symbol))
         entry = self._arrive()
         try:
             self._hip = self._hip or _hip_runtime()

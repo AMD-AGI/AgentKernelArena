@@ -195,8 +195,12 @@ def parse_rocjitsu(
             kernel = _kernel_symbol(fields.get("symbol"))
             display = _kernel_symbol(fields.get("kernel"))
             if kernel is None and display is not None:
+                # The dispatch records' mapping first; a display name that
+                # several symbols share is not attributed. One no record maps
+                # counts only when it is the symbol itself.
                 symbols = symbols_of.get(display, set())
-                kernel = display if display == only_kernel else next(iter(symbols)) if len(symbols) == 1 else None
+                kernel = (next(iter(symbols)) if len(symbols) == 1 else None) if symbols else \
+                    (display if display == only_kernel else None)
             if kernel is None:
                 unattributed += 1
             if kernel != only_kernel:

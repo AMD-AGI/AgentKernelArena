@@ -1067,7 +1067,9 @@ def capture(contract, role: str) -> dict:
             try:
                 runtime.install()
             except (OSError, RuntimeError, AttributeError) as exc:
-                manifest["replay_skipped"].append(f"launch recording unavailable: {exc}")
+                # Without the recorder no module the role loads at run time is
+                # seen, so no tool's list of code objects is known complete.
+                manifest["skipped"].append(f"launch recording unavailable: {exc}")
         if language == "flydsl":
             previous_profile = sys.getprofile()
             sys.setprofile(_flydsl_observer(observed))

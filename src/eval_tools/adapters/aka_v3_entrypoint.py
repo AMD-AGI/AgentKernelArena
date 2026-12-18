@@ -339,10 +339,8 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         # even if the repeat runs out of time.
         written: list[str] = []
         attempts: list[dict] = []
-        found = False   # whether a run may have found something
         while ((stored := volta.written_input(run.log, description, keys)) is not None and stored not in written
                and len(written) < 4 and time.monotonic() < deadline - 10):
-            found = found or volta.may_reject(run.log, description, keys)
             attempts.append(_volta_attempt(output, directory, len(attempts), run, config, written))
             written.append(stored)
             description, keys = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)})
@@ -352,12 +350,10 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         log.write_text(run.log, encoding="utf-8")
         # The layout moves allocations apart, so a kernel whose path depends on
         # the distance between two of them can take another path than on the
-        # GPU. What a run may have found is run again with every allocation at
-        # its captured address; only what that run finds too is a finding.
-        confirm = None
-        if found or volta.may_reject(run.log, description, keys):
-            exact, _ = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)}, exact=True)
-            confirm = _volta_confirm(args, output, directory, isa, exact, deadline)
+        # GPU. Each launch is run again with every allocation at its captured
+        # address; a verdict counts only where the two runs agree.
+        exact, _ = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)}, exact=True)
+        confirm = _volta_confirm(args, output, directory, isa, exact, deadline)
         entries.append({**entry, "capsule": capsule_path.relative_to(output).as_posix(),
                         "capsule_sha256": _sha256(capsule_path), "code_object_sha256": capsule.code_object.sha256,
                         "returncode": run.returncode, "failure": run.failure, "memory_bytes": run.memory_bytes,
@@ -365,7 +361,7 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
                         "launch_config": config.relative_to(output).as_posix(),
                         "launch_config_sha256": _sha256(config), "isa": isa.relative_to(output).as_posix(),
                         "isa_sha256": _sha256(isa), "written_allocations": written, "attempts": attempts,
-                        **({"confirm": confirm} if confirm is not None else {})})
+                        "confirm": confirm})
     return entries
 
 

@@ -207,8 +207,11 @@ default per-tool deadline is 1200 seconds.
   are not the role's kernels and are not recorded, nor is a launch from an
   offload bundle with several different gfx950 images (feature variants such
   as `xnack+` and `xnack-`), since the runtime picks one by the device's
-  settings. Each skipped launch leaves
-  rocJITsu and Volta unverified, and so does a launch the tool's deadline left
+  settings, nor a launch of a kernel stub whose name is defined with
+  different code in several of the role's code objects (the launch does not
+  say which one ran). Each skipped launch leaves
+  rocJITsu and Volta unverified, and so does a role whose recorder could not
+  be installed, a launch the tool's deadline left
   no time to replay, or one its index does not account for (Volta analyses
   identical launches once; a repeat must be identical to an analysed one).
   The capture records the second of two calls (the first compiles and loads
@@ -247,18 +250,17 @@ default per-tool deadline is 1200 seconds.
   VR6 unverified, not a finding: on the GPU it may have been that
   allocation's element. A kernel whose path depends on the distance between
   two allocations (rather than their order or alignment) can take another
-  path in this layout than on the GPU, so a run that may have found
-  something is run again with every allocation at its captured address;
-  a rejection is a finding only when that run rejects the same rule at the
-  same instruction and access (the two layouts may name one global address
-  by different arrays), and is unverified otherwise (also when that run
-  does not conclude). A run that found nothing is not run again, so a
-  defect on a path only the captured layout takes is not reported (a known
-  limit: it can miss a defect, never block a clean launch). A repeated identical launch is judged from the analysed one's
-  runs at its own captured addresses; its rejections are confirmed by the
-  analysed launch's second run only when its allocations lie at the same
-  distances. A report longer than 64 MiB stops the run, which is then
-  unverified. The capture names each allocation by its device address. A global address in a finding's
+  path in this layout than on the GPU, so every launch is run again with
+  every allocation at its captured address, and a verdict counts only where
+  the two runs agree: a rule is proved only when both runs prove it, and a
+  rejection is a finding only when the second run rejects the same rule at
+  the same instruction and access (the two layouts may name one global
+  address by different arrays). Anything else, also a second run that does
+  not conclude, is unverified. This doubles Volta's analysis time per
+  launch. A repeated identical launch is judged from the analysed one's
+  runs at its own captured addresses, and only when its allocations lie at
+  the same distances as the analysed launch's (otherwise it is unverified).
+  A report longer than 64 MiB stops the run, which is then unverified. The capture names each allocation by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
