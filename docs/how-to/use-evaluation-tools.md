@@ -108,8 +108,8 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   recorded with `baseline_also_found: true` and does not block: the reference
   implementation does the same thing. A finding that names a kernel or a
   location (Waitcheck, rocJITsu, Volta, TileLens) must match a baseline
-  finding in kind, kernel and location. A rocJITsu location is the wave and
-  lane, the LDS byte or register (with the wait counter of a register
+  finding in kind, kernel and location. A rocJITsu location is the
+  workgroup, wave and lane, the LDS byte or register (with the wait counter of a register
   hazard), the wave on the other side of the race when the report names it,
   and the site: the two accesses' instructions and their offsets in
   the code object, which the replay launcher reads from where the runtime
@@ -193,7 +193,9 @@ default per-tool deadline is 1200 seconds.
   findings. A race seeded into a kernel can change its outputs, so such a
   replay may not reproduce them either. Only reports of the capsule's kernel
   count: the replay launcher's HIP calls can dispatch ROCm helpers (a fill),
-  whose reports are listed in `other_kernel_races`. A report that names only
+  whose reports are listed in `other_kernel_races`. The capsule's kernel is
+  attested by the ELF symbol of a dispatch record, and by its display name
+  only when the record names no symbol. A report that names only
   a display name is attributed through the dispatch records; one that cannot
   be attributed leaves a launch with no attributed finding unverified. `replay_outputs` counts replays whose outputs matched exactly,
   differed, or did not complete. The replay of a capsule built from the

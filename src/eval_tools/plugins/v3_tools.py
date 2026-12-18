@@ -422,7 +422,7 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
         combined = "\n".join((log, report))
         kernel = capsule.code_object.kernel_name
         adapter = capsule.producer.adapter
-        dispatched = (entry.get("adapter", adapter) == adapter and kernel in rocjitsu_dispatch_kernels(combined)
+        dispatched = (entry.get("adapter", adapter) == adapter and kernel in rocjitsu_dispatch_kernels(combined, symbols=True)
                       and f"AKA_REPLAY_CAPSULE sha256={entry['capsule_sha256']} "
                           f"code_sha256={capsule.code_object.sha256} adapter={adapter} arch={SUPPORTED_ARCH} "
                           f"kernel={kernel}" in combined)

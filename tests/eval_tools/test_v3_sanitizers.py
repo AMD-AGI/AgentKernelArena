@@ -767,7 +767,7 @@ def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(t
     assert differs.finding == FindingStatus.INCONCLUSIVE and not differs.findings
     assert "rocjitsu_v3_race_on_differing_replay" in differs.summary
     assert differs.metadata["replay_outputs"] == {"exact": 0, "differs": 1, "incomplete": 0}
-    assert differs.metadata["unattested_races"] == ["launch-00 copy_kernel: lds-race wave=0,lane=0,lds=508,site=?"]
+    assert differs.metadata["unattested_races"] == ["launch-00 copy_kernel: lds-race wg=(0,0,0),wave=0,lane=0,lds=508,site=?"]
     # A replay that stopped before the launch completed is not evidence either way.
     crashed = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "crashed", replay="crashed"), execution())
     assert crashed.finding == FindingStatus.INCONCLUSIVE
@@ -1110,7 +1110,7 @@ def test_rocjitsu_v3_reports_a_race_in_an_attested_hip_launch_replay(tmp_path):
     found = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "hip"), execution())
     assert found.finding == FindingStatus.FOUND
     assert found.findings[0].kind == "lds-race" and found.findings[0].locations == (
-        "wave=1,lane=3,lds=8,against_wave=0,site=?",)
+        "wg=(0,0,0),wave=1,lane=3,lds=8,against_wave=0,site=?",)
     # With no site, a baseline race on the same byte and lane may be another defect: it excuses nothing.
     from src.eval_tools.contracts import BASELINE_EXCUSABLE
     from src.eval_tools.manager import _baseline_reports_every

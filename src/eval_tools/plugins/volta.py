@@ -396,14 +396,18 @@ def _with_array_sites(verdicts: tuple[Verdict, ...], arrays: Sequence[tuple[int,
 
 def _distinct_verdicts(verdicts: tuple[Verdict, ...]) -> tuple[Verdict, ...]:
     """``verdicts`` without a repeated rejection (the same rule at the same site)."""
-    seen: set[tuple[str, str]] = set()
+    seen: dict[tuple[str, str], int] = {}
     result = []
     for item in verdicts:
         if item.status == "rejected":
             key = (item.rule, finding_location(item))
             if key in seen:
+                # A repeat from a run that left witnesses unnamed keeps the
+                # site unexcusable, whichever run is listed first.
+                if not item.excusable and result[seen[key]].excusable:
+                    result[seen[key]] = replace(result[seen[key]], excusable=False)
                 continue
-            seen.add(key)
+            seen[key] = len(result)
         result.append(item)
     return tuple(result)
 

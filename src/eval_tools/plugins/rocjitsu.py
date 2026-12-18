@@ -304,7 +304,7 @@ class RocJitsuPlugin:
             # so their canonical dispatch record may be consumed from any
             # captured sink. Native task launchers are handled more narrowly
             # below because they control their own stdout/stderr.
-            dispatch_seen = expected_kernel in rocjitsu_dispatch_kernels(combined)
+            dispatch_seen = expected_kernel in rocjitsu_dispatch_kernels(combined, symbols=True)
             replay_pass_seen = "AKA_REPLAY_RESULT pass" in combined
             capsule_attestation = (
                 "AKA_REPLAY_CAPSULE "

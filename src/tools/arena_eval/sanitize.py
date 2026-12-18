@@ -1157,7 +1157,15 @@ def capture(contract, role: str) -> dict:
     try:
         # FlyDSL's launch audit would replace this lane's profile hook; the
         # call keeps its integrity check and ran audited in correctness.
-        call, implementation, check = _load_role(contract, role, enforce=language != "flydsl")
+        # An assembly launch while the role loads is noted like a warm-up
+        # launch: Waitcheck keeps its kernel and the replays list it as unchecked.
+        if language == "asm":
+            runtime.warmup = True
+        try:
+            call, implementation, check = _load_role(contract, role, enforce=language != "flydsl")
+        finally:
+            if language == "asm":
+                runtime.warmup = False
         if recorder is not None:
             recorder.warmup = True
             try:

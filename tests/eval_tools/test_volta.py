@@ -1110,6 +1110,17 @@ def test_an_overrun_named_by_another_array_at_the_captured_addresses_is_still_co
     assert _judged_runs([run], "k", [other])[0].status == "inconclusive"
 
 
+def test_a_repeated_conflict_stays_unexcusable_when_any_run_left_witnesses_unnamed():
+    from src.eval_tools.plugins.volta import Verdict, _distinct_verdicts
+
+    site = "`x` (t1) <- `y` (t2)"
+    listed = Verdict("memory-conflict freedom", 3, "rejected", site, site=site)
+    partial = Verdict("memory-conflict freedom", 3, "rejected", site, site=site, excusable=False)
+    for order in ((listed, partial), (partial, listed)):
+        (kept,) = _distinct_verdicts(order)
+        assert kept.excusable is False
+
+
 def test_a_report_with_thousands_of_witnesses_is_confirmed_in_one_pass():
     import time
 

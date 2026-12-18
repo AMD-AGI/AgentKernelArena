@@ -201,6 +201,48 @@ def test_a_launch_is_recorded_with_its_arguments_and_reachable_memory(tmp_path):
     assert (directory / f"a{_DESTINATION:x}.after.bin").read_bytes() == bytes(range(16))
 
 
+def test_an_assembly_launch_while_the_role_loads_is_noted_like_a_warm_up_launch(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.tools.arena_eval import asm, launch_capture, sanitize
+
+    memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
+    recorders = []
+
+    class Recorder(_FakeRecorder):
+        def __init__(self, output, **limits):
+            super().__init__(tmp_path, memory, **limits)
+            recorders.append(self)
+
+    def launch(symbol, packed):
+        asm._STATE.launch_hook(copy_kernel(), symbol, (2, 1, 1), (64, 1, 1), 0, packed, lambda: None)
+
+    def load_role(contract, role, *, enforce):
+        launch("_Z4initv", b"")  # a launch while the role's module is imported
+        return (lambda: launch("_Z4copyPKfPfiS_", _copy_buffer())), {}, None
+
+    output = tmp_path / "out"
+    output.mkdir()
+    monkeypatch.setenv(sanitize.OUTPUT_ENV, str(output))
+    monkeypatch.setattr(sanitize, "_evaluate", lambda: SimpleNamespace(ActionFailure=RuntimeError, _device=lambda: None,
+                                                                 _report=lambda *args, **kwargs: {}))
+    monkeypatch.setattr(sanitize, "smallest_case",
+                        lambda contract: SimpleNamespace(case_id="c", seeds=[0], identity=lambda: {"case": "c"}))
+    monkeypatch.setattr(sanitize, "_device_arch", lambda: "gfx950")
+    monkeypatch.setattr(sanitize, "_load_role", load_role)
+    monkeypatch.setattr(sanitize, "_run_once", lambda contract, call, case, device: call())
+    monkeypatch.setattr(sanitize, "_asm_code_objects", lambda output: [])
+    monkeypatch.setattr(launch_capture, "LaunchRecorder", Recorder)
+    sanitize.capture(SimpleNamespace(implementation=lambda role: SimpleNamespace(language="asm")), "candidate")
+    manifest = json.loads((output / "capture.json").read_text())
+    digest = hashlib.sha256(copy_kernel()).hexdigest()
+    # Waitcheck keeps the kernel launched at import, and the replays list it as unchecked.
+    assert recorders[0].module_kernels[digest] == {"_Z4initv", "_Z4copyPKfPfiS_"}
+    assert [item for item in manifest["replay_skipped"] if item.startswith("_Z4initv")] == [
+        f"_Z4initv (code object {digest[:12]}): launched only in the warm-up call, which is not recorded"]
+    assert len(manifest["launches"]) == 1
+
+
 def test_a_kernel_launched_only_in_the_warm_up_call_is_noted(tmp_path):
     memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
     recorder = _FakeRecorder(tmp_path, memory)

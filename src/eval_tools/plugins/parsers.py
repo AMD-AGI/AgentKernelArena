@@ -83,12 +83,20 @@ def _kernel_symbol(name: Optional[str]) -> Optional[str]:
     return name[:-3] if name.endswith(".kd") else name
 
 
-def rocjitsu_dispatch_kernels(text: str) -> tuple[str, ...]:
-    """Return kernels (display names and ELF symbols) from canonical rocJITsu dispatch records only."""
+def rocjitsu_dispatch_kernels(text: str, *, symbols: bool = False) -> tuple[str, ...]:
+    """Return kernels (display names and ELF symbols) from canonical rocJITsu dispatch records only.
+
+    With ``symbols``, a record that names its ELF symbol gives only that symbol;
+    its display name counts only when the record names no symbol. A capsule's
+    kernel is an ELF symbol, so a record whose display name matches it but whose
+    symbol is another kernel's does not attest its dispatch.
+    """
 
     names: list[str] = []
     for match in _KERNEL_RE.finditer(text):
-        for value in (match.group("kernel"), match.group("symbol")):
+        symbol = _kernel_symbol(match.group("symbol"))
+        values = (symbol,) if symbols and symbol else (match.group("kernel"), match.group("symbol"))
+        for value in values:
             value = _kernel_symbol(value)
             if value and value not in names:
                 names.append(value)
@@ -219,10 +227,10 @@ def parse_rocjitsu(
         site = _race_site(fields, raw, loaded)
         # The wave on the other side of the race, when the report names it.
         against = (found.group(1) if (found := _CONFLICT_WAVE_RE.search(raw)) is not None else None)
-        # The identity the baseline comparison matches on: the lane, the byte or
+        # The identity the baseline comparison matches on: the workgroup, wave and lane, the byte or
         # register (and the wait counter of a register hazard), and the site of
         # the two accesses as offsets into their code object.
-        location = (f"wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
+        location = (f"wg=({fields.get('wg', '?')}),wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
                     f"{memory.lower()}={fields.get('reg', '?')}"
                     + (f",counter={fields['counter']}" if fields.get("counter") else "")
                     + (f",against_wave={against}" if against is not None else "")
