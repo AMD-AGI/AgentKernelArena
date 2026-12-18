@@ -106,8 +106,10 @@ The baseline rounds every GEMM output and `pre`, `h`, `grad_h` and `grad_pre` to
 bf16-rounded reference 48.83 to 48.89 dB for `grad_x`, 48.77 to 48.87 for `grad_w_up` and 47.18 to 47.29 for
 `grad_w_down` over the scored draws); a correct implementation that rounds at other points (other GEMM kernels or
 accumulation orders, the elementwise steps in float32) has errors of the same size at other elements, so `k = 2`
-with no violation rejects it. Each weight-gradient element sums every token. Correct implementations stay within
-these bounds with at least a twofold margin on the scored draws and on fresh draws:
+with no violation rejects it. Each weight-gradient element sums every token. Such implementations measured on the
+scored draws and on fresh draws, all with every sum in float32, pass these bounds: in a draw no element of
+`grad_x` exceeds its bound, and at most 52 elements of `grad_w_up` and 24 of `grad_w_down` (of the 880 and 440
+admitted) do, none beyond twice it:
 
 - `grad_x`: `k = 5`, `max_violation_fraction = 1e-6` (no element at 128 tokens, 134, about a thirtieth of
   one 4096-element token row, at 32768).
