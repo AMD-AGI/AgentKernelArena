@@ -83,7 +83,7 @@ def test_a_read_after_write_lds_conflict_rejects_vr1_with_a_stable_location():
     # The location names the defect, its LDS offset included, not just the rule.
     assert finding.kind == "volta-lds_race" and finding.kernel == "k"
     assert finding.location == ("VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2`"
-                                " and `line 352: ds_read_b32 v0, v0`")
+                                " (async op 1) and `line 352: ds_read_b32 v0, v0` (async op 2)")
     assert "WriteRead conflict at Shared 0x100" in finding.message
     assert "ds_write_b32 v1, v2" in finding.metadata["detail"]
 
@@ -94,8 +94,15 @@ def test_every_distinct_conflict_is_its_own_finding():
     result = judged_result(judge(read_log(log, code, ())), "k")
     # A baseline that shares the first conflict cannot excuse the second.
     assert [item.location for item in result.findings] == [
-        "VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2` and `line 352: ds_read_b32 v0, v0`",
-        "VR1@WriteRead conflict at Shared 0x200 between `line 348: ds_write_b32 v1, v2` and `line 360: ds_read_b32 v0, v0`"]
+        "VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2` (async op 1) and "
+        "`line 352: ds_read_b32 v0, v0` (async op 2)",
+        "VR1@WriteRead conflict at Shared 0x200 between `line 348: ds_write_b32 v1, v2` (async op 1) and "
+        "`line 360: ds_read_b32 v0, v0` (async op 2)"]
+    # Nor does one between other threads on the same instructions and byte.
+    threads = _READ_AFTER_WRITE.replace("async op 1", "t3   ").replace("async op 2", "t70  ")
+    others = threads.replace("t3   ", "t5   ").replace("t70  ", "t72  ")
+    log, code = volta_log({"memory-conflict freedom": threads + others})
+    assert len(judged_result(judge(read_log(log, code, ())), "k").findings) == 2
 
 
 def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_unexcusable():

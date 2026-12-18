@@ -100,6 +100,10 @@ def triton_launch_abi(record: Mapping[str, Any]) -> tuple[AbiArgument, ...]:
     return source_abi(source, pointer_bindings=pointer_bindings, scalar_values=scalar_values)
 
 
+# The argument kinds the HIP recorder relocates (``launch_capture._POINTER_KINDS``).
+_POINTER_KINDS = frozenset({"global_buffer"})
+
+
 def _codeobject():
     """The framework's metadata reader (``src/tools/arena_eval/codeobject.py``), shared with the runner."""
     from src.tools.arena_eval import codeobject
@@ -161,6 +165,13 @@ def hip_launch_abi(record: Mapping[str, Any], data: bytes) -> tuple[AbiArgument,
                 (index, declared.offset, declared.size):
             raise CapsuleValidationError(f"argument {index} disagrees with the kernel's metadata")
         name = f"arg{index}"
+        # The recorder decodes an argument as a pointer exactly when the
+        # metadata declares an 8-byte global buffer; any other reading would
+        # pass an address unrelocated, or relocate a value.
+        declared_pointer = declared.value_kind in _POINTER_KINDS and declared.size == 8
+        if (argument["kind"] in ("pointer", "null")) != declared_pointer:
+            raise CapsuleValidationError(f"argument {index} is recorded as {argument['kind']!r}; the kernel's "
+                                         f"metadata declares a {declared.value_kind} of {declared.size} bytes")
         if argument["kind"] == "pointer":
             if declared.size != 8:
                 raise CapsuleValidationError(f"pointer argument {index} is not 8 bytes")

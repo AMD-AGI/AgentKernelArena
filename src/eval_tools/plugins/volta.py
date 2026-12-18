@@ -189,10 +189,12 @@ def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ..
 
 
 def conflict_text(text: str, events: tuple[str, ...], sources: tuple[str, ...]) -> str:
+    """A conflict's identity: its kind and byte, and each access's instruction and the thread (or
+    asynchronous operation) that made it, so races of other threads on the same instructions stay apart."""
     conflict = _CONFLICT.match(text)
     if conflict is None or len(events) != 2:
         return text
-    tags = [f" ({source})" if events[0] == events[1] else "" for source in sources]
+    tags = [f" ({source})" for source in sources] + [""] * (2 - len(sources))
     return (f"{conflict[1]} conflict at {conflict[2]} 0x{int(conflict[3]):x}"
             f" between `{events[0]}`{tags[0]} and `{events[1]}`{tags[1]}")
 

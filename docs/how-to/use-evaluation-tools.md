@@ -123,8 +123,9 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   kernel's label so code added before the kernel does not move them. A
   global address in either is named by its array and the offset into it,
   since absolute addresses move with the allocation layout (one outside
-  every array is masked); each distinct conflict or epoch witness is a
-  finding of its own, and so is a deadlock the run stopped at when Volta names
+  every array is masked); each distinct conflict (its byte, both
+  instructions and the thread or asynchronous operation behind each access)
+  or epoch witness is a finding of its own, and so is a deadlock the run stopped at when Volta names
   where the threads are blocked (a deadlock reported only as a count of
   blocked threads leaves VR2 unverified, since any two such deadlocks would
   match). One with neither (a page fault, an
@@ -205,7 +206,8 @@ default per-tool deadline is 1200 seconds.
   digest of the capsule replayed. Tensor-descriptor arguments and
   non-zero global scratch cannot be lowered yet. Replay relocates a launch's
   arguments, not the contents of its memory, so a launch (Triton or HIP) is
-  not recorded when the memory it reaches holds, in an aligned 8-byte word,
+  not recorded when the memory it reaches holds, in an 8-byte word at any
+  4-byte boundary,
   an address inside one of its allocations or a caching-allocator block (an
   array of pointers, a descriptor, or stale contents of an output buffer that
   happen to hold one), or any other word from 4 GiB up to the 48-bit
@@ -309,7 +311,8 @@ default per-tool deadline is 1200 seconds.
   it recorded), that the capsule is the one built beside its launch's record and
   says what that record says (code object, kernel, grid and the memory every
   pointer reaches; for a HIP-runtime launch also its block, dynamic LDS and
-  every argument, for a Triton launch its workgroup size (`num_warps` times
+  every argument, each passed as its metadata declares it (an 8-byte global
+  buffer as a pointer, anything else as bytes), for a Triton launch its workgroup size (`num_warps` times
   the warp size), dynamic LDS and its pointer and scalar arguments, each
   in the slot its signature gives and a scalar compared as the bytes the
   kernel receives; a capsule's scratch must follow from the record and it

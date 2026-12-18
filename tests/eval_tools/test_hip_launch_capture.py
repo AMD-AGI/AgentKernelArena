@@ -484,6 +484,16 @@ def test_a_pointer_table_naming_a_hipmalloc_buffer_is_not_recorded(tmp_path, mon
     assert recorder.launches == [] and "than 3 lookups cover" in recorder.skipped[0]
 
 
+def test_a_device_address_at_offset_four_of_a_buffer_is_found(tmp_path):
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    struct.pack_into("<Q", memory[_SOURCE], 4, _DESTINATION + 4)   # a packed { int n; void* p; }
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    assert recorder.launches == []
+    assert f"holds the device address 0x{_DESTINATION + 4:x} at byte 4" in recorder.skipped[0]
+
+
 def test_buffer_words_that_are_no_device_address_are_recorded(tmp_path):
     memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
     # Two floats 1.0, and the address just past the destination's block.
@@ -742,6 +752,11 @@ def _edit_record(directory: Path, change) -> None:
     (lambda record: record["arguments"][2].update(bytes_hex="00"), "bytes"),
     (lambda record: record.update(kernel_name="other"), "not described"),
     (lambda record: record.update(code_object_sha256="0" * 64), "hash"),
+    # A pointer slot passed as raw bytes would hand the replay the captured address unrelocated.
+    (lambda record: record["arguments"][1].update(kind="bytes", bytes_hex=struct.pack("<Q", _DESTINATION).hex()),
+     "metadata declares a global_buffer of 8 bytes"),
+    # A scalar slot read as a pointer would relocate a value.
+    (lambda record: record["arguments"][2].update(kind="null"), "metadata declares a by_value"),
 ])
 def test_a_hip_launch_record_that_disagrees_with_its_code_object_is_rejected(tmp_path, change, message):
     recorder = _record_copy(tmp_path, _copy_buffer())

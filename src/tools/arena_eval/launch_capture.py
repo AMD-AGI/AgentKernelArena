@@ -177,8 +177,15 @@ def embedded_address(snapshots: dict[str, bytes], extents, device=None) -> str:
     starts = np.array([start for start, _ in spans], dtype=np.uint64)
     ends = np.array([end for _, end in spans], dtype=np.uint64)
     low, high = np.uint64(max(spans[0][0], _LOWEST_MAPPED_ADDRESS)), np.uint64(spans[-1][1])
-    for key, data in snapshots.items():
-        words = np.frombuffer(data, dtype="<u8", count=len(data) // 8)
+    def views():
+        # Words at every 4-byte boundary: a packed descriptor can hold a pointer at offset 4.
+        for key, data in snapshots.items():
+            for start in (0, 4):
+                count = max(len(data) - start, 0) // 8
+                if count:
+                    yield key, start, np.frombuffer(data, dtype="<u8", count=count, offset=start)
+
+    for key, start, words in views():
         near = np.flatnonzero((words >= low) & (words < high))
         if not near.size:
             continue
@@ -187,12 +194,11 @@ def embedded_address(snapshots: dict[str, bytes], extents, device=None) -> str:
         inside = np.flatnonzero((slot >= 0) & (values < ends[np.maximum(slot, 0)]))
         if inside.size:
             at = int(near[inside[0]])
-            return f"{key} holds the device address 0x{int(words[at]):x} at byte {8 * at}"
+            return f"{key} holds the device address 0x{int(words[at]):x} at byte {start + 8 * at}"
     if device is None:
         return ""
     budget = RUNTIME_LOOKUPS
-    for key, data in snapshots.items():
-        words = np.frombuffer(data, dtype="<u8", count=len(data) // 8)
+    for key, start, words in views():
         near = np.flatnonzero((words >= np.uint64(1 << 32)) & (words < np.uint64(1 << 48)))
         if not near.size:
             continue
@@ -202,7 +208,7 @@ def embedded_address(snapshots: dict[str, bytes], extents, device=None) -> str:
         budget -= values.size
         for value, at in zip(values.tolist(), first.tolist()):
             if device(int(value)):
-                return f"{key} holds the device address 0x{int(value):x} at byte {8 * int(near[at])}"
+                return f"{key} holds the device address 0x{int(value):x} at byte {start + 8 * int(near[at])}"
     return ""
 
 
