@@ -103,6 +103,34 @@ def _race_blocks(text: str) -> Iterable[tuple[re.Match[str], dict[str, str], str
         yield match, fields, text[match.start() : (end + len("END_RACE") if end >= 0 else len(text))]
 
 
+_TRACE_ROW_RE = re.compile(r"^[ \t]*(?:==>)?[ \t]*0x([0-9a-fA-F]+)[ \t]+([^;\n]*?)[ \t]*(?:;[^\n]*)?$", re.M)
+_CURRENT_PC_RE = re.compile(r"Current access:[^\n]*? at PC 0x([0-9a-fA-F]+)")
+_CONFLICT_PC_RE = re.compile(r"Conflict:[^\n]*? at PC 0x([0-9a-fA-F]+)")
+
+
+def _race_site(fields: dict[str, str], raw: str) -> str:
+    """Where a report's two accesses are, stably across runs of the same code object.
+
+    PCs are absolute and move with the load address, so the site is the
+    current access's instruction, the conflicting one's, and the distance
+    between them, which all stay put for the same code.
+    """
+    def pc(name: str, pattern: re.Pattern[str]) -> Optional[int]:
+        value = _int_field(fields, name)
+        if value is None and (found := pattern.search(raw)) is not None:
+            value = int(found.group(1), 16)
+        return value
+
+    current, conflict = pc("consumer_pc", _CURRENT_PC_RE), pc("producer_pc", _CONFLICT_PC_RE)
+    rows = {int(row.group(1), 16): " ".join(row.group(2).split()) for row in _TRACE_ROW_RE.finditer(raw)}
+    if current is None:
+        return "?"
+    site = rows.get(current, "?")
+    if conflict is not None:
+        site += f"<-{rows.get(conflict, '?')}{current - conflict:+#x}"
+    return site
+
+
 def _int_field(fields: dict[str, str], name: str) -> Optional[int]:
     try:
         return int(fields[name], 0)
@@ -134,9 +162,13 @@ def parse_rocjitsu(
         memory = fields.get("type", "unknown")
         reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
         hazard = _RACE_KIND_RE.search(raw)
-        # PCs are absolute addresses that change from run to run, so they stay
-        # out of the identity the baseline comparison matches on.
-        location = f"wave={fields.get('wave', '?')},lane={fields.get('lane', '?')}"
+        # The identity the baseline comparison matches on: the lane, the byte or
+        # register (and the wait counter of a register hazard), and the site of
+        # the two accesses, without the absolute PCs that move from run to run.
+        location = (f"wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
+                    f"{memory.lower()}={fields.get('reg', '?')}"
+                    + (f",counter={fields['counter']}" if fields.get("counter") else "")
+                    + f",site={_race_site(fields, raw)}")
         finding_key = (memory.lower(), fields.get("access"), reg, wave, lane, fields.get("wg"), kernel,
                        fields.get("counter"))
         if finding_key in seen_findings:

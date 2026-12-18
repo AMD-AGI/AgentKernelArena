@@ -233,6 +233,60 @@ def test_launches_overlapping_on_two_threads_are_not_recorded(tmp_path):
     assert len(recorder.launches) == 1
 
 
+def test_a_skipped_overlapping_launch_stays_in_flight_until_it_returns(tmp_path):
+    import threading
+
+    memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+    events = {name: threading.Event() for name in ("a_running", "a_go", "b_running", "b_go")}
+
+    def launch(running, go):
+        def run():
+            events[running].set()
+            assert events[go].wait(10)
+        return run
+
+    def start(running, go):
+        thread = threading.Thread(target=recorder.asm_hook, args=(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1),
+                                                                  (64, 1, 1), 0, _copy_buffer(),
+                                                                  launch(running, go)))
+        thread.start()
+        assert events[running].wait(10)
+        return thread
+
+    a = start("a_running", "a_go")
+    b = start("b_running", "b_go")  # overlaps A: neither is recorded
+    events["a_go"].set()
+    a.join(10)
+    # B is still dispatching, so C's snapshots could hold B's writes: C is not recorded either.
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    events["b_go"].set()
+    b.join(10)
+    assert recorder.launches == [] and len(recorder.skipped) == 3
+
+
+@pytest.mark.parametrize("api,name,by_stub", [(10, "hipLaunchCooperativeKernel", True),
+                                              (17, "hipGraphLaunch", False)])
+def test_a_launch_through_an_api_that_is_not_recorded_is_listed(tmp_path, monkeypatch, api, name, by_stub):
+    import src.tools.arena_eval.launch_capture as launch_capture
+
+    recorder = _FakeRecorder(tmp_path, {})
+    recorder.active = True
+    recorder.library = "/role/extension.so"
+    monkeypatch.setattr(launch_capture, "_library_of",
+                        lambda address: {1: "/role/extension.so", 2: "/torch/lib/libtorch_hip.so",
+                                         3: "/role/extension.so"}.get(address, ""))
+    dims = (ctypes.c_uint * 6)()
+    # The role's own launch is listed; PyTorch's is not the role's.
+    recorder._on_launch(0, api, 1 if by_stub else 0, dims, 0, None, None, None, 0, 3)
+    recorder._on_launch(1, api, 1 if by_stub else 0, dims, 0, None, None, None, 0, 3)
+    recorder._on_launch(0, api, 9 if by_stub else 0, dims, 0, None, None, None, 0, 2)
+    recorder._on_launch(1, api, 9 if by_stub else 0, dims, 0, None, None, None, 0, 2)
+    assert recorder.skipped == [f"{name}: a launch through this API is not recorded"]
+    assert recorder.launches == [] and recorder._inflight == {}
+
+
 def test_a_failed_launch_is_not_recorded(tmp_path):
     recorder = _FakeRecorder(tmp_path, {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)})
     recorder.active = True

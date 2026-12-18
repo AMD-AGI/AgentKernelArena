@@ -110,7 +110,9 @@ def test_rocjitsu_parses_the_current_lds_report_with_its_elf_symbol():
     finding = result.findings[0]
     assert finding.kind == "lds-race"
     assert finding.kernel == "_Z13transpose_ldsPKiPi"
-    assert finding.location == "wave=0,lane=0"
+    # The site names both instructions and their distance, never the absolute PCs.
+    assert finding.location == ("wave=0,lane=0,lds=508,site=ds_read_b32 v1, v1 offset:508"
+                                "<-ds_write_b32 v0, v1+0xc")
     assert finding.metadata["access"] == "read" and finding.metadata["hazard"] == "RAW"
     assert finding.metadata["register_or_byte"] == 508 and finding.metadata["dispatch"] == "2"
     assert rocjitsu_dispatch_kernels(_CURRENT_LDS_RACE) == ("transpose_lds", "_Z13transpose_ldsPKiPi")
@@ -126,6 +128,18 @@ def test_rocjitsu_parses_a_register_wait_hazard():
     assert "register 12" in finding.message
     # PCs move between runs; they stay out of the identity the baseline matches on.
     assert "0x7f" not in finding.location
+    assert finding.location == "wave=3,lane=0,vgpr=12,counter=vmcnt,site=?<-?+0x20"
+
+
+def test_rocjitsu_tells_hazards_at_different_instructions_apart():
+    # Same wave, lane, register and counter; another consumer instruction is another defect.
+    moved = _CURRENT_REGISTER_RACE.replace("consumer_pc=0x7f00001020", "consumer_pc=0x7f00001040")
+    first = parse_rocjitsu("", "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
+    second = parse_rocjitsu("", "", 0, attested=True, report_text=moved).findings[0]
+    assert first.location != second.location
+    # The same code loaded at another address keeps its location.
+    relocated = _CURRENT_REGISTER_RACE.replace("0x7f0000", "0x5a0000")
+    assert parse_rocjitsu("", "", 0, attested=True, report_text=relocated).findings[0].location == first.location
 
 
 def test_rocjitsu_keeps_reports_from_different_wait_counters_apart():

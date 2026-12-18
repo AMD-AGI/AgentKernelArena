@@ -747,7 +747,7 @@ def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(t
     assert differs.finding == FindingStatus.INCONCLUSIVE and not differs.findings
     assert "rocjitsu_v3_race_on_differing_replay" in differs.summary
     assert differs.metadata["replay_outputs"] == {"exact": 0, "differs": 1, "incomplete": 0}
-    assert differs.metadata["unattested_races"] == ["launch-00 copy_kernel: lds-race wave=0,lane=0"]
+    assert differs.metadata["unattested_races"] == ["launch-00 copy_kernel: lds-race wave=0,lane=0,lds=508,site=?"]
     # A replay that stopped before the launch completed is not evidence either way.
     crashed = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "crashed", replay="crashed"), execution())
     assert crashed.finding == FindingStatus.INCONCLUSIVE
@@ -805,6 +805,23 @@ def test_an_unrecorded_launch_leaves_only_the_replays_short(tmp_path, monkeypatc
     assert aka_v3_entrypoint.main([tool, "--workspace", str(tmp_path), "--role", "candidate",
                                    "--output-dir", str(tmp_path / "out")]) == 0
     assert json.loads((tmp_path / "out" / "index.json").read_text())["skipped"] == expected
+
+
+def test_a_short_tool_timeout_leaves_time_for_the_analysis(tmp_path, monkeypatch):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    seen = {}
+
+    def capture(args, output):
+        seen["capture"] = args.deadline - aka_v3_entrypoint.time.monotonic()
+        return {"language": "hip", "code_objects": [], "launches": [], "skipped": []}, None
+
+    monkeypatch.setattr(aka_v3_entrypoint, "_capture", capture)
+    monkeypatch.setattr(aka_v3_entrypoint, "_rocjitsu", lambda args, output, manifest: [])
+    aka_v3_entrypoint.main(["rocjitsu", "--workspace", str(tmp_path), "--role", "candidate",
+                            "--output-dir", str(tmp_path / "out"), "--tool-timeout", "60"])
+    # A 60 s timeout keeps 15 s for the index, not a fixed minute.
+    assert 40 < seen["capture"] <= 45
 
 
 def test_a_timed_out_helper_is_killed_with_everything_it_started(tmp_path):
@@ -870,7 +887,7 @@ def _hip_rocjitsu_artifacts(tmp_path: Path, *, adapter: str = "hip_launch", entr
 def test_rocjitsu_v3_reports_a_race_in_an_attested_hip_launch_replay(tmp_path):
     found = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "hip"), execution())
     assert found.finding == FindingStatus.FOUND
-    assert found.findings[0].kind == "lds-race" and found.findings[0].locations == ("wave=1,lane=3",)
+    assert found.findings[0].kind == "lds-race" and found.findings[0].locations == ("wave=1,lane=3,lds=8,site=?",)
     # The replay must name the adapter the capsule was built by.
     wrong = get_plugin("rocjitsu").parse(_hip_rocjitsu_artifacts(tmp_path / "wrong", adapter="triton_aot"),
                                          execution())

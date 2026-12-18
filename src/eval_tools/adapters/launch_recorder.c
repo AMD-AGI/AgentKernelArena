@@ -3,15 +3,19 @@
  *
  * The image-owned schema-v3 entry point builds this file into a shared library
  * and preloads it into the capture process only. It interposes the HIP launch
- * entry points that compiled HIP extensions (hipLaunchKernel, through the
- * <<<>>> stub) and module-based runtimes (hipModuleLaunchKernel,
- * hipExtModuleLaunchKernel) call through their PLT, and remembers which code
- * object image and kernel name every hipFunction_t came from. Each launch is
- * forwarded to the real runtime unchanged; when the workspace runner has
- * installed a callback, it is called before the launch (phase 0) and after it
- * returns (phase 1, with the runtime's status) so the runner can snapshot the
- * memory the launch reaches; it also receives the caller's return address, so
- * launches made by PyTorch's and ROCm's own libraries can be told apart. The
+ * entry points that compiled HIP extensions (hipLaunchKernel through the
+ * <<<>>> stub, hipExtLaunchKernel) and module-based runtimes
+ * (hipModuleLaunchKernel, hipExtModuleLaunchKernel) call through their PLT,
+ * and remembers which code object image and kernel name every hipFunction_t
+ * came from. Each launch is forwarded to the real runtime unchanged; when the
+ * workspace runner has installed a callback, it is called before the launch
+ * (phase 0) and after it returns (phase 1, with the runtime's status) so the
+ * runner can snapshot the memory the launch reaches; it also receives the
+ * caller's return address, so launches made by PyTorch's and ROCm's own
+ * libraries can be told apart. The dispatch APIs a launch cannot be recorded
+ * from (cooperative, multi-device, launch-config and graph launches) are
+ * reported the same way, so the runner lists them as unrecorded instead of
+ * missing them. Only the outermost API call of a thread is reported, and the
  * callback's own HIP calls are not recorded.
  */
 #define _GNU_SOURCE
@@ -30,10 +34,26 @@ typedef void (*aka_launch_callback_t)(int phase, int api, const void *function, 
                                       size_t shared, void *stream, void **args, void **extra, int status,
                                       const void *caller);
 
-enum { AKA_API_LAUNCH_KERNEL = 0, AKA_API_MODULE_LAUNCH = 1, AKA_API_EXT_MODULE_LAUNCH = 2 };
+enum {
+  AKA_API_LAUNCH_KERNEL = 0,
+  AKA_API_MODULE_LAUNCH = 1,
+  AKA_API_EXT_MODULE_LAUNCH = 2,
+  AKA_API_EXT_LAUNCH_KERNEL = 3,
+  /* Not recorded: the runner lists each such launch as unrecorded. */
+  AKA_API_COOPERATIVE = 10,
+  AKA_API_MODULE_COOPERATIVE = 11,
+  AKA_API_COOPERATIVE_MULTI_DEVICE = 12,
+  AKA_API_EXT_MULTI_KERNEL_MULTI_DEVICE = 13,
+  AKA_API_MODULE_COOPERATIVE_MULTI_DEVICE = 14,
+  AKA_API_LAUNCH_KERNEL_EXC = 15,
+  AKA_API_DRV_LAUNCH_KERNEL_EX = 16,
+  AKA_API_GRAPH_LAUNCH = 17,
+  AKA_API_LAUNCH_BY_PTR = 18
+};
 
 static aka_launch_callback_t callback;
 static __thread int inside;
+static __thread int dispatching;
 
 typedef struct {
   void *module;
@@ -242,14 +262,38 @@ static void notify(int phase, int api, const void *function, const unsigned *dim
   inside = 0;
 }
 
+/* Calls the real API between the two callbacks; a launch API the runtime calls
+ * from inside another (outer) one is the same launch and is not reported again. */
+#define DISPATCH(api, function, dims, shared, stream, args, extra, call)                            \
+  do {                                                                                             \
+    const void *caller_ = __builtin_return_address(0);                                             \
+    int outer_ = dispatching++ == 0;                                                               \
+    if (outer_) notify(0, api, function, dims, shared, stream, args, extra, 0, caller_);           \
+    status = (call);                                                                               \
+    if (outer_) notify(1, api, function, dims, shared, stream, args, extra, status, caller_);      \
+    --dispatching;                                                                                 \
+  } while (0)
+
+static const unsigned no_dims[6];
+
 int hipLaunchKernel(const void *function, aka_dim3 grid, aka_dim3 block, void **args, size_t shared,
                     void *stream) {
   NEXT(hipLaunchKernel, int (*)(const void *, aka_dim3, aka_dim3, void **, size_t, void *));
-  const void *caller = __builtin_return_address(0);
   const unsigned dims[6] = {grid.x, grid.y, grid.z, block.x, block.y, block.z};
-  notify(0, AKA_API_LAUNCH_KERNEL, function, dims, shared, stream, args, NULL, 0, caller);
-  int status = next_hipLaunchKernel(function, grid, block, args, shared, stream);
-  notify(1, AKA_API_LAUNCH_KERNEL, function, dims, shared, stream, args, NULL, status, caller);
+  int status;
+  DISPATCH(AKA_API_LAUNCH_KERNEL, function, dims, shared, stream, args, NULL,
+           next_hipLaunchKernel(function, grid, block, args, shared, stream));
+  return status;
+}
+
+/* hipExtLaunchKernelGGL's entry point: a <<<>>>-style launch with events and flags. */
+int hipExtLaunchKernel(const void *function, aka_dim3 grid, aka_dim3 block, void **args, size_t shared,
+                       void *stream, void *start, void *stop, int flags) {
+  NEXT(hipExtLaunchKernel, int (*)(const void *, aka_dim3, aka_dim3, void **, size_t, void *, void *, void *, int));
+  const unsigned dims[6] = {grid.x, grid.y, grid.z, block.x, block.y, block.z};
+  int status;
+  DISPATCH(AKA_API_EXT_LAUNCH_KERNEL, function, dims, shared, stream, args, NULL,
+           next_hipExtLaunchKernel(function, grid, block, args, shared, stream, start, stop, flags));
   return status;
 }
 
@@ -257,11 +301,10 @@ int hipModuleLaunchKernel(void *function, unsigned gx, unsigned gy, unsigned gz,
                           unsigned bz, unsigned shared, void *stream, void **params, void **extra) {
   NEXT(hipModuleLaunchKernel, int (*)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
                                       unsigned, void *, void **, void **));
-  const void *caller = __builtin_return_address(0);
   const unsigned dims[6] = {gx, gy, gz, bx, by, bz};
-  notify(0, AKA_API_MODULE_LAUNCH, function, dims, shared, stream, params, extra, 0, caller);
-  int status = next_hipModuleLaunchKernel(function, gx, gy, gz, bx, by, bz, shared, stream, params, extra);
-  notify(1, AKA_API_MODULE_LAUNCH, function, dims, shared, stream, params, extra, status, caller);
+  int status;
+  DISPATCH(AKA_API_MODULE_LAUNCH, function, dims, shared, stream, params, extra,
+           next_hipModuleLaunchKernel(function, gx, gy, gz, bx, by, bz, shared, stream, params, extra));
   return status;
 }
 
@@ -271,12 +314,85 @@ int hipExtModuleLaunchKernel(void *function, uint32_t wx, uint32_t wy, uint32_t 
                              void *stop, uint32_t flags) {
   NEXT(hipExtModuleLaunchKernel, int (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
                                          size_t, void *, void **, void **, void *, void *, uint32_t));
-  const void *caller = __builtin_return_address(0);
   const unsigned dims[6] = {wx, wy, wz, lx, ly, lz};
-  notify(0, AKA_API_EXT_MODULE_LAUNCH, function, dims, shared, stream, params, extra, 0, caller);
-  int status =
-      next_hipExtModuleLaunchKernel(function, wx, wy, wz, lx, ly, lz, shared, stream, params, extra, start, stop,
-                                    flags);
-  notify(1, AKA_API_EXT_MODULE_LAUNCH, function, dims, shared, stream, params, extra, status, caller);
+  int status;
+  DISPATCH(AKA_API_EXT_MODULE_LAUNCH, function, dims, shared, stream, params, extra,
+           next_hipExtModuleLaunchKernel(function, wx, wy, wz, lx, ly, lz, shared, stream, params, extra, start,
+                                         stop, flags));
+  return status;
+}
+
+/* ---- dispatch APIs a launch is not recorded from ---- */
+
+int hipLaunchCooperativeKernel(const void *function, aka_dim3 grid, aka_dim3 block, void **args, unsigned shared,
+                               void *stream) {
+  NEXT(hipLaunchCooperativeKernel, int (*)(const void *, aka_dim3, aka_dim3, void **, unsigned, void *));
+  int status;
+  DISPATCH(AKA_API_COOPERATIVE, function, no_dims, 0, stream, NULL, NULL,
+           next_hipLaunchCooperativeKernel(function, grid, block, args, shared, stream));
+  return status;
+}
+
+int hipModuleLaunchCooperativeKernel(void *function, unsigned gx, unsigned gy, unsigned gz, unsigned bx,
+                                     unsigned by, unsigned bz, unsigned shared, void *stream, void **params) {
+  NEXT(hipModuleLaunchCooperativeKernel, int (*)(void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned,
+                                                 unsigned, void *, void **));
+  int status;
+  DISPATCH(AKA_API_MODULE_COOPERATIVE, function, no_dims, 0, stream, NULL, NULL,
+           next_hipModuleLaunchCooperativeKernel(function, gx, gy, gz, bx, by, bz, shared, stream, params));
+  return status;
+}
+
+int hipLaunchCooperativeKernelMultiDevice(void *list, int devices, unsigned flags) {
+  NEXT(hipLaunchCooperativeKernelMultiDevice, int (*)(void *, int, unsigned));
+  int status;
+  DISPATCH(AKA_API_COOPERATIVE_MULTI_DEVICE, NULL, no_dims, 0, NULL, NULL, NULL,
+           next_hipLaunchCooperativeKernelMultiDevice(list, devices, flags));
+  return status;
+}
+
+int hipExtLaunchMultiKernelMultiDevice(void *list, int devices, unsigned flags) {
+  NEXT(hipExtLaunchMultiKernelMultiDevice, int (*)(void *, int, unsigned));
+  int status;
+  DISPATCH(AKA_API_EXT_MULTI_KERNEL_MULTI_DEVICE, NULL, no_dims, 0, NULL, NULL, NULL,
+           next_hipExtLaunchMultiKernelMultiDevice(list, devices, flags));
+  return status;
+}
+
+int hipModuleLaunchCooperativeKernelMultiDevice(void *list, unsigned devices, unsigned flags) {
+  NEXT(hipModuleLaunchCooperativeKernelMultiDevice, int (*)(void *, unsigned, unsigned));
+  int status;
+  DISPATCH(AKA_API_MODULE_COOPERATIVE_MULTI_DEVICE, NULL, no_dims, 0, NULL, NULL, NULL,
+           next_hipModuleLaunchCooperativeKernelMultiDevice(list, devices, flags));
+  return status;
+}
+
+int hipLaunchKernelExC(const void *config, const void *function, void **args) {
+  NEXT(hipLaunchKernelExC, int (*)(const void *, const void *, void **));
+  int status;
+  DISPATCH(AKA_API_LAUNCH_KERNEL_EXC, function, no_dims, 0, NULL, NULL, NULL,
+           next_hipLaunchKernelExC(config, function, args));
+  return status;
+}
+
+int hipDrvLaunchKernelEx(const void *config, void *function, void **params, void **extra) {
+  NEXT(hipDrvLaunchKernelEx, int (*)(const void *, void *, void **, void **));
+  int status;
+  DISPATCH(AKA_API_DRV_LAUNCH_KERNEL_EX, function, no_dims, 0, NULL, NULL, NULL,
+           next_hipDrvLaunchKernelEx(config, function, params, extra));
+  return status;
+}
+
+int hipGraphLaunch(void *graph, void *stream) {
+  NEXT(hipGraphLaunch, int (*)(void *, void *));
+  int status;
+  DISPATCH(AKA_API_GRAPH_LAUNCH, NULL, no_dims, 0, stream, NULL, NULL, next_hipGraphLaunch(graph, stream));
+  return status;
+}
+
+int hipLaunchByPtr(const void *function) {
+  NEXT(hipLaunchByPtr, int (*)(const void *));
+  int status;
+  DISPATCH(AKA_API_LAUNCH_BY_PTR, function, no_dims, 0, NULL, NULL, NULL, next_hipLaunchByPtr(function));
   return status;
 }

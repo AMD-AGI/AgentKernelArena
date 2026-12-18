@@ -225,7 +225,12 @@ def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]
         if argument.kind == "pointer":
             allocation = allocations[argument.ref]
             if allocation.id not in arrays:
-                words = -(-allocation.byte_size // 4)
+                if allocation.byte_size % 4:
+                    # Rounding up to whole words would make bytes past the
+                    # allocation look valid.
+                    raise VoltaInputError(f"allocation {allocation.id} is {allocation.byte_size} bytes, not whole "
+                                          "32-bit words")
+                words = allocation.byte_size // 4
                 array = {"name": f"a{len(arrays)}", "kind": "out" if changed.get(allocation.id) else "in",
                          "dtype": "i32", "shape": [words]}
                 if array["kind"] == "in" and words <= CONTENTS_LIMIT_WORDS:
@@ -255,6 +260,11 @@ def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]
     return {"kernel": capsule.code_object.kernel_name, "grid": list(launch.grid), "block": list(launch.block),
             "dynamic_shared_bytes": launch.dynamic_smem_bytes, "arrays": list(laid_out.values()),
             "params": kernel_arguments(info, launch.grid, launch.block, launch.dynamic_smem_bytes, pointers, values)}
+
+
+def changed_allocations(capsule: ReplayCapsule) -> dict[str, bool]:
+    """Per allocation, whether the launch wrote it on the GPU (its bytes after differ from those before)."""
+    return {item.id: item.before_sha256 != item.expected_sha256 for item in capsule.allocations}
 
 
 def launch_key(code_sha256: str, config: Mapping[str, Any]) -> str:
@@ -330,5 +340,5 @@ def write_inputs(capsule: ReplayCapsule, config: Mapping[str, Any], directory: P
     return isa, path
 
 
-__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "describe",
+__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "changed_allocations", "describe",
            "kernel_arguments", "launch_config", "launch_key", "lay_out", "run", "write_inputs"]

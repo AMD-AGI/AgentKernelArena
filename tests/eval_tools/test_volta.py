@@ -120,6 +120,14 @@ def test_a_defect_a_run_stopped_at_is_located_at_its_instruction():
     assert finding.kind == "volta-global_bounds" and finding.location == "VR6@instruction 6"
 
 
+def test_a_rejection_no_rule_reads_proves_nothing():
+    # Volta rejected the launch on a check no rule maps (resource lifetime): unverified, never clean.
+    log, code = volta_log({"resource lifetime": "      LeakedResource { resource: 3 }\n"})
+    assert code == 1 and set(statuses(log, code).values()) == {"unchecked"}
+    result = judged_result(judge(read_log(log, code, ())), "k")
+    assert result.status == "inconclusive" and "VR1 unknown" in result.details
+
+
 def test_an_unknown_conclusion_proves_nothing():
     # A check no rule reads (resource lifetime) stayed undecided: Volta did not verify the launch.
     log, code = volta_log(unknown=("resource lifetime",))
@@ -211,6 +219,15 @@ def test_pointers_into_one_allocation_reach_one_array(tmp_path):
     assert config["params"][1:3] == [{"int": 0x10008}, {"int": 0}]
 
 
+def test_an_allocation_of_a_partial_word_is_not_described(tmp_path):
+    from dataclasses import replace
+
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path), verify_files=True)
+    odd = replace(capsule, allocations=tuple(replace(item, byte_size=14) for item in capsule.allocations))
+    with pytest.raises(volta_adapter.VoltaInputError, match="whole 32-bit words"):
+        volta_adapter.launch_config(odd, _info(capsule), {})
+
+
 def test_launches_are_the_same_for_volta_only_when_their_descriptions_are(tmp_path):
     capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path), verify_files=True)
     config = volta_adapter.launch_config(capsule, _info(capsule), {f"a{_DESTINATION:x}": True})
@@ -233,7 +250,7 @@ def test_a_launch_whose_arguments_disagree_with_the_kernel_is_not_described(tmp_
 
 
 def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failure: str = "",
-                     captured_sha: str | None = None):
+                     captured_sha: str | None = None, edit_config=None):
     context = v3_context(tmp_path / "workspace", "hip", "hip")
     output = Path(context.artifact_dir) / "v3-volta"
     capsule_path = recorded_copy_capsule(output)
@@ -247,14 +264,24 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
     runs = output / "volta" / directory
     runs.mkdir(parents=True)
     (runs / "volta.log").write_text(log)
-    (runs / "launch.json").write_text(json.dumps({"arrays": [{"name": "a0", "base": "0x10000", "shape": [4]}]}))
+    config = volta_adapter.launch_config(capsule, _info(capsule), volta_adapter.changed_allocations(capsule))
+    if edit_config is not None:
+        edit_config(config)
+    (runs / "launch.json").write_text(json.dumps(config))
+    (runs / "kernel.s").write_text("\t.text\n")
+
+    def digest(name: str) -> str:
+        return hashlib.sha256((runs / name).read_bytes()).hexdigest()
+
     (output / "index.json").write_text(json.dumps({"schema_version": 1, "skipped": [], "volta_version": "volta 0.1.0",
                                                    "entries": [{
         "directory": directory, "kernel_name": capsule.code_object.kernel_name,
         "capsule": capsule_path.relative_to(output).as_posix(),
         "capsule_sha256": hashlib.sha256(capsule_path.read_bytes()).hexdigest(),
         "code_object_sha256": capsule.code_object.sha256, "returncode": returncode, "failure": failure,
-        "seconds": 1.5, "log": f"volta/{directory}/volta.log", "launch_config": f"volta/{directory}/launch.json"}]}))
+        "seconds": 1.5, "log": f"volta/{directory}/volta.log", "launch_config": f"volta/{directory}/launch.json",
+        "launch_config_sha256": digest("launch.json"), "isa": f"volta/{directory}/kernel.s",
+        "isa_sha256": digest("kernel.s")}]}))
     return context
 
 
@@ -273,6 +300,20 @@ def test_volta_is_clean_only_when_every_launch_was_proved(tmp_path):
     timed_out = get_plugin("volta").parse(
         _volta_artifacts(tmp_path / "timeout", "", None, failure="timeout: volta ran 360 s"), execution())
     assert timed_out.finding == FindingStatus.INCONCLUSIVE
+
+
+def test_volta_reads_a_verdict_only_for_the_capsules_own_launch(tmp_path):
+    log, code = volta_log()
+    # A description of other geometry (another launch of the same code) is not this capsule's launch.
+    other = get_plugin("volta").parse(
+        _volta_artifacts(tmp_path / "other", log, code, edit_config=lambda config: config.update(grid=[1, 1, 1])),
+        execution())
+    assert other.finding == FindingStatus.INCONCLUSIVE and "not the capsule's launch" in other.summary
+    # A file changed after the analysis is not evidence either.
+    context = _volta_artifacts(tmp_path / "changed", log, code)
+    (next((Path(context.artifact_dir) / "v3-volta" / "volta").iterdir()) / "kernel.s").write_text("changed\n")
+    changed = get_plugin("volta").parse(context, execution())
+    assert changed.finding == FindingStatus.INCONCLUSIVE and "the analysed isa changed" in changed.summary
 
 
 def test_volta_ignores_an_analysis_of_a_code_object_that_was_not_captured(tmp_path):

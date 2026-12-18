@@ -106,13 +106,14 @@ def _capture(args, output: Path) -> tuple[dict | None, str | None]:
         env["AKA_LAUNCH_RECORDER"] = str(library)
     else:
         (output / "launch-recorder.log").write_text(problem, encoding="utf-8")
+    timeout = max(1.0, min(args.capture_timeout, args.deadline - time.monotonic()))
     returncode, stdout, stderr = run_bounded(
         [args.python, "-m", "_aka_eval.evaluate", args.role, "sanitize", "capture"],
-        cwd=args.workspace, env=env, timeout=args.capture_timeout)
+        cwd=args.workspace, env=env, timeout=timeout)
     (output / "capture.stdout.log").write_text(stdout, encoding="utf-8")
     (output / "capture.stderr.log").write_text(stderr, encoding="utf-8")
     if returncode is None:
-        return None, f"capture failed: timed out after {args.capture_timeout:.0f} s"
+        return None, f"capture failed: timed out after {timeout:.0f} s"
     report = None
     for line in stdout.splitlines():
         if line.startswith("ARENA_EVAL_RESULT="):
@@ -164,7 +165,7 @@ def _waitcheck(args, output: Path, manifest: dict) -> list[dict]:
                  "--capi-wrapper", str(args.capi_wrapper), "--code-object", str(code_object),
                  "--expected-sha256", item["sha256"], "--target", args.target,
                  "--expected-kernel", str(record["kernel_name"]), "--kernel-entry", str(record["kernel_entry"])],
-                timeout=args.kernel_timeout)
+                timeout=max(1.0, min(args.kernel_timeout, args.deadline - time.monotonic())))
             log.write_text(stdout + ("\n" + stderr if stderr else ""), encoding="utf-8")
             entries.append({"code_object": item["code_object"], "code_object_sha256": item["sha256"],
                             "kernel_name": record["kernel_name"], "kernel_entry": record["kernel_entry"],
@@ -221,7 +222,7 @@ def _rocjitsu(args, output: Path, manifest: dict) -> list[dict]:
             entries.append({**entry, "error": f"capsule: {type(error).__name__}: {error}"[:2000]})
             continue
         remaining = args.deadline - time.monotonic()
-        if remaining < 30:
+        if remaining < 5:
             entries.append({**entry, "error": "not analysed: the tool's deadline was reached"})
             continue
         replay_dir = output / "replay" / launch["directory"]
@@ -266,9 +267,7 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         try:
             data = capsule.resolve(capsule.code_object.path).read_bytes()
             info = codeobject.kernels(data)[capsule.code_object.kernel_name]
-            record = json.loads((capsule_path.parent / "launch.json").read_text(encoding="utf-8"))
-            changed = {item["id"]: bool(item.get("changed", True)) for item in record.get("allocations", [])}
-            description = volta.launch_config(capsule, info, changed)
+            description = volta.launch_config(capsule, info, volta.changed_allocations(capsule))
         except Exception as error:
             entries.append({**entry, "error": f"volta input: {type(error).__name__}: {error}"[:2000]})
             continue
@@ -299,6 +298,7 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
                         "returncode": run.returncode, "failure": run.failure, "memory_bytes": run.memory_bytes,
                         "seconds": round(run.seconds, 3), "log": log.relative_to(output).as_posix(),
                         "launch_config": config.relative_to(output).as_posix(),
+                        "launch_config_sha256": _sha256(config), "isa": isa.relative_to(output).as_posix(),
                         "isa_sha256": _sha256(isa)})
     return entries
 
@@ -323,13 +323,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--volta", type=Path)
     parser.add_argument("--analysis-budget", type=float, default=900)
     parser.add_argument("--tool-timeout", type=float, default=0,
-                        help="the plugin's deadline for this whole run; analysis stops 60 s before it")
+                        help="the plugin's deadline for this whole run; analysis stops a reserve (a quarter of "
+                        "it, at most 60 s) before it")
     parser.add_argument("--max-launches", type=int, default=8)
     parser.add_argument("--cpu-seconds", type=int, default=120)
     parser.add_argument("--rocm-version", default="10.0.0")
     parser.add_argument("--framework-version", default="unknown")
     args = parser.parse_args(argv)
-    args.deadline = time.monotonic() + args.tool_timeout - 60 if args.tool_timeout else float("inf")
+    # The plugin's deadline less a reserve for writing the index (a quarter of
+    # a short timeout, at most a minute); every stage gets what remains.
+    args.deadline = (time.monotonic() + args.tool_timeout - min(60.0, args.tool_timeout / 4) if args.tool_timeout
+                     else float("inf"))
     output = args.output_dir
     output.mkdir(parents=True, exist_ok=True)
     index = {"schema_version": INDEX_SCHEMA, "tool": args.tool, "role": args.role, "entries": [], "skipped": []}

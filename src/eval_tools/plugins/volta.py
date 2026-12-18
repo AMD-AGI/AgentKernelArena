@@ -32,6 +32,7 @@ is not out of bounds here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -72,6 +73,8 @@ _LANES_WRITE_ONE_WORD = re.compile(
 _EPOCH = re.compile(r"EpochViolation \{ barrier: SyncObjectId\((\d+)\), generation: GenerationId\((\d+)\),"
                     r" next: GenerationId\((\d+)\)")
 _EXIT_CODES = {"VERIFIED": 0, "REJECTED": 1, "UNKNOWN": 2}
+# The checks a rule reads; a failure of any other check leaves every rule unproved.
+_RULE_CHECKS = frozenset({"memory-conflict freedom", "barrier epochs (named barriers)"})
 WAW_UNVERIFIED = "waw-unverified: Volta cannot compare concurrent write values or read liveness"
 
 
@@ -245,11 +248,15 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
         vr5,
         _abort_rule(run, 6, names[5], global_defect),
     )
-    if run.conclusion == "UNKNOWN":
-        # Volta did not finish verifying the launch (a check it could not
-        # decide, possibly one no rule reads): nothing it left is proved.
-        verdicts = tuple(Verdict(item.rule, item.number, "unchecked", "unknown: volta concluded UNKNOWN")
-                         if item.status == "proved" else item for item in verdicts)
+    unread = sorted(name for name, check in run.checks.items()
+                    if check.status != "PASS" and name not in _RULE_CHECKS)
+    if run.conclusion == "UNKNOWN" or unread:
+        # Volta did not verify the launch: a check it could not decide, or one
+        # no rule reads (resource lifetime) that failed. A rule's own
+        # rejection stands; nothing else is proved.
+        why = f"unknown: volta concluded {run.conclusion}" + (f" ({', '.join(unread)})" if unread else "")
+        verdicts = tuple(Verdict(item.rule, item.number, "unchecked", why) if item.status == "proved" else item
+                         for item in verdicts)
     return verdicts
 
 
@@ -294,6 +301,31 @@ def _arrays(config: dict) -> tuple[tuple[int, int], ...]:
         base = int(str(array["base"]), 16)
         extents.append((base, base + 4 * int(array["shape"][0])))
     return tuple(extents)
+
+
+def _input_mismatch(output: Path, entry: dict, capsule: ReplayCapsule) -> str:
+    """Why the analysed files are not the capsule's launch, or an empty string when they are.
+
+    The capsule, the assembly and the launch description must be the files the
+    entry point analysed (their digests), and the description must be the one
+    the capsule's launch gives (recomputed here), so a verdict is never read
+    for another launch of the same code.
+    """
+    from src.tools.arena_eval import codeobject
+
+    from ..adapters import volta as volta_adapter
+
+    for name, digest in (("capsule", "capsule_sha256"), ("isa", "isa_sha256"), ("launch_config", "launch_config_sha256")):
+        if not entry.get(name) or not entry.get(digest):
+            return f"the entry does not record the analysed {name}"
+        if hashlib.sha256((output / entry[name]).read_bytes()).hexdigest() != entry[digest]:
+            return f"the analysed {name} changed"
+    code = capsule.resolve(capsule.code_object.path).read_bytes()
+    info = codeobject.kernels(code)[capsule.code_object.kernel_name]
+    expected = volta_adapter.launch_config(capsule, info, volta_adapter.changed_allocations(capsule))
+    if json.loads((output / entry["launch_config"]).read_text(encoding="utf-8")) != expected:
+        return "the analysed launch description is not the capsule's launch"
+    return ""
 
 
 # ---------------------------------------------------------------- plugin
@@ -349,6 +381,10 @@ class VoltaPlugin:
                 continue
             seconds += float(entry.get("seconds") or 0)
             try:
+                problem = _input_mismatch(output, entry, capsule)
+                if problem:
+                    unverified.append(f"{entry['directory']}: {problem}")
+                    continue
                 config = json.loads((output / entry["launch_config"]).read_text(encoding="utf-8"))
                 log = (output / entry["log"]).read_text(encoding="utf-8", errors="replace")
                 run = read_log(log, entry.get("returncode"), _arrays(config), str(entry.get("failure") or ""))
