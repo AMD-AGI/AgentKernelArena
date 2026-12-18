@@ -121,7 +121,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   global address in either is named by its array and the offset into it,
   since absolute addresses move with the allocation layout (one outside
   every array is masked); each distinct conflict or epoch witness is a
-  finding of its own, and so is a deadlock the run stopped at. One with neither (a page fault, an
+  finding of its own, and so is a deadlock the run stopped at when Volta names
+  where the threads are blocked (a deadlock reported only as a count of
+  blocked threads leaves VR2 unverified, since any two such deadlocks would
+  match). One with neither (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the
@@ -196,7 +199,14 @@ default per-tool deadline is 1200 seconds.
   not kept: a kernel whose path depends on them could take another path that
   still writes the same bytes (a known limit). The replay marker must name the
   digest of the capsule replayed. Tensor-descriptor arguments and
-  non-zero global scratch cannot be lowered yet. A HIP-runtime launch is not
+  non-zero global scratch cannot be lowered yet. Replay relocates a launch's
+  arguments, not the contents of its memory, so a launch (Triton or HIP) is
+  not recorded when the memory it reaches holds, in an aligned 8-byte word,
+  an address inside one of its allocations or a caching-allocator block (an
+  array of pointers, a descriptor, or stale contents of an output buffer that
+  happen to hold one); an address of memory outside both (a raw `hipMalloc`)
+  is not looked for, and a replay that follows one does not reproduce the
+  GPU's outputs, so it attests nothing. A HIP-runtime launch is not
   recorded when its code object was loaded before recording began, when a
   by-value argument holds, at any byte offset, an address of memory the
   runtime allocated, pinned or registered (it cannot be relocated for

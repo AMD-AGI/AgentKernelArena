@@ -107,6 +107,25 @@ def _codeobject():
     return codeobject
 
 
+def captured_file(launch_dir: Path, name: object, byte_size: int | None = None) -> Path:
+    """A file a launch record names: a regular file inside the launch directory, of its recorded size."""
+    relative = Path(str(name))
+    if not str(name) or relative.is_absolute() or ".." in relative.parts:
+        raise CapsuleValidationError(f"the record names {name!r}, which is not inside its launch directory")
+    path = launch_dir / relative
+    root = launch_dir.resolve()
+    for parent in (path, *path.parents):
+        if parent == launch_dir:
+            break
+        if parent.is_symlink():
+            raise CapsuleValidationError(f"the record's {name} is a symbolic link")
+    if not path.resolve().is_relative_to(root) or not path.is_file():
+        raise CapsuleValidationError(f"the record's {name} is not a regular file in its launch directory")
+    if byte_size is not None and path.stat().st_size != byte_size:
+        raise CapsuleValidationError(f"the record's {name} holds {path.stat().st_size} bytes, not {byte_size}")
+    return path
+
+
 def captured_allocations(launch_dir: Path, record: Mapping[str, Any],
                          referenced: set[str]) -> tuple[AllocationSpec, ...]:
     """The capsule's allocations for a launch record: those its arguments reach, with their blobs' hashes."""
@@ -114,10 +133,11 @@ def captured_allocations(launch_dir: Path, record: Mapping[str, Any],
     for item in record["allocations"]:
         if item["id"] not in referenced:
             continue
-        before = launch_dir / item["before_blob"]
-        expected = launch_dir / item["expected_blob"]
+        size = int(item["byte_size"])
+        before = captured_file(launch_dir, item["before_blob"], size)
+        expected = captured_file(launch_dir, item["expected_blob"], size)
         allocations.append(AllocationSpec(
-            id=item["id"], byte_size=int(item["byte_size"]), before_blob=item["before_blob"],
+            id=item["id"], byte_size=size, before_blob=item["before_blob"],
             before_sha256=_sha256(before), expected_blob=item["expected_blob"],
             expected_sha256=_sha256(expected), alignment=256))
     if not allocations:
@@ -178,8 +198,7 @@ def build_capsule(
         return _build_hip_launch_capsule(launch_dir, record, manifest=manifest, task_id=task_id,
                                          image_digest=image_digest, rocm_version=rocm_version,
                                          framework_version=framework_version, gpu_arch=gpu_arch)
-    hsaco = launch_dir / record["hsaco"]
-    data = hsaco.read_bytes()
+    data = captured_file(launch_dir, record["hsaco"]).read_bytes()
     if hashlib.sha256(data).hexdigest() != record["hsaco_sha256"]:
         raise CapsuleValidationError("captured HSACO hash does not match its record")
     code_object_version, xnack = code_object_target(data)
@@ -219,8 +238,7 @@ def build_capsule(
 def _build_hip_launch_capsule(launch_dir: Path, record: Mapping[str, Any], *, manifest: Mapping[str, Any],
                               task_id: str, image_digest: str, rocm_version: str, framework_version: str,
                               gpu_arch: str) -> Path:
-    path = launch_dir / record["code_object"]
-    data = path.read_bytes()
+    data = captured_file(launch_dir, record["code_object"]).read_bytes()
     if hashlib.sha256(data).hexdigest() != record["code_object_sha256"]:
         raise CapsuleValidationError("captured code object hash does not match its record")
     code_object_version, xnack = code_object_target(data)
@@ -257,5 +275,5 @@ def launch_code_object_sha256(launch: Mapping[str, Any]) -> str:
 
 
 __all__ = ["ADAPTERS", "CAPTURE_SCHEMA", "HIP_RUNTIME_RECORDER", "build_capsule", "captured_allocations",
-           "code_object_target", "hip_launch_abi", "launch_code_object_sha256", "load_manifest",
+           "captured_file", "code_object_target", "hip_launch_abi", "launch_code_object_sha256", "load_manifest",
            "triton_launch_abi"]

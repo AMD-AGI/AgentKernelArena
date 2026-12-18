@@ -864,6 +864,14 @@ class _Capture:
             return run()
         torch.cuda.synchronize()
         before = {key: self._bytes(storage, nbytes) for key, (_, nbytes, storage) in storages.items()}
+        from . import launch_capture
+
+        held = launch_capture.embedded_address(
+            before, [(base, base + nbytes) for base, nbytes, _ in storages.values()]
+            + [(base, base + size) for base, _, size in launch_capture.allocator_blocks(torch.cuda.memory_snapshot())])
+        if held:
+            self.skipped.append(f"{function}: {held}, which replay does not relocate")
+            return run()
         kernel = run()
         torch.cuda.synchronize()
         if kernel is None or not hasattr(kernel, "asm"):

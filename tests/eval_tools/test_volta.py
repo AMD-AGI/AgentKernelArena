@@ -136,13 +136,16 @@ def test_lanes_of_one_store_writing_one_word_are_unverified_not_a_finding():
     assert result.status == "inconclusive" and "VR1 waw-unverified" in result.details
 
 
-def test_a_barrier_epoch_violation_or_a_deadlock_rejects_vr2():
+def test_a_barrier_epoch_violation_rejects_vr2_and_a_bare_deadlock_leaves_it_unverified():
     log, code = volta_log({"barrier epochs (named barriers)": _EPOCH})
     verdicts = {verdict.rule: verdict for verdict in judge(read_log(log, code, ()))}
     assert verdicts["barrier_epoch"].status == "rejected"
     assert verdicts["barrier_epoch"].detail.startswith("generation 0 of barrier 0 is not separated from generation 1")
+    # "2 blocked thread(s)" names no barrier or instruction: another deadlock would match it.
     log, code = volta_log(deadlock=True)
-    assert statuses(log, code)["barrier_epoch"] == "rejected"
+    assert statuses(log, code)["barrier_epoch"] == "unchecked"
+    sited = log.replace("2 blocked thread(s)", "2 blocked thread(s) at barrier 0, instruction 12")
+    assert statuses(sited, code)["barrier_epoch"] == "rejected"
 
 
 @pytest.mark.parametrize("abort,rule", [
@@ -271,8 +274,9 @@ def test_a_witness_line_is_counted_from_the_kernels_label():
     assert "line 448: ds_write_b32" in far.metadata["detail"]  # the detail keeps the analysed assembly's line
 
 
-def test_a_deadlock_is_a_finding_next_to_the_epoch_witnesses():
+def test_a_deadlock_at_a_named_site_is_a_finding_next_to_the_epoch_witnesses():
     log, code = volta_log({"barrier epochs (named barriers)": _EPOCH}, deadlock=True)
+    log = log.replace("2 blocked thread(s)", "2 blocked thread(s) at barrier 0, instruction 12")
     locations = [item.location for item in judged_result(judge(read_log(log, code, ())), "k").findings
                  if item.kind == "volta-barrier_epoch"]
     # A baseline with only the epoch violation does not excuse the deadlock.

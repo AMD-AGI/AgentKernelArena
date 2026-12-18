@@ -704,6 +704,25 @@ def test_a_changed_captured_hsaco_is_rejected(tmp_path):
         build_capsule(directory, manifest={}, task_id="t", image_digest="d", rocm_version="r", framework_version="f")
 
 
+@pytest.mark.parametrize("change, message", [
+    (lambda d, r: r["allocations"][0].update(before_blob="../outside.bin"), "not inside its launch directory"),
+    (lambda d, r: r["allocations"][0].update(before_blob=str(d / "a1.before.bin")), "not inside its launch directory"),
+    (lambda d, r: (d / "a1.after.bin").write_bytes(bytes(8)), "holds 8 bytes, not 16"),
+    (lambda d, r: ((d / "a1.before.bin").unlink(), (d / "a1.before.bin").symlink_to(d / "a2.before.bin")),
+     "symbolic link"),
+    (lambda d, r: r.update(hsaco="."), "not a regular file"),
+    (lambda d, r: ((d / "blobs").mkdir(), r.update(hsaco="blobs")), "not a regular file"),
+])
+def test_a_record_naming_a_file_outside_its_launch_or_of_another_size_is_rejected(tmp_path, change, message):
+    directory = _launch_dir(tmp_path)
+    (tmp_path / "outside.bin").write_bytes(bytes(16))
+    record = json.loads((directory / "launch.json").read_text())
+    change(directory, record)
+    (directory / "launch.json").write_text(json.dumps(record))
+    with pytest.raises(CapsuleValidationError, match=message):
+        build_capsule(directory, manifest={}, task_id="t", image_digest="d", rocm_version="r", framework_version="f")
+
+
 _RACE_REPORT = ("RACE kernel=copy_kernel symbol=copy_kernel dispatch=3 type=LDS access=read reg=508 wave=0 lane=0 "
                 "wg=0,0,0 conflict=unknown\n  write ds_write_b32\nEND_RACE\n")
 

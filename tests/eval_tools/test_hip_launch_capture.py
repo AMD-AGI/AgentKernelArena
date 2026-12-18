@@ -414,6 +414,64 @@ def test_by_value_words_that_are_no_pointer_are_recorded(tmp_path):
     assert recorder.skipped == [] and len(recorder.launches) == 1
 
 
+def test_a_buffer_holding_a_device_address_is_not_recorded(tmp_path):
+    table = 0x7F0000300000  # a tensor the launch does not name, live in the caching allocator
+    for holder, address in ((_SOURCE, _DESTINATION + 4), (_DESTINATION, table + 16)):
+        memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16), table: bytearray(64)}
+        struct.pack_into("<Q", memory[holder], 8, address)
+        recorder = _FakeRecorder(tmp_path / f"{holder:x}", memory)
+        recorder.active = True
+        ran = []
+        recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, _copy_buffer(),
+                          lambda: ran.append(True))
+        assert ran == [True] and recorder.launches == []
+        assert f"a{holder:x} holds the device address 0x{address:x} at byte 8" in recorder.skipped[0]
+
+
+def test_buffer_words_that_are_no_device_address_are_recorded(tmp_path):
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    # Two floats 1.0, and the address just past the destination's block.
+    struct.pack_into("<QQ", memory[_SOURCE], 0, 0x3F8000003F800000, _DESTINATION + 16)
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    assert recorder.skipped == [] and len(recorder.launches) == 1
+
+
+def test_an_address_in_a_block_past_the_allocation_inside_it_is_found():
+    from src.tools.arena_eval.launch_capture import embedded_address
+
+    block, word = (0x7F0000100000, 0x7F0000101000), 0x7F0000100800
+    data = {"a": bytes(8) + struct.pack("<Q", word)}
+    # The allocation lies inside the block and ends before the word.
+    assert embedded_address(data, [(0x7F0000100000, 0x7F0000100010), block]) == (
+        f"a holds the device address 0x{word:x} at byte 8")
+    assert embedded_address(data, [(0x7F0000100000, 0x7F0000100010)]) == ""
+    assert embedded_address({"a": struct.pack("<Q", word)[:7]}, [block]) == ""   # no whole word
+
+
+def test_a_triton_launch_whose_tensor_holds_another_tensors_address_is_not_recorded(tmp_path, monkeypatch):
+    import inspect
+    from types import SimpleNamespace
+
+    import torch
+
+    from src.tools.arena_eval.sanitize import _Capture
+
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(torch.cuda, "memory_snapshot", lambda: [])
+    values = torch.arange(8, dtype=torch.float32)
+    table = torch.tensor([0, values.data_ptr() + 4], dtype=torch.int64)   # an array of pointers
+    capture = _Capture(tmp_path)
+    capture.active = True
+    jit = SimpleNamespace(__name__="gather", signature=inspect.signature(lambda table, values: None))
+    kernel = SimpleNamespace(name="gather_kernel", asm={"hsaco": b"\x7fELF gather"})
+    assert capture.record(jit, (table, values), {}, (1,), lambda: kernel) is kernel
+    assert capture.launches == []
+    assert capture.skipped == [f"gather: a{table.untyped_storage().data_ptr():x} holds the device address "
+                               f"0x{values.data_ptr() + 4:x} at byte 8, which replay does not relocate"]
+
+
 def test_recording_limits_skip_launches_but_never_the_launch(tmp_path):
     memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
     recorder = _FakeRecorder(tmp_path, memory, max_bytes=16)

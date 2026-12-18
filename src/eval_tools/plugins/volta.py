@@ -234,7 +234,11 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
         stopped = run.abort if re.search(r": LDS race at ", run.abort) and not _LANES_WRITE_ONE_WORD.search(run.abort) \
             else ""
     else:
-        stopped = run.deadlock
+        # Volta reports a deadlock by its count of blocked threads only: with
+        # no barrier or instruction to name, two different deadlocks would
+        # match each other (across layouts and against the baseline), so a
+        # deadlock alone leaves the rule unverified rather than rejected.
+        stopped = run.deadlock if _DEADLOCK_SITE.search(run.deadlock) else ""
     also = (Verdict(rule, number, "rejected", stopped),) if stopped else ()
     status, witness = "", ""
     if check.status == "FAIL":
@@ -323,6 +327,9 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
                          for item in verdicts)
     return _with_kernel_lines(_with_array_sites(verdicts, run.arrays), run.kernel_line)
 
+
+# A deadlock report that names where the threads are blocked.
+_DEADLOCK_SITE = re.compile(r"\b(?:instruction|barrier|line) \d+")
 
 # A global address in an abort ("4-byte read at 0x...") or a conflict ("at Global 0x...").
 _GLOBAL_ACCESS = re.compile(r"(\d+-byte (?:read|write) at |\bGlobal )0x([0-9a-fA-F]+)")

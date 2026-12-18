@@ -140,6 +140,41 @@ def allocator_blocks(snapshot: list[dict]) -> list[tuple[int, int, int]]:
     return sorted(blocks)
 
 
+def embedded_address(snapshots: dict[str, bytes], extents) -> str:
+    """Name the first aligned 8-byte word of a snapshot that is an address inside ``extents``; "" when none is.
+
+    ``extents`` are (start, end) device ranges: the launch's allocations and
+    the caching allocator's blocks. A buffer holding such an address (an
+    array of pointers, a descriptor) would send the replay to the captured
+    process's memory, since replay relocates arguments, not memory contents.
+    """
+    import numpy as np
+
+    spans: list[list[int]] = []
+    for start, end in sorted((int(start), int(end)) for start, end in extents if end > start):
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    if not spans:
+        return ""
+    starts = np.array([start for start, _ in spans], dtype=np.uint64)
+    ends = np.array([end for _, end in spans], dtype=np.uint64)
+    low, high = np.uint64(max(spans[0][0], _LOWEST_MAPPED_ADDRESS)), np.uint64(spans[-1][1])
+    for key, data in snapshots.items():
+        words = np.frombuffer(data, dtype="<u8", count=len(data) // 8)
+        near = np.flatnonzero((words >= low) & (words < high))
+        if not near.size:
+            continue
+        values = words[near]
+        slot = np.searchsorted(starts, values, side="right") - 1
+        inside = np.flatnonzero((slot >= 0) & (values < ends[np.maximum(slot, 0)]))
+        if inside.size:
+            at = int(near[inside[0]])
+            return f"{key} holds the device address 0x{int(words[at]):x} at byte {8 * at}"
+    return ""
+
+
 class LaunchRecorder:
     """Records the role's HIP-runtime launches during one call."""
 
@@ -337,6 +372,10 @@ class LaunchRecorder:
             raise CaptureSkip(f"memory limit {self.max_bytes} bytes")
         self._sync()
         before = {key: self._read(base, size) for key, (base, size) in allocations.items()}
+        held = embedded_address(before, [(base, base + size) for base, size in allocations.values()]
+                                + [(base, base + size) for base, _, size in blocks])
+        if held:
+            raise CaptureSkip(f"{info.name}: {held}, which replay does not relocate")
         return {"api": api, "data": data, "info": info, "dims": dims, "shared": shared, "arguments": arguments,
                 "allocations": allocations, "before": before, "total": total}
 
