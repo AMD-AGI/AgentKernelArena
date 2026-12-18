@@ -83,7 +83,9 @@ on their own runtime image. The quality loop gates a candidate on
 `pass_tool_gate` like scoring does; it promotes a candidate to baseline only
 when every gate tool that can check the candidate's language ran to completion
 without a finding the old baseline does not share, so a timeout, tool error or
-missing runtime blocks promotion (an inconclusive result does not). The
+missing runtime blocks promotion (an inconclusive result does not). Volta
+counts as timed out when no launch has a verdict because its analysis ran out
+of time. The
 default tools do not run on a multi-GPU task (a contract with `world_size`
 above 1): each lane calls the operator in one process on one GPU, so every tool
 records the task as `unsupported`. To add
@@ -207,7 +209,10 @@ default per-tool deadline is 1200 seconds.
   not kept: a kernel whose path depends on them could take another path that
   still writes the same bytes (a known limit). The replay marker must name the
   digest of the capsule replayed. Tensor-descriptor arguments and
-  non-zero global scratch cannot be lowered yet. Replay relocates a launch's
+  non-zero global scratch cannot be lowered yet. A Triton BF16 scalar is
+  passed as the bits Triton's launcher gives it (the upper half of its fp32
+  value); a value BF16 does not represent exactly leaves the launch
+  unverified, since launchers that truncate and ones that round differ on it. Replay relocates a launch's
   arguments, not the contents of its memory, so a launch (Triton or HIP) is
   not recorded when the memory it reaches holds, in an 8-byte word at any
   4-byte boundary,
@@ -886,8 +891,10 @@ current tool invocation and the same resolved path is used for the injected
 environment variable, metadata, and parser. Relative paths are recommended;
 an absolute path is accepted only when it resolves below that invocation
 directory. Native HIP rocJITsu applies the same containment rule to
-`race_report` and requires the report filename to remain `race.log`. AOT replay
-does not accept a task-configured race-report path.
+`race_report` and requires the report filename to remain `race.log`; the sidecar
+writes each run's rocJITsu configuration with its file sink in that report's
+directory, as the schema-v3 replays do.
+AOT replay does not accept a task-configured race-report path.
 
 For tasks with an execution config, evidence includes every declared candidate path, protected task
 input, and directly referenced local command input. Use

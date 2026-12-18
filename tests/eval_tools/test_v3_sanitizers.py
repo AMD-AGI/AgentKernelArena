@@ -697,6 +697,27 @@ def test_a_captured_launch_becomes_a_validated_replay_capsule(tmp_path):
     assert capsule.target.code_object_version == 5 and capsule.target.xnack is False
 
 
+@pytest.mark.parametrize("value, payload", [(1.5, 0x3FC0), (2, 0x4000), (-0.0, 0x8000), (0.1, None), (1e40, None)])
+def test_a_triton_bf16_scalar_becomes_the_payload_the_kernel_receives(tmp_path, value, payload):
+    from src.eval_tools.adapters.native_launcher import _scalar_bytes
+
+    directory = _launch_dir(tmp_path)
+    path = directory / "launch.json"
+    record = json.loads(path.read_text())
+    record["signature"]["n"] = "bf16"
+    record["arguments"][2]["value"] = value
+    path.write_text(json.dumps(record))
+    build = lambda: build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"}, task_id="t",
+                                  image_digest="sha256:image", rocm_version="10.0.0", framework_version="3.8.0")
+    if payload is None:
+        # A value bf16 does not represent exactly: truncating and rounding launchers disagree on its bits.
+        with pytest.raises(CapsuleValidationError, match="bf16"):
+            build()
+        return
+    (scalar,) = [arg for arg in ReplayCapsule.load(build(), verify_files=True).abi if arg.kind == "scalar"]
+    assert _scalar_bytes(scalar) == payload.to_bytes(2, "little")
+
+
 def test_a_changed_captured_hsaco_is_rejected(tmp_path):
     directory = _launch_dir(tmp_path)
     (directory / "copy_kernel.hsaco").write_bytes(_hsaco(abi_version=4))

@@ -13,7 +13,7 @@ import pytest
 from src.eval_tools.adapters import volta as volta_adapter
 from src.eval_tools.adapters.aka_v3_capsules import build_capsule
 from src.eval_tools.adapters.replay_capsule import ReplayCapsule
-from src.eval_tools.contracts import CapabilityCheck, CapabilityState, FindingStatus
+from src.eval_tools.contracts import CapabilityCheck, CapabilityState, ExecutionStatus, FindingStatus
 from src.eval_tools.plugins import get_plugin
 from src.eval_tools.plugins import volta as volta_plugin
 from src.eval_tools.plugins.volta import VoltaLog, VoltaLogError, judge, judged_result, kernel_line, read_log
@@ -718,6 +718,19 @@ def test_volta_is_clean_only_when_every_launch_was_proved(tmp_path):
     timed_out = get_plugin("volta").parse(
         _volta_artifacts(tmp_path / "timeout", "", None, failure="timeout: volta ran 360 s"), execution())
     assert timed_out.finding == FindingStatus.INCONCLUSIVE
+    # No launch has a verdict because Volta ran out of time: the tool timed out,
+    # which blocks a baseline promotion (a completed inconclusive analysis does not).
+    assert timed_out.execution == ExecutionStatus.TIMEOUT and timed_out.metadata["timed_out_launches"] == 1
+    from agents.quality_loop.orchestrator import tool_evidence_allows_promotion
+
+    plan = {"plan": {"tools": [{"tool": "volta", "role": "gate"}]}}
+    state = {"capability": {"effective": {"state": "ready"}}}
+    assert not tool_evidence_allows_promotion(
+        {"tool_evaluation": {**plan, "tools": {"volta": {**state, "result": timed_out.to_dict()}}}})
+    # A launch Volta could not describe is unverified without a timeout.
+    other = get_plugin("volta").parse(
+        _volta_artifacts(tmp_path / "other", "", None, failure="report: volta wrote more than 4096 bytes"), execution())
+    assert other.finding == FindingStatus.INCONCLUSIVE and other.execution == ExecutionStatus.COMPLETED
 
 
 def _repeat_launch(context, *, entry: dict | None) -> None:

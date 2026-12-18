@@ -45,6 +45,22 @@ _SIDECAR_REPLAY_ENTRYPOINT = (
     "/opt/aka-eval-tools/src/eval_tools/adapters/rocjitsu_replay_entrypoint.py"
 )
 _SIDECAR_HIPCC = "/opt/rocm/bin/hipcc"
+# A task's own launcher under rocJITsu: the sidecar writes the run's config
+# (the image's race settings with a file sink in the run's report directory,
+# as the schema-v3 replays configure it; the image's config names no sink)
+# and runs rocJITsu with it. Arguments: base config, race.log path, binary, "--",
+# the launcher command.
+_NATIVE_RUN = (
+    "import json, os, sys\n"
+    "sys.path.insert(0, os.environ.get('AKA_EVAL_TOOL_FRAMEWORK_ROOT') or '/opt/aka-eval-tools')\n"
+    "from pathlib import Path\n"
+    "from src.eval_tools.adapters.aka_v3_entrypoint import race_config\n"
+    "base, report, binary, separator, *launcher = sys.argv[1:]\n"
+    "assert separator == '--' and launcher, 'usage: BASE REPORT BINARY -- LAUNCHER...'\n"
+    "config = Path(report).parent / 'rocjitsu-config.json'\n"
+    "config.write_text(json.dumps(race_config(Path(base), Path(report).parent), indent=1), encoding='utf-8')\n"
+    "os.execv(binary, [binary, '--config', str(config), '--', *launcher])\n"
+)
 
 
 def _expected_aot_adapter(context: ToolContext) -> str | None:
@@ -258,7 +274,8 @@ class RocJitsuPlugin:
             )
         else:
             launcher = command_from_context(context, "launcher", "command")
-            command = (str(binary), "--config", str(config), "--", *launcher)
+            command = (_SIDECAR_PYTHON, "-I", "-c", _NATIVE_RUN, str(config), str(report_path), str(binary), "--",
+                       *launcher)
             metadata["expected_kernel"] = context.options.get("expected_kernel")
         env = {
             **dict(context.env),

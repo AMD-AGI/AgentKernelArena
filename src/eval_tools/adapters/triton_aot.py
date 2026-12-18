@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
@@ -46,6 +47,24 @@ class TritonAotArtifact:
     scratch: ScratchSpec
 
 
+def bf16_payload(value: Any, index: int) -> int:
+    """The 16 bits Triton's AMD launcher passes for a BF16 scalar given as a Python number.
+
+    The launcher rounds the number to fp32 and keeps its upper 16 bits. Only a
+    value BF16 represents exactly is encoded: for any other, a launcher that
+    truncates and one that rounds pass different bits, so the launch is not
+    described. A task-supplied capsule gives the payload itself.
+    """
+    try:
+        bits = struct.unpack("<I", struct.pack("<f", float(value)))[0]
+    except (OverflowError, TypeError, ValueError) as error:
+        raise CapsuleValidationError(f"Triton bf16 scalar argument {index} cannot be encoded: {error}") from error
+    if bits & 0xFFFF:
+        raise CapsuleValidationError(f"Triton bf16 scalar argument {index} is {value!r}, which bf16 does not "
+                                     "represent exactly")
+    return bits >> 16
+
+
 def build_triton_abi(
     signature: Mapping[int, str],
     *,
@@ -82,7 +101,10 @@ def build_triton_abi(
             raise CapsuleValidationError(f"unsupported Triton ABI type {raw_type!r}")
         if index not in scalar_values:
             raise CapsuleValidationError(f"Triton scalar argument {index} has no captured value")
-        result.append(AbiArgument(abi_index, f"arg{index}", "scalar", scalar[0], scalar[1], value=scalar_values[index]))
+        value = scalar_values[index]
+        if scalar[0] == "bf16":  # the launcher's payload, which the capsule gives (a Python number has no bf16 type)
+            value = bf16_payload(value, index)
+        result.append(AbiArgument(abi_index, f"arg{index}", "scalar", scalar[0], scalar[1], value=value))
 
     # AMD's generated launcher appends these even when the kernel does not use
     # scratch.  Omitting them shifts the kernarg layout and corrupts replay.
