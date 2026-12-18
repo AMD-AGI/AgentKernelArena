@@ -123,7 +123,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   nor does one that names the current access but not the conflicting one.
   A Volta
   location is its rule, VR1 to VR6, and its site: the instruction the run
-  stopped at, in which wave, with what it did there (the register and lane of a pending
+  stopped at (by its position in the kernel, not its text: a candidate
+  instruction at the same position that does the same thing to the same
+  register or offset matches a baseline abort there, a known limit), in
+  which wave, with what it did there (the register and lane of a pending
   read, the LDS offset), or the witness, whose lines are counted from the
   kernel's label so code added before the kernel does not move them. A
   global address in either is named by its array and the offset into it,
@@ -222,7 +225,8 @@ default per-tool deadline is 1200 seconds.
   unverified, since launchers that truncate and ones that round differ on it. Replay relocates a launch's
   arguments, not the contents of its memory, so a launch (Triton or HIP) is
   not recorded when the memory it reaches holds, in an 8-byte word at any
-  4-byte boundary,
+  4-byte boundary (a pointer packed at another offset is not seen, a known
+  limit),
   an address inside one of its allocations or a caching-allocator block (an
   array of pointers, a descriptor, or stale contents of an output buffer that
   happen to hold one), or any other word from 4 GiB up to the 48-bit
