@@ -191,10 +191,11 @@ default per-tool deadline is 1200 seconds.
   whose reports are listed in `other_kernel_races`. A report that names only
   a display name is attributed through the dispatch records; one that cannot
   be attributed leaves a launch with no attributed finding unverified. `replay_outputs` counts replays whose outputs matched exactly,
-  differed, or did not complete. The replay places each buffer at the offset
-  its captured address had in a 64 KiB block (a capsule whose allocation id
-  names no such address within the alignment it declares keeps that
-  alignment), so a kernel that picks a path
+  differed, or did not complete. The replay of a capsule built from the
+  capture places each buffer at the offset its captured address had in a
+  64 KiB block (an address the capsule's declared alignment rules out keeps
+  that alignment; a task-provided capsule's buffers stay where `hipMalloc`
+  puts them), so a kernel that picks a path
   by a pointer's alignment takes the GPU's, but distances between buffers are
   not kept: a kernel whose path depends on them could take another path that
   still writes the same bytes (a known limit). The replay marker must name the
@@ -282,8 +283,10 @@ default per-tool deadline is 1200 seconds.
   to where the capture read it (the two layouts may name one address by
   different arrays). Anything else, also a second run that does not
   conclude, is unverified. This doubles Volta's analysis time per launch.
-  A launch identical to an analysed one, at the same captured addresses, is
-  judged from that one's runs; at other addresses it is analysed again.
+  A launch identical to an analysed one, at the same captured addresses,
+  has that one's verdict (its findings are not counted again; the result's
+  `repeated_launches` counts such launches); at other addresses it is
+  analysed again.
   A report longer than 64 MiB stops the run, which is then unverified. The capture names each allocation by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object,
   launch description (the contents of small input arrays included) and set
@@ -323,8 +326,9 @@ default per-tool deadline is 1200 seconds.
   compare the values written. A read of an LDS word no wave wrote (VR5) is
   never a finding. The image's Volta lists every witness of a failed check
   (upstream prints three and counts the rest); were a report to count some,
-  they would be one more finding carrying their number, which no baseline
-  finding excuses, since a count does not say which conflicts they are. Input arrays of up to 64 Ki words carry their captured
+  a count names no conflict, so the rule would be unverified, and no
+  baseline finding would excuse the listed ones, since the list would be
+  incomplete. A failed check that names no witness is unverified too. Input arrays of up to 64 Ki words carry their captured
   contents, so indices loaded from them stay concrete.
 - CSAN sees PyTorch dispatches only; AKA's static policy already forbids
   candidates from switching streams.

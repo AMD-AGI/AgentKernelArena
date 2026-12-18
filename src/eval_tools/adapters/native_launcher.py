@@ -82,6 +82,13 @@ class NativeLauncherContract:
 
     version = "3"
 
+    def __init__(self, *, captured_addresses: bool = False):
+        # Whether allocation ids are captured device addresses: true only for
+        # the capsules the framework builds from its own capture records. A
+        # task-provided capsule's ids are its own names, and its buffers stay
+        # where hipMalloc puts them.
+        self.captured_addresses = captured_addresses
+
     def validate(self, capsule: ReplayCapsule) -> None:
         capsule.validate(allow_descriptors=False)
         if capsule.dispatch_count != 1:
@@ -187,17 +194,21 @@ class NativeLauncherContract:
         # from, so a kernel that picks a path by a pointer's alignment (up to
         # 64 KiB) takes the one it took on the GPU.
         for i, allocation in enumerate(capsule.allocations):
-            low = captured_low_bits(allocation.id)
-            if low % max(int(allocation.alignment or 1), 1):
-                # An id that is no captured address (an external capsule's
-                # own name) keeps the alignment the capsule declares.
-                low = 0
-            lines.extend(
-                [
-                    f"  void* raw_{i} = nullptr;",
+            if self.captured_addresses:
+                low = captured_low_bits(allocation.id)
+                if low % max(int(allocation.alignment or 1), 1):
+                    low = 0   # an address the capsule's declared alignment rules out
+                placed = [
                     f"  HIP_OK(hipMalloc(&raw_{i}, {allocation.byte_size} + {REPLAY_ALIGNMENT}ULL));",
                     f"  void* device_{i} = static_cast<unsigned char*>(raw_{i}) +",
                     f"      ((0x{low:x}ULL - reinterpret_cast<std::uintptr_t>(raw_{i})) % {REPLAY_ALIGNMENT}ULL);",
+                ]
+            else:
+                placed = [f"  HIP_OK(hipMalloc(&raw_{i}, {allocation.byte_size}));", f"  void* device_{i} = raw_{i};"]
+            lines.extend(
+                [
+                    f"  void* raw_{i} = nullptr;",
+                    *placed,
                     f"  auto host_{i} = read_exact(capsule_path(capsule_root, {_cpp_string(allocation.before_blob)}), {allocation.byte_size});",
                     f"  if (host_{i}.size() != {allocation.byte_size}) {{ std::fprintf(stderr, \"invalid input blob {i}\\n\"); return 3; }}",
                 ]
@@ -323,8 +334,8 @@ class NativeLauncherContract:
         )
 
 
-def render_native_launcher(capsule: ReplayCapsule) -> str:
-    return NativeLauncherContract().render(capsule)
+def render_native_launcher(capsule: ReplayCapsule, *, captured_addresses: bool = False) -> str:
+    return NativeLauncherContract(captured_addresses=captured_addresses).render(capsule)
 
 
 __all__ = ["NativeLauncherContract", "NativeLauncherPlan", "render_native_launcher"]

@@ -211,19 +211,23 @@ def _distinct(texts) -> list[str]:
     return list(dict.fromkeys(texts))
 
 
-def _unlisted(rule: str, number: int, check_name: str, check: VoltaCheck, aborted: str) -> tuple[Verdict, ...]:
-    """A finding for the witnesses Volta counted but did not print.
+def _listed(rule: str, number: int, check_name: str, check: VoltaCheck, texts: list[str],
+            aborted: str) -> tuple[Verdict, ...]:
+    """A rejection per listed witness, and the witnesses Volta counted but did not print.
 
     The pinned build lists every witness; an unpatched one lists three per
-    check. The baseline check compares findings one by one, so the listed
-    witnesses alone would let a baseline that shares them excuse a new
-    conflict among the rest, and a count says nothing about which ones they
-    are: no baseline finding excuses this one.
+    check and counts the rest. A count names no conflict, so it neither
+    matches across layouts nor proves anything: it leaves the rule
+    unverified. The baseline check compares findings one by one, so with
+    the list incomplete a baseline that shares the listed witnesses could
+    excuse a new conflict among the rest: no baseline finding excuses them.
     """
+    listed = tuple(Verdict(rule, number, "rejected", text + aborted, site=text, excusable=not check.omitted)
+                   for text in texts)
     if not check.omitted:
-        return ()
-    site = f"{check_name}: {check.omitted} witnesses after the {len(check.witnesses)} listed"
-    return (Verdict(rule, number, "rejected", f"volta omitted {site}{aborted}", site=site, excusable=False),)
+        return listed
+    return listed + (Verdict(rule, number, "unchecked", f"undecided: volta omitted {check.omitted} witnesses of "
+                                                        f"{check_name} after the {len(check.witnesses)} listed"),)
 
 
 def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple[Verdict, ...]:
@@ -248,15 +252,14 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
         if rule == "lds_race":
             read_writes = _distinct(conflict_text(*w) for w in check.witnesses if _WRITE_WRITE.match(w[0]) is None)
             if read_writes:
-                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text)
-                             for text in read_writes) + _unlisted(rule, number, check_name, check, aborted) + also
+                return _listed(rule, number, check_name, check, read_writes, aborted) + also
             if check.witnesses:
                 first = conflict_text(*check.witnesses[0])
                 status = "unchecked"
                 witness = (f"undecided: volta omitted {check.omitted} more conflicts after {first}" if check.omitted
                            else f"{WAW_UNVERIFIED}: {first}")
             else:
-                status, witness = "rejected", f"volta failed {check_name} without a witness"
+                status, witness = "unchecked", f"volta failed {check_name} without naming a witness"
         else:
             texts = []
             for text, events, _ in check.witnesses:
@@ -266,11 +269,9 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
                             f" is not separated from generation {violation[3]}")
                 texts.append(text + (": " + ", ".join(f"`{e}`" for e in events) if events else ""))
             if texts:
-                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text)
-                             for text in _distinct(texts)) + _unlisted(rule, number, check_name, check, aborted) + also
-            status, witness = "rejected", f"volta failed {check_name} without a witness"
-        if status == "rejected":
-            return (Verdict(rule, number, status, witness + aborted, site=witness),) + also
+                return _listed(rule, number, check_name, check, _distinct(texts), aborted) + also
+            # A failure that names no witness would match any other one.
+            status, witness = "unchecked", f"volta failed {check_name} without naming a witness"
     if stopped:
         return also
     if status:
@@ -507,33 +508,28 @@ def _captured_extents(capsule: ReplayCapsule) -> tuple[tuple[int, int] | None, .
     return tuple(extents)
 
 
-def _duplicate_runs(output: Path, entry: dict, captured: dict,
-                    verified: dict) -> tuple[list[VoltaLog], list[VoltaLog | None], str, str]:
-    """The analysed runs of the identical launch a launch the entry point did not analyse names, judged
-    at its own captured addresses (VR6 depends on them), their confirming runs when its allocations lie
-    at the analysed launch's captured addresses, its kernel, and why they do not cover it."""
+def _duplicate_problem(output: Path, entry: dict, captured: dict, verified: dict) -> str:
+    """Why a launch the entry point did not analyse is not the identical launch it names, at the same
+    captured addresses (its verdict is then that launch's), or "" when it is."""
     twin = entry.get("duplicate_of")
     if twin not in verified:
-        return [], [], "", f"the launch it repeats ({twin}) was not verified"
+        return f"the launch it repeats ({twin}) was not verified"
     try:
         capsule = ReplayCapsule.load(output / entry["capsule"], verify_files=True)
         if captured.get(entry["directory"]) != capsule.code_object.sha256:
-            return [], [], "", "the capsule's code object is not the captured one"
+            return "the capsule's code object is not the captured one"
         problem = v3_tools.capsule_digest_mismatch(output, entry) or v3_tools.capsule_mismatch(output, entry, capsule)
         if problem:
-            return [], [], "", problem
-        key, runs, confirms, twin_extents = verified[twin]
+            return problem
+        key, twin_extents = verified[twin]
         if _launch_key(capsule) != key:
-            return [], [], "", f"the launch is not identical to {twin}, the one analysed"
-        extents = _captured_extents(capsule)
+            return f"the launch is not identical to {twin}, the one analysed"
+        if _captured_extents(capsule) != twin_extents:
+            # VR6 and the run at the captured addresses depend on them.
+            return f"its allocations lie at other addresses than {twin}'s"
     except (OSError, ValueError, KeyError, TypeError, CapsuleValidationError) as error:
-        return [], [], "", f"{type(error).__name__}: {error}"[:600]
-    # Its allocations elsewhere (an identical description keeps only each
-    # address's low 32 bits), the twin's runs at the captured addresses are
-    # not its own.
-    return ([replace(run, captured=extents) for run in runs],
-            [None if confirm is None or extents != twin_extents else replace(confirm, captured=extents)
-             for confirm in confirms], capsule.code_object.kernel_name, "")
+        return f"{type(error).__name__}: {error}"[:600]
+    return ""
 
 
 def _judged_runs(runs: list[VoltaLog], kernel: str, confirms: list[VoltaLog | None],
@@ -729,20 +725,18 @@ class VoltaPlugin:
                 unverified.append(f"{entry['directory']} {problem}"[:600])
                 continue
             parsed.append(result)
-            verified[entry["directory"]] = (key, logs, confirms, extents)
-        # A launch identical to an analysed one is judged from that one's runs
-        # at its own captured addresses; any other is not covered.
+            verified[entry["directory"]] = (key, extents)
+        # A launch identical to an analysed one, at the same addresses, has
+        # its verdict: it is covered, and its findings are not counted twice.
+        repeats = 0
         for entry in duplicates:
-            runs, confirms, kernel, problem = _duplicate_runs(output, entry, captured, verified)
-            if not problem:
-                result, problem = _judged_runs(runs, kernel, confirms,
-                                               "its allocations lie at other addresses than the analysed launch's")
-                if result is not None:
-                    parsed.append(result)
-                    continue
-            unverified.append(f"{entry.get('directory')}: {problem}"[:600])
+            problem = _duplicate_problem(output, entry, captured, verified)
+            if problem:
+                unverified.append(f"{entry.get('directory')}: {problem}"[:600])
+            else:
+                repeats += 1
         metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
-                    "analysis_seconds": round(seconds, 1)}
+                    "analysis_seconds": round(seconds, 1), "repeated_launches": repeats}
         return parsed_to_run_result(self.name, v3_tools.aggregate("volta", parsed, unverified), execution,
                                     metadata=metadata)
 

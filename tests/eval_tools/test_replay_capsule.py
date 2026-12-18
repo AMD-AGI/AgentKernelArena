@@ -130,20 +130,23 @@ def test_a_replayed_buffer_keeps_the_low_bits_of_its_captured_address(tmp_path):
     assert captured_low_bits("a7f0000101100") == 0x1100
     assert captured_low_bits("a1") == 0 and captured_low_bits("scratch") == 0
     path, _ = capsule_fixture(tmp_path)
-    source = NativeLauncherContract().render(ReplayCapsule.load(path))
+    captured = NativeLauncherContract(captured_addresses=True)
+    source = captured.render(ReplayCapsule.load(path))
     assert "HIP_OK(hipMalloc(&raw_0, " in source and f" + {REPLAY_ALIGNMENT}ULL));" in source
     assert f"((0x0ULL - reinterpret_cast<std::uintptr_t>(raw_0)) % {REPLAY_ALIGNMENT}ULL);" in source
     # The allocation HIP returned is freed, not the aligned pointer inside it.
     assert "HIP_OK(hipFree(raw_0));" in source and "hipFree(device_" not in source
-    # An id that is no captured address (an external capsule's own name) keeps
-    # the alignment the capsule declares.
-    for name, alignment, low in (("a10001", 256, 0x0), ("a10100", 256, 0x100), ("a10001", 1, 0x1)):
+    # An address the capsule's declared alignment rules out keeps that alignment.
+    for name, alignment, low in (("a10001", 256, 0x0), ("a10100", 256, 0x100), ("a10004", 1, 0x4)):
         raw = json.loads(path.read_text().replace('"buf"', f'"{name}"'))
         raw["allocations"][0]["alignment"] = alignment
         renamed = path.with_name(f"{name}-{alignment}.json")
         renamed.write_text(json.dumps(raw))
-        source = NativeLauncherContract().render(ReplayCapsule.load(renamed))
+        source = captured.render(ReplayCapsule.load(renamed))
         assert f"((0x{low:x}ULL - reinterpret_cast<std::uintptr_t>(raw_0))" in source
+        # A task-provided capsule's ids are its own names: its buffers stay where hipMalloc puts them.
+        source = NativeLauncherContract().render(ReplayCapsule.load(renamed))
+        assert "  void* device_0 = raw_0;" in source and f"{REPLAY_ALIGNMENT}ULL" not in source
 
 
 @pytest.mark.parametrize(
@@ -295,6 +298,16 @@ def test_isolated_replay_entrypoint_cannot_be_shadowed_by_candidate_workspace(
     assert completed.returncode == 0, completed.stderr
     assert "Trusted sidecar entry point" in completed.stdout
     assert not marker.exists()
+
+
+def test_only_the_capture_replay_places_buffers_at_captured_addresses():
+    required = ["--capsule", "c.json", "--output-dir", "o", "--rocjitsu", "r", "--config", "f",
+                "--expected-adapter", "hip_launch", "--expected-arch", "gfx950", "--expected-kernel", "k",
+                "--expected-capsule-sha256", "0" * 64]
+    assert rocjitsu_replay.build_parser().parse_args(required).captured_addresses is False
+    assert rocjitsu_replay.build_parser().parse_args(required + ["--captured-addresses"]).captured_addresses
+    entrypoint = Path(rocjitsu_replay.__file__).with_name("aka_v3_entrypoint.py").read_text()
+    assert '"--captured-addresses"' in entrypoint
 
 
 def test_triton_abi_always_appends_hidden_scratch_arguments():

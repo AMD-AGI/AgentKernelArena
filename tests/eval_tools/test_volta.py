@@ -98,22 +98,26 @@ def test_every_distinct_conflict_is_its_own_finding():
         "VR1@WriteRead conflict at Shared 0x200 between `line 348: ds_write_b32 v1, v2` and `line 360: ds_read_b32 v0, v0`"]
 
 
-def test_witnesses_volta_did_not_list_are_a_finding_no_baseline_excuses():
+def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_unexcusable():
     from src.eval_tools.contracts import BASELINE_EXCUSABLE
     from src.eval_tools.manager import _baseline_reports_every
     from src.eval_tools.plugins.base import parsed_to_run_result
 
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (125 more)\n"})
-    parsed = judged_result(judge(read_log(log, code, ())), "k")
-    assert [item.location for item in parsed.findings][1:] == [
-        "VR1@memory-conflict freedom: 125 witnesses after the 1 listed"]
-    assert [item.metadata.get(BASELINE_EXCUSABLE) for item in parsed.findings] == [None, False]
+    verdicts = judge(read_log(log, code, ()))
+    # A count names no conflict: it is no finding, and it proves nothing.
+    assert [item.status for item in verdicts if item.rule == "lds_race"] == ["rejected", "unchecked"]
+    parsed = judged_result(verdicts, "k")
+    assert [item.metadata.get(BASELINE_EXCUSABLE) for item in parsed.findings] == [False]
     findings = parsed_to_run_result("volta", parsed, execution()).findings
-    # Even a baseline with the same count unlisted: which conflicts they are is unknown.
+    # With the list incomplete, even a baseline listing the same conflict does not excuse it.
     assert not _baseline_reports_every(findings, findings)
     listed, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
     listed = parsed_to_run_result("volta", judged_result(judge(read_log(listed, code, ())), "k"), execution()).findings
-    assert _baseline_reports_every(listed, findings)
+    assert _baseline_reports_every(listed, findings) and not listed[0].metadata.get(BASELINE_EXCUSABLE) is False
+    # A failure that names no witness would match any other one: unverified.
+    bare, code = volta_log({"memory-conflict freedom": ""})
+    assert statuses(bare, code)["lds_race"] == "unchecked"
 
 
 def test_conflicts_of_one_instruction_pair_on_different_lds_words_are_apart():
@@ -718,9 +722,9 @@ def test_volta_is_clean_only_when_every_captured_launch_is_accounted_for(tmp_pat
     assert orphan.finding == FindingStatus.INCONCLUSIVE and "was not verified" in orphan.summary
 
 
-def test_a_repeated_launch_is_judged_at_its_own_captured_addresses(tmp_path, monkeypatch):
-    # The first launch's overflow of a0 lands in a1 on the GPU (unverified);
-    # the repeat's allocations lie apart, so the same run is a finding for it.
+def test_a_repeated_launch_shares_the_verdict_only_at_the_same_captured_addresses(tmp_path, monkeypatch):
+    # VR6 and the run at the captured addresses depend on where the
+    # allocations lie, so a repeat elsewhere is not covered by the verdict.
     capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path / "probe"), verify_files=True)
     arrays = volta_adapter.launch_config(capsule, _info(capsule), volta_adapter.changed_allocations(capsule))["arrays"]
     base = int(arrays[0]["base"], 16)
@@ -738,13 +742,14 @@ def test_a_repeated_launch_is_judged_at_its_own_captured_addresses(tmp_path, mon
                             lambda item: repeat if item.base_dir.name == "repeat" else first)
         return get_plugin("volta").parse(context, execution())
 
-    # Apart on the GPU for both, at the same addresses: each is a finding.
+    # At the same addresses the repeat has the analysed launch's verdict,
+    # whose findings are counted once.
     result = parse("apart", apart, apart)
     assert result.finding == FindingStatus.FOUND
-    assert {item.kind for item in result.findings} == {"volta-global_bounds"}
-    # The analysed launch's overflow hit a neighbour (unverified); the repeat's
-    # allocations lie elsewhere, so the analysed launch's run at its captured
-    # addresses does not confirm the repeat's: unverified too.
+    assert [item.kind for item in result.findings] == ["volta-global_bounds"]
+    assert result.metadata["repeated_launches"] == 1
+    # The analysed launch's overflow hit a neighbour (unverified); the
+    # repeat's allocations lie elsewhere: unverified too.
     result = parse("other", adjacent, apart)
     assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
     # A clean run covers a repeat only at the same captured addresses, not at

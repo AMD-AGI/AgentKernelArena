@@ -267,7 +267,7 @@ def _rocjitsu(args, output: Path, manifest: dict) -> list[dict]:
              "--output-dir", str(replay_dir / "launcher"), "--rocjitsu", str(args.rocjitsu), "--config",
              str(config), "--hipcc", args.hipcc, "--expected-adapter", adapter, "--expected-arch",
              args.target, "--expected-kernel", launch["kernel_name"], "--expected-capsule-sha256",
-             _sha256(capsule)],
+             _sha256(capsule), "--captured-addresses"],
             timeout=min(args.kernel_timeout, remaining))
         log = replay_dir / "replay.log"
         log.write_text(stdout + "\n" + stderr, encoding="utf-8")
