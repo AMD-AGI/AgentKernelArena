@@ -98,13 +98,22 @@ def test_every_distinct_conflict_is_its_own_finding():
         "VR1@WriteRead conflict at Shared 0x200 between `line 348: ds_write_b32 v1, v2` and `line 360: ds_read_b32 v0, v0`"]
 
 
-def test_witnesses_volta_did_not_list_are_a_finding_of_their_own():
+def test_witnesses_volta_did_not_list_are_a_finding_no_baseline_excuses():
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.plugins.base import parsed_to_run_result
+
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (125 more)\n"})
-    locations = [item.location for item in judged_result(judge(read_log(log, code, ())), "k").findings]
-    # A baseline sharing the listed conflict excuses the candidate only with as many unlisted.
-    assert locations[1:] == ["VR1@memory-conflict freedom: 125 witnesses after the 1 listed"]
-    fewer, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (124 more)\n"})
-    assert locations[1] not in [item.location for item in judged_result(judge(read_log(fewer, code, ())), "k").findings]
+    parsed = judged_result(judge(read_log(log, code, ())), "k")
+    assert [item.location for item in parsed.findings][1:] == [
+        "VR1@memory-conflict freedom: 125 witnesses after the 1 listed"]
+    assert [item.metadata.get(BASELINE_EXCUSABLE) for item in parsed.findings] == [None, False]
+    findings = parsed_to_run_result("volta", parsed, execution()).findings
+    # Even a baseline with the same count unlisted: which conflicts they are is unknown.
+    assert not _baseline_reports_every(findings, findings)
+    listed, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    listed = parsed_to_run_result("volta", judged_result(judge(read_log(listed, code, ())), "k"), execution()).findings
+    assert _baseline_reports_every(listed, findings)
 
 
 def test_conflicts_of_one_instruction_pair_on_different_lds_words_are_apart():
@@ -581,9 +590,10 @@ def _at_captured_addresses(log: str, relocated: list[dict], exact: list[dict]) -
 
 def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failure: str = "",
                      captured_sha: str | None = None, edit_config=None, written=(), recorded_written=None,
-                     attempts=(), confirm: tuple[str, int | None, str] | bool | None = True):
+                     attempts=(), confirm: tuple[str, int | None, str] | bool | None = True,
+                     attempt_confirm: bool = True):
     """``confirm``: the (log, return code, failure) of the run at the captured addresses (True: the same run
-    there; None: no such run)."""
+    there; None: no such run). ``attempt_confirm``: each earlier run has its own, the same run there."""
     context = v3_context(tmp_path / "workspace", "hip", "hip")
     output = Path(context.artifact_dir) / "v3-volta"
     capsule_path = recorded_copy_capsule(output)
@@ -617,6 +627,17 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
                         "launch_config": f"volta/{directory}/launch-{number}.json",
                         "launch_config_sha256": digest(f"launch-{number}.json"),
                         "written_allocations": list(recorded[0] if recorded else attempt_written)})
+        if attempt_confirm:
+            exact = volta_adapter.launch_config(capsule, _info(capsule), {
+                **volta_adapter.changed_allocations(capsule), **dict.fromkeys(attempt_written, True)}, exact=True)
+            relocated = json.loads((runs / f"launch-{number}.json").read_text())["arrays"]
+            (runs / f"volta-confirm-{number}.log").write_text(
+                _at_captured_addresses(attempt_log, relocated, exact["arrays"]))
+            (runs / f"launch-confirm-{number}.json").write_text(json.dumps(exact))
+            earlier[-1]["confirm"] = {"returncode": attempt_code, "failure": "", "seconds": 0.5,
+                                      "log": f"volta/{directory}/volta-confirm-{number}.log",
+                                      "launch_config": f"volta/{directory}/launch-confirm-{number}.json",
+                                      "launch_config_sha256": digest(f"launch-confirm-{number}.json")}
 
     confirmation = {}
     if confirm is not None:
@@ -809,10 +830,13 @@ def test_what_a_repeated_run_found_before_it_stopped_stands_when_the_repeat_fail
         tmp_path / "timeout", "", None, failure="timeout: volta ran 360 s", written=[source],
         attempts=[(first, first_code, [])], confirm=(confirmed, confirmed_code, "")), execution())
     assert result.finding == FindingStatus.FOUND and result.findings[0].kind == "volta-lds_race"
-    # Unless the run at the captured addresses reproduces it, it is unverified.
+    # Unless its own run at the captured addresses reproduces it: the last
+    # one's describes the written allocation as an output, which can stop
+    # before the witness, and does not confirm it.
     result = get_plugin("volta").parse(_volta_artifacts(
         tmp_path / "unconfirmed", "", None, failure="timeout: volta ran 360 s", written=[source],
-        attempts=[(first, first_code, [])]), execution())
+        attempts=[(first, first_code, [])], confirm=(confirmed, confirmed_code, ""), attempt_confirm=False),
+        execution())
     assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
     # Found again by the repeat, it is one finding.
     again, again_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
@@ -855,13 +879,15 @@ def test_volta_describes_an_unchanged_allocation_it_wrote_as_an_output_and_runs_
 
     monkeypatch.setattr(volta_adapter, "run", run)
     (entry,) = entrypoint._volta(args, tmp_path / "out", manifest)
-    # The last run at the captured addresses describes it as an output too.
-    assert kinds == [["in", "out"], ["out", "out"], ["out", "out"]]
+    # The earlier run is confirmed under its own description, the last one
+    # with the written allocation as an output too.
+    assert kinds == [["in", "out"], ["in", "out"], ["out", "out"], ["out", "out"]]
     assert len(entry["written_allocations"]) == 1
     assert json.loads((tmp_path / "out" / entry["confirm"]["launch_config"]).read_text())["arrays"][0]["kind"] == "out"
     (earlier,) = entry["attempts"]
     assert earlier["written_allocations"] == [] and "aborted at instruction 6" in (
         tmp_path / "out" / earlier["log"]).read_text()
+    assert json.loads((tmp_path / "out" / earlier["confirm"]["launch_config"]).read_text())["arrays"][0]["kind"] == "in"
     assert json.loads((tmp_path / "out" / earlier["launch_config"]).read_text())["arrays"][0]["kind"] == "in"
     assert json.loads((tmp_path / "out" / entry["launch_config"]).read_text())["arrays"][0]["kind"] == "out"
     assert (tmp_path / "out" / entry["log"]).read_text() == "verified"
@@ -1007,13 +1033,13 @@ def test_an_overrun_named_by_another_array_at_the_captured_addresses_is_still_co
     there, there_code = volta_log(abort="wave 1 aborted at instruction 6: 4-byte read at 0x1200 is not an element "
                                         "of an input array")
     confirm = read_log(there, there_code, captured, captured=captured)
-    result, _ = _judged_runs([run], "k", confirm)
+    result, _ = _judged_runs([run], "k", [confirm])
     assert result.status == "finding"
     # Another instruction there is not a confirmation, nor the same instruction reading another address.
     elsewhere = read_log(there.replace("instruction 6", "instruction 9"), there_code, captured, captured=captured)
-    assert _judged_runs([run], "k", elsewhere)[0].status == "inconclusive"
+    assert _judged_runs([run], "k", [elsewhere])[0].status == "inconclusive"
     other = read_log(there.replace("0x1200", "0x1204"), there_code, captured, captured=captured)
-    assert _judged_runs([run], "k", other)[0].status == "inconclusive"
+    assert _judged_runs([run], "k", [other])[0].status == "inconclusive"
 
 
 def test_a_hidden_argument_the_capture_does_not_record_makes_the_launch_undescribable():

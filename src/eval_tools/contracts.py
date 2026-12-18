@@ -520,6 +520,11 @@ class ExecutionRecord:
         )
 
 
+# A finding metadata key: ``False`` when the finding's location does not name
+# its defect, so no baseline finding excuses it.
+BASELINE_EXCUSABLE = "baseline_excusable"
+
+
 @dataclass(frozen=True)
 class Finding:
     kind: str
@@ -825,6 +830,7 @@ class ToolPlugin(Protocol):
 
 __all__ = [
     "ArtifactKind",
+    "BASELINE_EXCUSABLE",
     "CapabilityCheck",
     "CapabilityState",
     "EvaluationPlan",

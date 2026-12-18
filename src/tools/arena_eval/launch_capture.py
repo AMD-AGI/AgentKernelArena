@@ -593,7 +593,10 @@ class LaunchRecorder:
             info = codeobject.kernels(data).get(symbol)
             if info is None:
                 raise CaptureSkip(f"{symbol} is not described by its code object's metadata")
-            values = _from_buffer(info.explicit, packed)
+            # Handwritten code can read any byte of the buffer it is given,
+            # whatever its metadata declares; a byte replay would not pass is
+            # allowed only when it is zero (the value replay fills in).
+            values = _from_buffer(info.explicit, packed, strict=True)
             self._record(entry, info.name, lambda: self._begin("aka_asm", data, info, (tuple(grid), tuple(block)),
                                                                shared_bytes, values))
         except CaptureSkip as exc:
@@ -612,13 +615,21 @@ class LaunchRecorder:
         return result
 
 
-def _from_buffer(explicit, packed: bytes) -> list[bytes]:
+def _from_buffer(explicit, packed: bytes, strict: bool = False) -> list[bytes]:
+    """Each declared argument's bytes in a packed buffer; ``strict``: every other byte must be zero."""
     values = []
+    covered = bytearray(len(packed))
     for argument in explicit:
         if argument.offset + argument.size > len(packed):
             raise CaptureSkip(f"the argument buffer ({len(packed)} bytes) ends before argument "
                               f"{argument.name or argument.offset}")
         values.append(packed[argument.offset:argument.offset + argument.size])
+        covered[argument.offset:argument.offset + argument.size] = b"\1" * argument.size
+    if strict:
+        stray = next((at for at, (byte, seen) in enumerate(zip(packed, covered)) if byte and not seen), None)
+        if stray is not None:
+            raise CaptureSkip(f"the argument buffer holds a nonzero byte at offset {stray}, "
+                              "in no argument its metadata declares")
     return values
 
 

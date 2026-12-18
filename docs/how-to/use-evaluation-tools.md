@@ -207,7 +207,9 @@ default per-tool deadline is 1200 seconds.
   happen to hold one); an address of memory outside both (a raw `hipMalloc`)
   is not looked for, and a replay that follows one does not reproduce the
   GPU's outputs, so it attests nothing. A HIP-runtime launch is not
-  recorded when its code object was loaded before recording began, when a
+  recorded when its code object was loaded before recording began, when an
+  `aka_asm` launch's argument buffer holds a nonzero byte in no argument its
+  metadata declares (handwritten code can read it; replay would pass zero), when a
   by-value argument holds, at any byte offset, an address of memory the
   runtime allocated, pinned or registered (it cannot be relocated for
   replay), when its code object is a compressed offload bundle, when it
@@ -311,14 +313,17 @@ default per-tool deadline is 1200 seconds.
   did not write an allocation: a run that stops writing one described as an
   input is repeated with it as an output, and the scoring process
   recomputes the description with that allocation as an output. What a
-  run found before it stopped stands even when the repeat runs out of time. A code
+  run found before it stopped stands even when the repeat runs out of time,
+  and is confirmed by its own run at the captured addresses, under its own
+  description (the repeat can stop before reaching it). A code
   object whose metadata names no target (the vendored asm kernels) is
   disassembled for the processor its ELF header names. Lanes of one store writing one LDS word
   (a write/write conflict alone) is unverified, not a finding: Volta cannot
   compare the values written. A read of an LDS word no wave wrote (VR5) is
   never a finding. The image's Volta lists every witness of a failed check
   (upstream prints three and counts the rest); were a report to count some,
-  they would be one more finding carrying their number. Input arrays of up to 64 Ki words carry their captured
+  they would be one more finding carrying their number, which no baseline
+  finding excuses, since a count does not say which conflicts they are. Input arrays of up to 64 Ki words carry their captured
   contents, so indices loaded from them stay concrete.
 - CSAN sees PyTorch dispatches only; AKA's static policy already forbids
   candidates from switching streams.

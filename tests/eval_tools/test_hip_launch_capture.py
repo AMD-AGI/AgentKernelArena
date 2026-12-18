@@ -414,6 +414,19 @@ def test_by_value_words_that_are_no_pointer_are_recorded(tmp_path):
     assert recorder.skipped == [] and len(recorder.launches) == 1
 
 
+def test_an_asm_launch_with_a_nonzero_byte_in_no_declared_argument_is_not_recorded(tmp_path):
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    packed = bytearray(_copy_buffer())
+    packed[200] = 7   # read by the handwritten code, declared by no argument
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+    ran = []
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (1, 1, 1), (64, 1, 1), 0, bytes(packed),
+                      lambda: ran.append(True))
+    assert ran == [True] and recorder.launches == []
+    assert "nonzero byte at offset 200, in no argument its metadata declares" in recorder.skipped[0]
+
+
 def test_a_buffer_holding_a_device_address_is_not_recorded(tmp_path):
     table = 0x7F0000300000  # a tensor the launch does not name, live in the caching allocator
     for holder, address in ((_SOURCE, _DESTINATION + 4), (_DESTINATION, table + 16)):

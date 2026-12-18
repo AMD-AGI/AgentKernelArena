@@ -660,7 +660,7 @@ def _volta_positive(
                 runs.append(read_log(run.log, run.returncode, ((base, base + 512),), run.failure, 0, extents))
                 seconds += run.seconds
             try:
-                parsed, problem = _judged_runs(runs[:1], kernel, runs[1])
+                parsed, problem = _judged_runs(runs[:1], kernel, runs[1:])
                 if parsed is None:
                     raise ValueError(problem)
                 controls[kernel] = {"status": parsed.status, "reason": parsed.reason_code,

@@ -343,7 +343,12 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         attempts: list[dict] = []
         while ((stored := volta.written_input(run.log, description, keys)) is not None and stored not in written
                and len(written) < 4 and time.monotonic() < deadline - 10):
-            attempts.append(_volta_attempt(output, directory, len(attempts), run, config, written))
+            attempt = _volta_attempt(output, directory, len(attempts), run, config, written)
+            # What this run found is confirmed under its own description: the
+            # repeat, with the allocation as an output, can stop before it.
+            exact, _ = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)}, exact=True)
+            attempt["confirm"] = _volta_confirm(args, output, directory, isa, exact, deadline, f"-{len(attempts)}")
+            attempts.append(attempt)
             written.append(stored)
             description, keys = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)})
             isa, config = volta.write_inputs(assemblies[sha], description, directory)
@@ -367,14 +372,15 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
     return entries
 
 
-def _volta_confirm(args, output: Path, directory: Path, isa: Path, description: dict, deadline: float) -> dict:
+def _volta_confirm(args, output: Path, directory: Path, isa: Path, description: dict, deadline: float,
+                   suffix: str = "") -> dict:
     """Run Volta on ``description`` (every allocation at its captured address); its log and description."""
     from src.eval_tools.adapters import volta
 
-    config = directory / "launch-confirm.json"
+    config = directory / f"launch-confirm{suffix}.json"
     config.write_text(json.dumps(description, indent=1), encoding="utf-8")
     run = volta.run(str(args.volta), isa, config, cpu_seconds=args.cpu_seconds, deadline=deadline)
-    log = directory / "volta-confirm.log"
+    log = directory / f"volta-confirm{suffix}.log"
     log.write_text(run.log, encoding="utf-8")
     return {"returncode": run.returncode, "failure": run.failure, "seconds": round(run.seconds, 3),
             "log": log.relative_to(output).as_posix(), "launch_config": config.relative_to(output).as_posix(),
