@@ -201,9 +201,10 @@ default per-tool deadline is 1200 seconds.
   rocJITsu and Volta unverified, and so does a launch the tool's deadline left
   no time to replay. Waitcheck reads code objects, not launches: a launch the
   recorder skipped leaves it short only when its code object is missing too.
-  Of a module the role loaded at run time it checks the kernels launched
-  from it (every kernel when a launch went through an API the recorder does
-  not decode); a kernel its deadline left no time for is unverified. A
+  Of a module the role loaded at run time, or a FlyDSL or asm code object,
+  it checks the kernels launched from it (every kernel when a launch went
+  through an API the recorder does not decode); a kernel its deadline left
+  no time for is unverified. A
   launch of the role's that names no single module kernel (`hipGraphLaunch`,
   the multi-device APIs), or a module launch whose code object the recorder
   cannot recover, leaves every tool unverified, since its code may be in a
@@ -212,20 +213,26 @@ default per-tool deadline is 1200 seconds.
   types, so each array is a whole allocation of 32-bit words: pointers into
   one allocation reach one array (an interior pointer is passed as its
   address), and an access past a tensor but inside its allocation is not out
-  of bounds there. Each array lies in a 4 GiB block of its own at the
-  offset its captured address had in one (the low 32 bits are kept), so a
-  branch on a pointer's alignment takes the GPU's path, and an access past
-  an array's end reaches no other array; the capture names each allocation
-  by its device address. A global address in a finding's
+  of bounds there. A PyTorch tensor's allocation is the size it requested,
+  not the rounded allocator block it sits in; a pointer into a block's
+  padding is not recorded. Each array lies in a 4 GiB block of its own at the
+  offset its captured address had in one (the low 32 bits are kept), in the
+  order of the captured addresses, so a branch on a pointer's alignment or on
+  which of two pointers is lower takes the GPU's path, and an access past
+  an array's end reaches no other array; distances between allocations are
+  not kept. The capture names each allocation by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
   lifetime), proves no rule; an allocation that is not whole 32-bit words is
   not described and stays unverified. The scoring process checks that the
   analysed capsule, assembly and launch description are the entry point's
-  files, that the capsule is the one built beside its launch's record (for
-  that record's kernel and grid; rocJITsu checks the same), and recomputes
-  the description from the capsule. Volta's AMD
+  files, that the capsule is the one built beside its launch's record and
+  says what that record says (code object, kernel, grid and the memory every
+  pointer reaches; for a HIP-runtime launch also its block, dynamic LDS and
+  every argument, for a Triton launch its pointer and scalar arguments;
+  rocJITsu checks the same), and recomputes the description from the
+  capsule. Volta's AMD
   model has only input and output arrays; an allocation the launch changed is
   an output whose elements can be read only after the workgroup wrote them,
   so an in-place update stops the run, which is then unverified, as is any
@@ -238,7 +245,9 @@ default per-tool deadline is 1200 seconds.
   disassembled for the processor its ELF header names. Lanes of one store writing one LDS word
   (a write/write conflict alone) is unverified, not a finding: Volta cannot
   compare the values written. A read of an LDS word no wave wrote (VR5) is
-  never a finding. Input arrays of up to 64 Ki words carry their captured
+  never a finding. Volta prints three witnesses per failed check; the ones
+  it only counts are one more finding, carrying their number, so a baseline
+  excuses them only with as many unlisted. Input arrays of up to 64 Ki words carry their captured
   contents, so indices loaded from them stay concrete.
 - CSAN sees PyTorch dispatches only; AKA's static policy already forbids
   candidates from switching streams.

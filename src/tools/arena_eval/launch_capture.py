@@ -115,6 +115,23 @@ class CaptureSkip(Exception):
     """One launch cannot be recorded; the reason goes into the manifest."""
 
 
+def active_blocks(snapshot: list[dict]) -> list[tuple[int, int, int]]:
+    """PyTorch's allocated blocks as (address, requested bytes, block bytes), by address.
+
+    ``requested_size`` is what the tensor asked for; ``size`` is the rounded
+    block. An allocator that does not report the request is taken at its block.
+    """
+    blocks = []
+    for segment in snapshot:
+        for block in segment.get("blocks", []):
+            if block.get("state") == "active_allocated" and "address" in block:
+                size = int(block["size"])
+                requested = block.get("requested_size")
+                blocks.append((int(block["address"]), min(int(requested), size) if requested is not None else size,
+                               size))
+    return sorted(blocks)
+
+
 class LaunchRecorder:
     """Records the role's HIP-runtime launches during one call."""
 
@@ -206,20 +223,27 @@ class LaunchRecorder:
         return self._kernels[name]
 
     # -- memory ---------------------------------------------------------------------------------------
-    def _blocks(self) -> list[tuple[int, int]]:
+    def _blocks(self) -> list[tuple[int, int, int]]:
         import torch
 
-        blocks = []
-        for segment in torch.cuda.memory_snapshot():
-            for block in segment.get("blocks", []):
-                if block.get("state") == "active_allocated" and "address" in block:
-                    blocks.append((int(block["address"]), int(block["size"])))
-        return sorted(blocks)
+        return active_blocks(torch.cuda.memory_snapshot())
 
-    def _allocation(self, pointer: int, blocks: list[tuple[int, int]]) -> tuple[int, int]:
-        for base, size in blocks:
+    def _allocation(self, pointer: int, blocks: list[tuple[int, int, int]]) -> tuple[int, int]:
+        """The allocation ``pointer`` is in: its base and the bytes its owner asked for.
+
+        A caching-allocator block is rounded up past the tensor it holds; its
+        padding is no part of that tensor, so a pointer into it is not relocated
+        (the enclosing HIP allocation would be wider still).
+        """
+        for base, requested, size in blocks:
             if base <= pointer < base + size:
-                return base, size
+                if pointer >= base + requested:
+                    raise CaptureSkip(f"pointer 0x{pointer:x} is in the padding after a {requested}-byte allocation")
+                return base, requested
+        return self._address_range(pointer)
+
+    def _address_range(self, pointer: int) -> tuple[int, int]:
+        """The HIP allocation (hipMalloc, not PyTorch's allocator) that holds ``pointer``."""
         base, size = ctypes.c_void_p(), ctypes.c_size_t()
         if self._hip.hipMemGetAddressRange(ctypes.byref(base), ctypes.byref(size), ctypes.c_void_p(pointer)) == 0 \
                 and base.value and size.value:
@@ -281,7 +305,7 @@ class LaunchRecorder:
                 word = int.from_bytes(raw[at:at + 8], "little")
                 if word >= _LOWEST_MAPPED_ADDRESS and (
                         any(base <= word < base + size for base, size in allocations.values())
-                        or any(base <= word < base + size for base, size in blocks) or self._device_memory(word)):
+                        or any(base <= word < base + size for base, _, size in blocks) or self._device_memory(word)):
                     raise CaptureSkip(f"{info.name}: by-value argument {entry['index']} holds a device pointer")
         total = sum(size for _, size in allocations.values())
         if self.bytes + 2 * total > self.max_bytes:

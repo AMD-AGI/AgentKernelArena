@@ -95,6 +95,15 @@ def test_every_distinct_conflict_is_its_own_finding():
         "VR1@WriteRead conflict at Shared 0x200 between `line 348: ds_write_b32 v1, v2` and `line 360: ds_read_b32 v0, v0`"]
 
 
+def test_witnesses_volta_did_not_list_are_a_finding_of_their_own():
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (125 more)\n"})
+    locations = [item.location for item in judged_result(judge(read_log(log, code, ())), "k").findings]
+    # A baseline sharing the listed conflict excuses the candidate only with as many unlisted.
+    assert locations[1:] == ["VR1@memory-conflict freedom: 125 witnesses after the 1 listed"]
+    fewer, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (124 more)\n"})
+    assert locations[1] not in [item.location for item in judged_result(judge(read_log(fewer, code, ())), "k").findings]
+
+
 def test_conflicts_of_one_instruction_pair_on_different_lds_words_are_apart():
     other_word = _READ_AFTER_WRITE.replace("addr: 256", "addr: 512")
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + other_word})
@@ -288,11 +297,19 @@ def _info(capsule: ReplayCapsule):
 def test_an_array_keeps_the_low_bits_of_its_captured_address():
     arrays = [{"name": "a0", "shape": [4]}, {"name": "a1", "shape": [0x8000]}]
     # A kernel that branches on a pointer's alignment takes the path it took on the GPU.
-    assert [item["base"] for item in volta_adapter.lay_out(arrays, [0x7F0000101100, 0xFF00])] == \
+    assert [item["base"] for item in volta_adapter.lay_out(arrays, [0x7F0000101100, 0x7F010000FF00])] == \
         ["0x100101100", "0x20000ff00"]
-    assert volta_adapter._captured_offset("a7f0000101100") == 0x101100
+    assert volta_adapter._captured_address("a7f0000101100") == 0x7F0000101100
     with pytest.raises(volta_adapter.VoltaInputError, match="device address"):
-        volta_adapter._captured_offset("buffer")
+        volta_adapter._captured_address("buffer")
+
+
+def test_arrays_are_placed_in_the_order_of_their_captured_addresses():
+    arrays = [{"name": "a0", "shape": [4]}, {"name": "a1", "shape": [4]}, {"name": "scratch", "shape": [4]}]
+    # The second argument's buffer was below the first's on the GPU; scratch has no address and goes last.
+    bases = [int(item["base"], 16) for item in volta_adapter.lay_out(arrays, [0x7F0200000040, 0x7F0100000080, None])]
+    assert bases[1] < bases[0] < bases[2]
+    assert [base % (1 << 32) for base in bases] == [0x40, 0x80, 0]
 
 
 def test_an_interior_pointer_is_its_address_into_the_whole_allocation(tmp_path):
@@ -555,15 +572,27 @@ def test_volta_reads_a_verdict_only_for_the_capsules_own_launch(tmp_path):
     assert changed.finding == FindingStatus.INCONCLUSIVE and "the analysed isa changed" in changed.summary
 
 
-def test_volta_reads_a_verdict_only_for_its_own_launch_record(tmp_path):
+def _edit_argument(record, index, **change):
+    record["arguments"][index].update(change)
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda record: record.update(grid=[9, 1, 1]), "kernel and grid"),  # another launch of the same code object
+    (lambda record: record.update(block=[128, 1, 1]), "block or dynamic LDS"),
+    (lambda record: record.update(dynamic_shared_bytes=256), "block or dynamic LDS"),
+    (lambda record: _edit_argument(record, 2, bytes_hex="08000000"), "arguments are not"),
+    (lambda record: _edit_argument(record, 1, byte_offset=4), "arguments are not"),
+    (lambda record: record.update(code_object_sha256="0" * 64), "code object is not"),
+])
+def test_volta_reads_a_verdict_only_for_its_own_launch_record(tmp_path, edit, message):
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
     context = _volta_artifacts(tmp_path, log, code)
     record_path = next((Path(context.artifact_dir) / "v3-volta" / "capture").glob("*/launch.json"))
     record = json.loads(record_path.read_text())
-    record["grid"] = [9, 1, 1]  # another launch of the same code object
+    edit(record)
     record_path.write_text(json.dumps(record))
     result = get_plugin("volta").parse(context, execution())
-    assert result.finding == FindingStatus.INCONCLUSIVE and "kernel and grid" in result.summary
+    assert result.finding == FindingStatus.INCONCLUSIVE and message in result.summary
 
 
 def test_volta_reads_the_launch_as_the_entry_point_described_it_again(tmp_path):

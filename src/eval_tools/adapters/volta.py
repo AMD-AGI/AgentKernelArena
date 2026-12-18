@@ -237,28 +237,36 @@ def kernel_arguments(info: Any, grid: Sequence[int], block: Sequence[int], dynam
     return params
 
 
-def lay_out(arrays: Sequence[Mapping[str, Any]], offsets: Sequence[int] | None = None) -> list[dict[str, Any]]:
-    """``arrays`` with bases: each in the first alignment block past the one before, at its offset in it.
+def lay_out(arrays: Sequence[Mapping[str, Any]],
+            addresses: Sequence[int | None] | None = None) -> list[dict[str, Any]]:
+    """``arrays`` with bases, each in alignment blocks of its own, at the low bits of its captured address.
 
-    ``offsets`` are the low 32 bits of each array's captured device address,
-    so a kernel that branches on a pointer's alignment (up to 4 GiB) takes
-    the path it took on the GPU, and an access past an array's end stays
-    outside every array up to the next block.
+    ``addresses`` are the device addresses the capture read each array from
+    (``None`` for one it did not, such as scratch). Arrays are placed in the
+    order of those addresses, so a kernel that compares two pointers sees the
+    order it saw on the GPU, and each keeps the low 32 bits of its address, so
+    one that branches on a pointer's alignment (up to 4 GiB) takes the path it
+    took there. An access past an array's end stays outside every array up to
+    the next block. Distances between arrays are not kept: two adjacent
+    allocations would otherwise let an overflow of one read the other.
     """
-    laid_out, block = [], ARRAY_ALIGNMENT
-    for array, offset in zip(arrays, offsets or [0] * len(arrays)):
-        base = block + offset % ARRAY_ALIGNMENT
-        laid_out.append({**array, "base": f"0x{base:x}"})
-        block = ((base + 4 * array["shape"][0]) // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT
-    return laid_out
+    addresses = list(addresses) if addresses is not None else [None] * len(arrays)
+    order = sorted(range(len(arrays)), key=lambda i: (addresses[i] is None, addresses[i] or 0, i))
+    bases: dict[int, int] = {}
+    block = ARRAY_ALIGNMENT
+    for index in order:
+        base = block + (addresses[index] or 0) % ARRAY_ALIGNMENT
+        bases[index] = base
+        block = ((base + 4 * arrays[index]["shape"][0]) // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT
+    return [{**array, "base": f"0x{bases[index]:x}"} for index, array in enumerate(arrays)]
 
 
-def _captured_offset(allocation_id: str) -> int:
-    """The low bits of the device address the capture read an allocation from (its id is ``a`` + the address)."""
+def _captured_address(allocation_id: str) -> int:
+    """The device address the capture read an allocation from (its id is ``a`` + the address)."""
     match = re.fullmatch(r"a([0-9a-f]+)", allocation_id)
     if match is None:
         raise VoltaInputError(f"allocation {allocation_id} does not name its device address")
-    return int(match[1], 16) % ARRAY_ALIGNMENT
+    return int(match[1], 16)
 
 
 def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]) -> dict[str, Any]:
@@ -279,14 +287,15 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
     ``changed`` says, per allocation, whether the launch wrote it on the GPU:
     a written allocation is an output array, the others are inputs. Arrays
     are 32-bit words: the capture does not record element types. Each array's
-    base keeps the low 32 bits of the address the capture read it from.
+    base keeps the low 32 bits of the address the capture read it from, in
+    the order of those addresses.
     """
     explicit = info.explicit
     if len(explicit) != len(capsule.abi):
         raise VoltaInputError(f"the capsule has {len(capsule.abi)} arguments; the kernel takes {len(explicit)}")
     allocations = {item.id: item for item in capsule.allocations}
     arrays: dict[str, dict[str, Any]] = {}
-    offsets: dict[str, int] = {}
+    addresses: dict[str, int] = {}
     references: list[tuple[int, str, int]] = []
     values: dict[int, bytes] = {}
     scratch_sizes = {"scratch:global": capsule.scratch.global_bytes, "scratch:profile": capsule.scratch.profile_bytes}
@@ -307,7 +316,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
                     blob += b"\0" * (4 * words - len(blob))
                     array["contents"] = list(struct.unpack(f"<{words}i", blob))
                 arrays[allocation.id] = array
-                offsets[allocation.id] = _captured_offset(allocation.id)
+                addresses[allocation.id] = _captured_address(allocation.id)
             references.append((declared.offset, allocation.id, argument.byte_offset))
         elif argument.kind == "implicit":
             size = scratch_sizes.get(argument.ref or "", 0)
@@ -319,7 +328,7 @@ def describe_launch(capsule: ReplayCapsule, info: Any,
             from .native_launcher import _scalar_bytes
 
             values[declared.offset] = _scalar_bytes(argument)
-    laid_out = dict(zip(arrays, lay_out(list(arrays.values()), [offsets.get(key, 0) for key in arrays])))
+    laid_out = dict(zip(arrays, lay_out(list(arrays.values()), [addresses.get(key) for key in arrays])))
     pointers: dict[int, str] = {}
     for offset, key, byte_offset in references:
         if byte_offset:

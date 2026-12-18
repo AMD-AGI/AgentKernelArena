@@ -183,6 +183,20 @@ def _distinct(texts) -> list[str]:
     return list(dict.fromkeys(texts))
 
 
+def _unlisted(rule: str, number: int, check_name: str, check: VoltaCheck, aborted: str) -> tuple[Verdict, ...]:
+    """A finding for the witnesses Volta counted but did not print (it lists three per check).
+
+    The baseline check compares findings one by one, so the listed witnesses
+    alone would let a baseline that shares them excuse a new conflict among
+    the rest. This finding carries how many there were: a baseline excuses it
+    only with the same number unlisted.
+    """
+    if not check.omitted:
+        return ()
+    site = f"{check_name}: {check.omitted} witnesses after the {len(check.witnesses)} listed"
+    return (Verdict(rule, number, "rejected", f"volta omitted {site}{aborted}", site=site),)
+
+
 def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple[Verdict, ...]:
     """The rule's verdicts: one rejection per distinct witness, so the baseline check compares each one."""
     check = run.checks.get(check_name)
@@ -202,7 +216,7 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
             read_writes = _distinct(conflict_text(*w) for w in check.witnesses if _WRITE_WRITE.match(w[0]) is None)
             if read_writes:
                 return tuple(Verdict(rule, number, "rejected", text + aborted, site=text)
-                             for text in read_writes) + also
+                             for text in read_writes) + _unlisted(rule, number, check_name, check, aborted) + also
             if check.witnesses:
                 first = conflict_text(*check.witnesses[0])
                 status = "unchecked"
@@ -220,7 +234,7 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
                 texts.append(text + (": " + ", ".join(f"`{e}`" for e in events) if events else ""))
             if texts:
                 return tuple(Verdict(rule, number, "rejected", text + aborted, site=text)
-                             for text in _distinct(texts)) + also
+                             for text in _distinct(texts)) + _unlisted(rule, number, check_name, check, aborted) + also
             status, witness = "rejected", f"volta failed {check_name} without a witness"
         if status == "rejected":
             return (Verdict(rule, number, status, witness + aborted, site=witness),) + also

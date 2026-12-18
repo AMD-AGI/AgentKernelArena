@@ -79,7 +79,9 @@ def _codeobject():
     return codeobject
 
 
-def _allocations(launch_dir: Path, record: Mapping[str, Any], referenced: set[str]) -> tuple[AllocationSpec, ...]:
+def captured_allocations(launch_dir: Path, record: Mapping[str, Any],
+                         referenced: set[str]) -> tuple[AllocationSpec, ...]:
+    """The capsule's allocations for a launch record: those its arguments reach, with their blobs' hashes."""
     allocations = []
     for item in record["allocations"]:
         if item["id"] not in referenced:
@@ -95,7 +97,7 @@ def _allocations(launch_dir: Path, record: Mapping[str, Any], referenced: set[st
     return tuple(allocations)
 
 
-def _hip_launch_abi(record: Mapping[str, Any], data: bytes) -> tuple[AbiArgument, ...]:
+def hip_launch_abi(record: Mapping[str, Any], data: bytes) -> tuple[AbiArgument, ...]:
     """One ABI entry per explicit kernel argument, checked against the code object's metadata."""
     kernels = _codeobject().kernels(data)
     info = kernels.get(record["kernel_name"])
@@ -178,7 +180,7 @@ def build_capsule(
     if artifact.hsaco_sha256 != record["hsaco_sha256"]:
         raise CapsuleValidationError("lowered HSACO differs from the captured one")
     referenced = {argument.ref for argument in artifact.abi if argument.kind == "pointer"}
-    allocations = _allocations(launch_dir, record, referenced)
+    allocations = captured_allocations(launch_dir, record, referenced)
     capsule = ReplayCapsule(
         schema_version=1,
         producer=ProducerSpec(adapter="triton_aot", adapter_version="1", framework_version=framework_version,
@@ -210,7 +212,7 @@ def _build_hip_launch_capsule(launch_dir: Path, record: Mapping[str, Any], *, ma
     if hashlib.sha256(data).hexdigest() != record["code_object_sha256"]:
         raise CapsuleValidationError("captured code object hash does not match its record")
     code_object_version, xnack = code_object_target(data)
-    abi = _hip_launch_abi(record, data)
+    abi = hip_launch_abi(record, data)
     referenced = {argument.ref for argument in abi if argument.kind == "pointer" and argument.ref}
     capsule = ReplayCapsule(
         schema_version=1,
@@ -225,7 +227,7 @@ def _build_hip_launch_capsule(launch_dir: Path, record: Mapping[str, Any], *, ma
         launch=LaunchSpec(grid=tuple(int(v) for v in record["grid"]), block=tuple(int(v) for v in record["block"]),
                           dynamic_smem_bytes=int(record.get("dynamic_shared_bytes", 0))),
         abi=abi,
-        allocations=_allocations(launch_dir, record, referenced),
+        allocations=captured_allocations(launch_dir, record, referenced),
         scratch=ScratchSpec(),
         dispatch_count=1,
         base_dir=launch_dir,
@@ -242,5 +244,5 @@ def launch_code_object_sha256(launch: Mapping[str, Any]) -> str:
     return str(launch.get("code_object_sha256") or launch.get("hsaco_sha256") or "")
 
 
-__all__ = ["ADAPTERS", "CAPTURE_SCHEMA", "HIP_RUNTIME_RECORDER", "build_capsule", "code_object_target",
-           "launch_code_object_sha256", "load_manifest"]
+__all__ = ["ADAPTERS", "CAPTURE_SCHEMA", "HIP_RUNTIME_RECORDER", "build_capsule", "captured_allocations",
+           "code_object_target", "hip_launch_abi", "launch_code_object_sha256", "load_manifest"]

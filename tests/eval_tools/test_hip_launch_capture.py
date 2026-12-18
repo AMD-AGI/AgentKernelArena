@@ -13,7 +13,7 @@ import pytest
 from src.eval_tools.adapters.aka_v3_capsules import build_capsule, launch_code_object_sha256
 from src.eval_tools.adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from src.tools.arena_eval import codeobject
-from src.tools.arena_eval.launch_capture import CaptureSkip, LaunchRecorder, _from_buffer
+from src.tools.arena_eval.launch_capture import CaptureSkip, LaunchRecorder, _from_buffer, active_blocks
 
 
 # ------------------------------------------------------------- code objects
@@ -133,25 +133,26 @@ class _FakeRecorder(LaunchRecorder):
     """The recorder over fake device memory: ``memory`` maps an allocation base to its bytes."""
 
     def __init__(self, tmp_path: Path, memory: dict[int, bytearray], runtime_only: dict[int, int] | None = None,
-                 **limits):
+                 padding: dict[int, int] | None = None, **limits):
         super().__init__(tmp_path / "capture", arch="gfx950", max_launches=limits.get("max_launches", 8),
                          max_bytes=limits.get("max_bytes", 1 << 20))
         self.memory = memory
         # Allocations the runtime knows but PyTorch's allocator does not (hipMalloc): base -> size.
         self.runtime_only = runtime_only or {}
+        # Bytes the caching allocator rounded a block up by: base -> padding.
+        self.padding = padding or {}
         self._hip = object()  # no HIP runtime: memory is read from ``memory``
 
     def _blocks(self):
-        return sorted((base, len(data)) for base, data in self.memory.items())
+        return active_blocks([{"blocks": [
+            {"state": "active_allocated", "address": base, "requested_size": len(data),
+             "size": len(data) + self.padding.get(base, 0)} for base, data in self.memory.items()]}])
 
     def _device_memory(self, address):
         extents = [(base, len(data)) for base, data in self.memory.items()] + list(self.runtime_only.items())
         return any(base <= address < base + size for base, size in extents)
 
-    def _allocation(self, pointer, blocks):
-        for base, size in blocks:
-            if base <= pointer < base + size:
-                return base, size
+    def _address_range(self, pointer):
         raise CaptureSkip(f"pointer 0x{pointer:x} is outside every device allocation")
 
     def _read(self, base, size):
@@ -198,6 +199,34 @@ def test_a_launch_is_recorded_with_its_arguments_and_reachable_memory(tmp_path):
     changed = {item["id"]: item["changed"] for item in record["allocations"]}
     assert changed == {f"a{_SOURCE:x}": False, f"a{_DESTINATION:x}": True}
     assert (directory / f"a{_DESTINATION:x}.after.bin").read_bytes() == bytes(range(16))
+
+
+def test_allocator_blocks_are_taken_at_the_size_their_tensor_requested():
+    snapshot = [{"blocks": [
+        {"state": "active_allocated", "address": 0x2000, "requested_size": 4, "size": 512},
+        {"state": "active_allocated", "address": 0x1000, "size": 256},  # no request reported: the whole block
+        {"state": "inactive", "address": 0x3000, "requested_size": 8, "size": 512},
+    ]}]
+    assert active_blocks(snapshot) == [(0x1000, 256, 256), (0x2000, 4, 512)]
+
+
+def test_a_tensor_in_a_rounded_block_is_captured_at_its_requested_size(tmp_path):
+    memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
+    # Both tensors sit in 512-byte blocks: the 496 padding bytes are no part of either.
+    recorder = _FakeRecorder(tmp_path, memory, padding={_SOURCE: 496, _DESTINATION: 496})
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(), lambda: None)
+    (launch,) = recorder.launches
+    record = json.loads((recorder.output / launch["directory"] / "launch.json").read_text())
+    assert {item["id"]: item["byte_size"] for item in record["allocations"]} == {
+        f"a{_SOURCE:x}": 16, f"a{_DESTINATION:x}": 16}
+
+    # A pointer into a block's padding is outside its tensor: the launch is not relocated.
+    recorder = _FakeRecorder(tmp_path / "padding", memory, padding={_DESTINATION: 496})
+    recorder.active = True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0,
+                      _copy_buffer(destination=_DESTINATION + 16), lambda: None)
+    assert recorder.launches == [] and "in the padding after a 16-byte allocation" in recorder.skipped[0]
 
 
 def test_a_by_value_argument_holding_a_device_pointer_is_not_recorded(tmp_path):
@@ -482,3 +511,22 @@ def test_module_loads_supply_the_code_a_language_observer_missed(tmp_path, langu
     empty = {"code_objects": [], "skipped": []}
     _add_module_code_objects(empty, {}, tmp_path, language)
     assert len(empty["skipped"]) == 1
+
+    # An object the observer listed whole is narrowed to the launched kernels,
+    # unless some launch went unrecorded (no per-module record is passed).
+    observed = {"code_objects": [{"code_object": "observed.co", "sha256": digest, "kernels": None}], "skipped": []}
+    _add_module_code_objects(observed, {digest: data}, tmp_path, language, {digest: {"_Z4copyPKfPfiS_"}})
+    assert [item["kernels"] for item in observed["code_objects"]] == [["_Z4copyPKfPfiS_"]]
+    whole = {"code_objects": [{"code_object": "observed.co", "sha256": digest, "kernels": None}], "skipped": []}
+    _add_module_code_objects(whole, {digest: data}, tmp_path, language, None)
+    assert [item["kernels"] for item in whole["code_objects"]] == [None]
+
+
+def test_a_hip_extension_object_stays_whole_after_a_module_load_of_it(tmp_path):
+    from src.tools.arena_eval.sanitize import _add_module_code_objects
+
+    data = copy_kernel()
+    digest = hashlib.sha256(data).hexdigest()
+    manifest = {"code_objects": [{"code_object": "unbundled.co", "sha256": digest, "kernels": None}], "skipped": []}
+    _add_module_code_objects(manifest, {digest: data}, tmp_path, "hip", {digest: {"_Z4copyPKfPfiS_"}})
+    assert [item["kernels"] for item in manifest["code_objects"]] == [None]

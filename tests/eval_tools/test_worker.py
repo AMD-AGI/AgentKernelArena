@@ -524,15 +524,21 @@ _LDS_RACE = (
     'RACE kernel=lds_exchange symbol=_Z12lds_exchangeILb0EEvPiPKi dispatch=1 type=LDS access=read reg=4 wave=0 '
     "lane=0 wg=0,0,0 conflict=unknown\n  Conflict: transfer from VGPRs into LDS at PC 0x10, wave 1.\nEND_RACE\n")
 _DMA_RACE = _LDS_RACE.replace("transfer from VGPRs into LDS", "load into LDS")
-_SUMMARY = "ROCJITSU RACE DETECTION SUMMARY\n"
 
 
-def _rocjitsu_probe(outputs: dict[str, str]):
+def _dispatch(mode: str) -> str:
+    """The line rocJITsu prints for each dispatch it instruments."""
+    kernel = "lds_dma_exchange" if mode.startswith("dma_") else "lds_exchange"
+    return f'[rocjitsu] Kernel dispatch: "{kernel}<{str(mode.endswith("safe")).lower()}>" symbol=_Z0\n'
+
+
+def _rocjitsu_probe(outputs: dict[str, str], dispatched: bool = True):
     calls: dict[str, list[str]] = {}
 
     def run_step(name, argv, **_kwargs):
         calls[name] = argv
-        text = "" if name == "compile" else f"{name}_RUN_COMPLETED\n" + _SUMMARY + outputs.get(name, "")
+        text = "" if name == "compile" else (f"{name}_RUN_COMPLETED\n" + (_dispatch(name) if dispatched else "")
+                                                + outputs.get(name, ""))
         return {"command": argv, "returncode": 0, "_stdout": "", "_stderr": text}
 
     return calls, run_step
@@ -562,6 +568,11 @@ def test_rocjitsu_positive_control_needs_both_races_and_both_clean_twins(tmp_pat
     monkeypatch.setattr(worker, "_run_probe_step", run_step)
     result = worker._rocjitsu_positive(evidence, tmp_path / "probes", tmp_path, tmp_path / "a4")
     assert result["passed"] is False and result["controls"]["safe"] == {**result["controls"]["safe"], "reports": 1}
+    # A run in which rocJITsu instrumented no probe dispatch proves nothing about the detector.
+    _, run_step = _rocjitsu_probe({"racy": _LDS_RACE, "dma_racy": _DMA_RACE}, dispatched=False)
+    monkeypatch.setattr(worker, "_run_probe_step", run_step)
+    result = worker._rocjitsu_positive(evidence, tmp_path / "probes", tmp_path, tmp_path / "a5")
+    assert result["passed"] is False and result["controls"]["racy"]["detector_ran"] is False
 
 
 def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path, monkeypatch) -> None:

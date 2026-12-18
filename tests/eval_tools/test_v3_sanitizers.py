@@ -754,6 +754,21 @@ def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(t
     assert "rocjitsu_v3_race_on_unattested_replay" in crashed.summary
 
 
+@pytest.mark.parametrize("index, change, message", [
+    (1, {"byte_offset": 4}, "argument arg1"),       # the destination pointer moved inside its allocation
+    (2, {"value": 8}, "argument arg2"),             # another element count
+    (1, {"kind": "value", "value": 0}, "pointer arguments"),
+])
+def test_rocjitsu_v3_reads_a_race_only_for_the_launch_its_triton_capsule_describes(tmp_path, index, change, message):
+    context = _rocjitsu_artifacts(tmp_path, replay="pass")
+    path = Path(context.artifact_dir) / "v3-rocjitsu" / "capture" / "launch-00" / "launch.json"
+    record = json.loads(path.read_text())
+    record["arguments"][index].update(change)
+    path.write_text(json.dumps(record))
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings and message in result.summary
+
+
 def test_rocjitsu_v3_is_unverified_on_a_replay_with_differing_outputs(tmp_path):
     context = _rocjitsu_artifacts(tmp_path, replay="differs")
     (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text('[rocjitsu] Kernel dispatch: "copy_kernel"\n')

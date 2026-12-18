@@ -957,7 +957,8 @@ def _add_module_code_objects(manifest: dict, module_objects: dict, output: Path,
                              module_kernels: dict | None = None) -> None:
     """List the modules the role loaded at run time (hipModuleLoadData), which are its code too.
 
-    Each lists only the kernels launched from it: a module can hold other
+    Each lists only the kernels launched from it, including one the
+    language's observer already listed: a module can hold other
     specializations the case never ran. Code is missing only when neither
     the language's own source nor the runtime's module loads gave any. A HIP
     extension's kernels are launched through its unbundled code objects, so
@@ -965,6 +966,13 @@ def _add_module_code_objects(manifest: dict, module_objects: dict, output: Path,
     """
     module_kernels = module_kernels or {}
     listed = {item["sha256"] for item in manifest["code_objects"]}
+    # A module the language's observer already listed whole: the recorded
+    # dispatches narrow it too. A HIP extension's unbundled objects are left
+    # whole, since their stub launches are not counted per module.
+    if language != "hip":
+        for item in manifest["code_objects"]:
+            if item["kernels"] is None and module_kernels.get(item["sha256"]):
+                item["kernels"] = sorted(module_kernels[item["sha256"]])
     for digest, data in module_objects.items():
         if digest not in listed:
             path = output / f"module-{len(manifest['code_objects']):02d}.co"
@@ -984,7 +992,7 @@ def _asm_code_objects(output: Path) -> list[dict]:
     for index, (digest, image, _symbols) in enumerate(asm.opened_code_objects()):
         path = output / f"asm-{index:02d}.co"
         path.write_bytes(image)
-        # Like HIP's unbundled objects: every kernel in the object is analysed.
+        # Every kernel in the object is analysed, unless the recorder saw which ones ran.
         objects.append({"code_object": path.name, "sha256": digest, "kernels": None})
     return objects
 

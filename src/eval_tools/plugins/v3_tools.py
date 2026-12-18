@@ -17,7 +17,13 @@ import json
 from dataclasses import replace
 from pathlib import Path
 
-from ..adapters.aka_v3_capsules import launch_code_object_sha256, load_manifest
+from ..adapters.aka_v3_capsules import (
+    HIP_RUNTIME_RECORDER,
+    captured_allocations,
+    hip_launch_abi,
+    launch_code_object_sha256,
+    load_manifest,
+)
 from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from ..contracts import (
     CapabilityCheck,
@@ -153,15 +159,54 @@ def capsule_mismatch(output: Path, entry: dict, capsule: ReplayCapsule) -> str:
 
     Launches of one code object differ in kernel, geometry, arguments and
     memory, so the capsule must be the one built beside that launch's record
-    (its files resolve inside that directory) for the record's kernel and grid.
+    (its files resolve inside that directory) and must say what the record
+    says: its code object, kernel and grid, the memory each argument points
+    at, and for a HIP launch also its block, dynamic LDS and every argument.
     """
     launch_dir = (output / "capture" / str(entry.get("directory", ""))).resolve()
     if (output / str(entry.get("capsule", ""))).resolve() != launch_dir / "capsule.json":
         return "the capsule is not the one built beside its launch's record"
-    record = json.loads((launch_dir / "launch.json").read_text(encoding="utf-8"))
+    try:
+        return _record_mismatch(launch_dir, json.loads((launch_dir / "launch.json").read_text(encoding="utf-8")),
+                                capsule)
+    except (KeyError, IndexError, CapsuleValidationError) as error:
+        return f"the launch record does not describe a capsule: {error}"
+
+
+def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> str:
     if record.get("kernel_name") != capsule.code_object.kernel_name or \
             [int(value) for value in record.get("grid") or ()] != list(capsule.launch.grid):
         return "the capsule is not its launch's kernel and grid"
+    if launch_code_object_sha256(record) != capsule.code_object.sha256:
+        return "the capsule's code object is not its launch's"
+    if record.get("recorder") == HIP_RUNTIME_RECORDER:
+        data = (launch_dir / record["code_object"]).read_bytes()
+        if (list(capsule.launch.block), capsule.launch.dynamic_smem_bytes) != (
+                [int(value) for value in record["block"]], int(record.get("dynamic_shared_bytes", 0))):
+            return "the capsule's block or dynamic LDS is not its launch's"
+        if tuple(capsule.abi) != hip_launch_abi(record, data):
+            return "the capsule's arguments are not its launch's"
+    else:
+        # A Triton capsule names each argument after its index in the call.
+        arguments = {int(argument["index"]): argument for argument in record["arguments"]}
+        bound = [argument for argument in capsule.abi if argument.kind in ("pointer", "scalar")]
+        if sum(argument["kind"] == "tensor" for argument in arguments.values()) != \
+                sum(argument.kind == "pointer" for argument in bound):
+            return "the capsule's pointer arguments are not its launch's"
+        for argument in bound:
+            source = arguments.get(int(argument.name.removeprefix("arg")), {})
+            if argument.kind == "pointer":
+                same = source.get("kind") == "tensor" and \
+                    (str(source["allocation"]), int(source["byte_offset"])) == (argument.ref, argument.byte_offset)
+            else:
+                value = source.get("value")
+                same = source.get("kind") == "value" and (int(value) if isinstance(value, bool) else value) == \
+                    argument.value
+            if not same:
+                return f"the capsule's argument {argument.name} is not its launch's"
+    referenced = {argument.ref for argument in capsule.abi if argument.kind == "pointer" and argument.ref}
+    if tuple(capsule.allocations) != captured_allocations(launch_dir, record, referenced):
+        return "the capsule's memory is not its launch's"
     return ""
 
 
