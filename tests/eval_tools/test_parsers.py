@@ -118,11 +118,21 @@ def test_rocjitsu_parses_the_current_lds_report_with_its_elf_symbol():
     assert finding.kernel == "_Z13transpose_ldsPKiPi"
     # The site names both instructions by their offsets in the code object
     # that holds them, never by the absolute PCs.
-    assert finding.location == ("wave=0,lane=0,lds=508,site=ds_read_b32 v1, v1 offset:508@0x11728"
+    assert finding.location == ("wave=0,lane=0,lds=508,against_wave=1,site=ds_read_b32 v1, v1 offset:508@0x11728"
                                 "<-ds_write_b32 v0, v1@0x1171c")
     assert finding.metadata["access"] == "read" and finding.metadata["hazard"] == "RAW"
     assert finding.metadata["register_or_byte"] == 508 and finding.metadata["dispatch"] == "2"
     assert rocjitsu_dispatch_kernels(_CURRENT_LDS_RACE) == ("transpose_lds", "_Z13transpose_ldsPKiPi")
+
+
+def test_rocjitsu_races_with_different_opposing_waves_are_apart():
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    race = _CURRENT_LDS_RACE.partition("RACE ")[2]
+    other = "RACE " + race.replace("wave 1.", "wave 2.")
+    result = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE + other)
+    # The same instructions and byte racing with another wave is another race.
+    assert [item.location.split(",site=")[0] for item in result.findings] == [
+        "wave=0,lane=0,lds=508,against_wave=1", "wave=0,lane=0,lds=508,against_wave=2"]
 
 
 def test_rocjitsu_parses_a_register_wait_hazard():
@@ -135,7 +145,7 @@ def test_rocjitsu_parses_a_register_wait_hazard():
     assert "register 12" in finding.message
     # PCs move between runs; they stay out of the identity the baseline matches on.
     assert "0x7f" not in finding.location
-    assert finding.location == "wave=3,lane=0,vgpr=12,counter=vmcnt,site=?@0x1020<-?@0x1000"
+    assert finding.location == "wave=3,lane=0,vgpr=12,counter=vmcnt,against_wave=3,site=?@0x1020<-?@0x1000"
 
 
 def test_rocjitsu_keeps_reports_of_one_register_at_different_sites_apart():

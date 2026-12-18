@@ -182,8 +182,12 @@ def read_log(log: str, returncode: int | None, arrays: tuple[tuple[int, int], ..
     deadlock = re.search(r"^  trace: deadlock, (.*)$", log, re.MULTILINE)
     if (conclusion[1] == "REJECTED") != bool(failed or deadlock):
         raise VoltaLogError(f"volta concluded {conclusion[1]} with the checks {failed} failed")
-    aborted = re.search(r"aborted at (instruction \d+: .*)", log)
-    return VoltaLog(checks=checks, abort=aborted[1].strip() if aborted else "",
+    # The wave that aborted is part of where: the same register and lane at
+    # the same instruction in another wave is another access.
+    aborted = re.search(r"(?:\bwave (\d+) )?aborted at (instruction \d+: )(.*)", log)
+    abort = "" if aborted is None else (aborted[2] + (f"wave {aborted[1]}: " if aborted[1] else "")
+                                        + aborted[3].strip())
+    return VoltaLog(checks=checks, abort=abort,
                     deadlock=f"the trace deadlocked, {deadlock[1].strip()}" if deadlock else "", arrays=arrays,
                     conclusion=conclusion[1], kernel_line=kernel_line, captured=captured)
 
@@ -264,12 +268,14 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple
                 status, witness = "unchecked", f"volta failed {check_name} without naming a witness"
         else:
             texts = []
-            for text, events, _ in check.witnesses:
+            for text, events, sources in check.witnesses:
                 violation = _EPOCH.match(text)
                 if violation is not None:
                     text = (f"generation {violation[2]} of barrier {violation[1]}"
                             f" is not separated from generation {violation[3]}")
-                texts.append(text + (": " + ", ".join(f"`{e}`" for e in events) if events else ""))
+                # Each event with the thread that made it: two threads' violations stay apart.
+                texts.append(text + (": " + ", ".join(f"`{e}` ({s})" for e, s in zip(events, sources))
+                                     if events else ""))
             if texts:
                 return _listed(rule, number, check_name, check, _distinct(texts), aborted) + also
             # A failure that names no witness would match any other one.
@@ -544,27 +550,34 @@ def _judged_runs(runs: list[VoltaLog], kernel: str, confirms: list[VoltaLog | No
     rule at the same instruction and access; any other verdict is unverified
     (``unconfirmed`` says why when there is no such run).
     """
-    indexed: dict[int, tuple[str, set, set, dict]] = {}
+    indexed: dict[int, tuple[str, dict, set, dict]] = {}
 
-    def index(confirm: VoltaLog | None) -> tuple[str, set, set, dict]:
+    def index(confirm: VoltaLog | None) -> tuple[str, dict, set, dict]:
         """A confirming run's verdicts, judged once: (why it confirms nothing, rejections' keys, proved
         rules, rejections by rule)."""
         if id(confirm) not in indexed:
             if confirm is None or confirm.failure:
                 why = unconfirmed or "no run at the captured addresses" if confirm is None else \
                     f"the run at the captured addresses did not conclude ({confirm.failure})"
-                indexed[id(confirm)] = (why, set(), set(), {})
+                indexed[id(confirm)] = (why, {}, set(), {})
             else:
                 there = judge(confirm)
+                # A rule whose witnesses this run listed incompletely: what it
+                # confirms is no more excusable than what it found.
+                incomplete = {other.rule for other in there if not other.excusable}
                 indexed[id(confirm)] = (
-                    "", {_confirmation_key(other, confirm.captured) for other in there if other.status == "rejected"},
+                    "", {_confirmation_key(other, confirm.captured): other.rule not in incomplete
+                         for other in there if other.status == "rejected"},
                     {other.rule for other in there if other.status == "proved"},
                     {other.rule: other for other in there if other.status == "rejected"})
         return indexed[id(confirm)]
 
     def agreed(item: Verdict, run: VoltaLog, confirm: VoltaLog | None) -> Verdict:
         why, found, proved, rejected = index(confirm)
-        if item.status == "rejected" and _confirmation_key(item, run.captured) not in found:
+        key = _confirmation_key(item, run.captured) if item.status == "rejected" else None
+        if key is not None and key in found:
+            return item if found[key] else replace(item, excusable=False)
+        if key is not None:
             detail = why or "the run at the captured addresses did not reproduce it"
         elif item.status == "proved" and item.rule not in proved:
             detail = why or (f"the run at the captured addresses rejected it: "

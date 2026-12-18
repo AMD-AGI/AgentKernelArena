@@ -113,6 +113,7 @@ def _race_blocks(text: str) -> Iterable[tuple[re.Match[str], dict[str, str], str
 _TRACE_ROW_RE = re.compile(r"^[ \t]*(?:==>)?[ \t]*0x([0-9a-fA-F]+)[ \t]+([^;\n]*?)[ \t]*(?:;[^\n]*)?$", re.M)
 _CURRENT_PC_RE = re.compile(r"Current access:[^\n]*? at PC 0x([0-9a-fA-F]+)")
 _CONFLICT_PC_RE = re.compile(r"Conflict:[^\n]*? at PC 0x([0-9a-fA-F]+)")
+_CONFLICT_WAVE_RE = re.compile(r"Conflict:[^\n]*?\bwave (\d+)")
 
 
 _LOADED_RE = re.compile(r"^AKA_REPLAY_LOADED base=0x([0-9a-fA-F]+) size=0x([0-9a-fA-F]+) delta=(-?\d+)\s*$", re.M)
@@ -216,15 +217,18 @@ def parse_rocjitsu(
         reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
         hazard = _RACE_KIND_RE.search(raw)
         site = _race_site(fields, raw, loaded)
+        # The wave on the other side of the race, when the report names it.
+        against = (found.group(1) if (found := _CONFLICT_WAVE_RE.search(raw)) is not None else None)
         # The identity the baseline comparison matches on: the lane, the byte or
         # register (and the wait counter of a register hazard), and the site of
         # the two accesses as offsets into their code object.
         location = (f"wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
                     f"{memory.lower()}={fields.get('reg', '?')}"
                     + (f",counter={fields['counter']}" if fields.get("counter") else "")
+                    + (f",against_wave={against}" if against is not None else "")
                     + f",site={site}")
         finding_key = (memory.lower(), fields.get("access"), reg, wave, lane, fields.get("wg"), kernel,
-                       fields.get("counter"), site)
+                       fields.get("counter"), site, against)
         if finding_key in seen_findings:
             continue
         seen_findings.add(finding_key)

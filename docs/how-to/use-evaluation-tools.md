@@ -110,7 +110,8 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   location (Waitcheck, rocJITsu, Volta, TileLens) must match a baseline
   finding in kind, kernel and location. A rocJITsu location is the wave and
   lane, the LDS byte or register (with the wait counter of a register
-  hazard), and the site: the two accesses' instructions and their offsets in
+  hazard), the wave on the other side of the race when the report names it,
+  and the site: the two accesses' instructions and their offsets in
   the code object, which the replay launcher reads from where the runtime
   loaded it. A report whose load address is unknown keeps its absolute PCs,
   so it matches a baseline finding only at the same address; one with no
@@ -118,7 +119,7 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   baseline race on the same byte and lane may come from other instructions.
   A Volta
   location is its rule, VR1 to VR6, and its site: the instruction the run
-  stopped at with what it did there (the register and lane of a pending
+  stopped at, in which wave, with what it did there (the register and lane of a pending
   read, the LDS offset), or the witness, whose lines are counted from the
   kernel's label so code added before the kernel does not move them. A
   global address in either is named by its array and the offset into it,
@@ -337,7 +338,9 @@ default per-tool deadline is 1200 seconds.
   (upstream prints three and counts the rest); were a report to count some,
   a count names no conflict, so the rule would be unverified, and no
   baseline finding would excuse the listed ones, since the list would be
-  incomplete. A failed check that names no witness is unverified too. Input arrays of up to 64 Ki words carry their captured
+  incomplete (also when only the run at the captured addresses lists them
+  incompletely). A failed check that names no witness is unverified too.
+  An epoch witness keeps the thread behind each of its events. Input arrays of up to 64 Ki words carry their captured
   contents, so indices loaded from them stay concrete.
 - CSAN sees PyTorch dispatches only; AKA's static policy already forbids
   candidates from switching streams.

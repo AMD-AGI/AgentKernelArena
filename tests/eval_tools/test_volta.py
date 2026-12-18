@@ -180,13 +180,36 @@ def test_a_run_stopped_at_a_defect_rejects_its_rule_and_leaves_the_others_unveri
     assert statuses(log, code) == dict.fromkeys(_RULES, "unchecked") | {rule: "rejected"}
 
 
+def test_barrier_epoch_violations_of_two_threads_are_apart():
+    other = _EPOCH.replace("e140 t1 ", "e141 t2 ")
+    log, code = volta_log({"barrier epochs (named barriers)": _EPOCH + other})
+    locations = [item.location for item in judged_result(judge(read_log(log, code, ())), "k").findings]
+    assert len(locations) == 2 and "(t1)" in locations[0] and "(t2)" in locations[1]
+
+
+def test_a_confirmation_that_lists_witnesses_incompletely_leaves_them_unexcusable():
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from src.eval_tools.plugins.volta import _judged_runs
+
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
+    there, there_code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (3 more)\n"})
+    result, _ = _judged_runs([read_log(log, code, ())], "k", [read_log(there, there_code, ())])
+    assert [item.metadata.get(BASELINE_EXCUSABLE) for item in result.findings] == [False]
+    result, _ = _judged_runs([read_log(log, code, ())], "k", [read_log(log, code, ())])
+    assert [item.metadata.get(BASELINE_EXCUSABLE) for item in result.findings] == [None]
+
+
 def test_a_defect_a_run_stopped_at_is_located_at_its_instruction():
     log, code = volta_log(abort="wave 1 aborted at instruction 6: 4-byte read at 0x10010 is not an element of an "
                                 "input array")
     (finding,) = judged_result(judge(read_log(log, code, ((0x10000, 0x10010),))), "k").findings
     assert finding.kind == "volta-global_bounds"
-    # The address is named by its array and offset, which do not move with the layout.
-    assert finding.location == "VR6@instruction 6: 4-byte read at a0+0x10 is not an element of an input array"
+    # The address is named by its array and offset, which do not move with the layout; the wave is kept.
+    assert finding.location == ("VR6@instruction 6: wave 1: 4-byte read at a0+0x10 is not an element of an "
+                                "input array")
+    other = log.replace("wave 1 aborted", "wave 2 aborted")
+    (elsewhere,) = judged_result(judge(read_log(other, code, ((0x10000, 0x10010),))), "k").findings
+    assert elsewhere.location != finding.location
 
 
 def test_reads_past_different_arrays_at_one_instruction_are_apart():
@@ -239,7 +262,7 @@ def test_defects_at_one_instruction_number_on_different_resources_are_apart():
         return finding.location
 
     first = location("wave 0 aborted at instruction 7: vector register v1 in lane 0 has a pending load")
-    assert first == "VR3@instruction 7: vector register v1 in lane 0 has a pending load"
+    assert first == "VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load"
     assert first != location("wave 0 aborted at instruction 7: vector register v9 in lane 0 has a pending load")
     # LDS offsets are the kernel's own and stay in the location.
     assert location("wave 1 aborted at instruction 8: LDS access at 0x100 is misaligned or outside the "
