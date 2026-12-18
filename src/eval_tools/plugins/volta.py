@@ -550,11 +550,22 @@ def _judged_runs(runs: list[VoltaLog], kernel: str, confirm: VoltaLog | None,
             why, found = f"the run at the captured addresses did not conclude ({confirm.failure})", set()
         else:
             why = "the run at the captured addresses did not reproduce it"
-            found = {(item.rule, finding_location(item)) for item in judge(confirm) if item.status == "rejected"}
+            found = {_confirmation_key(item) for item in judge(confirm) if item.status == "rejected"}
         verdicts = tuple(Verdict(item.rule, item.number, "unchecked", f"unconfirmed: {why}")
-                         if item.status == "rejected" and (item.rule, finding_location(item)) not in found else item
+                         if item.status == "rejected" and _confirmation_key(item) not in found else item
                          for item in verdicts)
     return judged_result(_distinct_verdicts(verdicts), kernel), ""
+
+
+def _confirmation_key(item: Verdict) -> tuple[str, str]:
+    """A rejection's rule and site with its global addresses left out.
+
+    The two layouts can name one access by different arrays (an overrun past
+    a neighbour is named from the nearest array below it), so a rejection is
+    confirmed by the same rule at the same instruction, access and LDS
+    offsets.
+    """
+    return item.rule, re.sub(r"\ba\d+\+0x[0-9a-f]+", "a?", finding_location(item))
 
 
 def _confirm_log(output: Path, entry: dict, capsule: ReplayCapsule, line: int,

@@ -811,6 +811,12 @@ def test_rocjitsu_v3_counts_only_its_capsules_kernel(tmp_path):
         + _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel", "kernel=copy<float> symbol=?"))
     result = get_plugin("rocjitsu").parse(context, execution())
     assert result.finding == FindingStatus.FOUND and "copy_kernel" in repr(result.findings[0])
+    # Also a display name with spaces.
+    context = _rocjitsu_artifacts(tmp_path / "spaces", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(
+        '[rocjitsu] Kernel dispatch: "copy<float, int>" symbol="copy_kernel"\n'
+        + _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel", "kernel=copy<float, int> symbol=?"))
+    assert get_plugin("rocjitsu").parse(context, execution()).finding == FindingStatus.FOUND
 
 
 @pytest.mark.parametrize("built, recorded, same", [

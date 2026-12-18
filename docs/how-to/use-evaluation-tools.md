@@ -190,7 +190,9 @@ default per-tool deadline is 1200 seconds.
   be attributed leaves a launch with no attributed finding unverified. `replay_outputs` counts replays whose outputs matched exactly,
   differed, or did not complete. The replay places each buffer at the offset
   its captured address had in a 64 KiB block, so a kernel that picks a path
-  by a pointer's alignment takes the GPU's; the replay marker must name the
+  by a pointer's alignment takes the GPU's, but distances between buffers are
+  not kept: a kernel whose path depends on them could take another path that
+  still writes the same bytes (a known limit). The replay marker must name the
   digest of the capsule replayed. Tensor-descriptor arguments and
   non-zero global scratch cannot be lowered yet. A HIP-runtime launch is not
   recorded when its code object was loaded before recording began, when a
@@ -248,8 +250,11 @@ default per-tool deadline is 1200 seconds.
   path in this layout than on the GPU, so a run that may have found
   something is run again with every allocation at its captured address;
   a rejection is a finding only when that run rejects the same rule at the
-  same site, and is unverified otherwise (also when that run does not
-  conclude). A repeated identical launch is judged from the analysed one's
+  same instruction and access (the two layouts may name one global address
+  by different arrays), and is unverified otherwise (also when that run
+  does not conclude). A run that found nothing is not run again, so a
+  defect on a path only the captured layout takes is not reported (a known
+  limit: it can miss a defect, never block a clean launch). A repeated identical launch is judged from the analysed one's
   runs at its own captured addresses; its rejections are confirmed by the
   analysed launch's second run only when its allocations lie at the same
   distances. A report longer than 64 MiB stops the run, which is then

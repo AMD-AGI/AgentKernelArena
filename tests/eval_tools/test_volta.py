@@ -963,3 +963,21 @@ def test_a_report_longer_than_the_limit_stops_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr(volta_adapter, "LOG_LIMIT_BYTES", 4096)
     run = volta_adapter.run(str(script), tmp_path / "kernel.s", tmp_path / "launch.json", cpu_seconds=10)
     assert run.failure.startswith("report: volta wrote more than 4096 bytes") and len(run.log) <= 4096
+
+
+def test_an_overrun_named_by_another_array_at_the_captured_addresses_is_still_confirmed():
+    from src.eval_tools.plugins.volta import _judged_runs
+
+    captured = ((0x1000, 0x1010), (0x1100, 0x1110))
+    # Read 0x200 bytes past a0: a0+0x200 apart, but past a1 (a1+0x100) at the captured addresses.
+    log, code = volta_log(abort="wave 1 aborted at instruction 6: 4-byte read at 0x100000200 is not an element of "
+                                "an input array")
+    run = read_log(log, code, ((0x100000000, 0x100000010), (0x200000000, 0x200000010)), captured=captured)
+    there, there_code = volta_log(abort="wave 1 aborted at instruction 6: 4-byte read at 0x1200 is not an element "
+                                        "of an input array")
+    confirm = read_log(there, there_code, captured, captured=captured)
+    result, _ = _judged_runs([run], "k", confirm)
+    assert result.status == "finding"
+    # Another instruction there is not a confirmation.
+    elsewhere = read_log(there.replace("instruction 6", "instruction 9"), there_code, captured, captured=captured)
+    assert _judged_runs([run], "k", elsewhere)[0].status == "inconclusive"

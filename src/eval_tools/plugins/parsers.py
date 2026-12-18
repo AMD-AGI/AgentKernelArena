@@ -94,9 +94,15 @@ def rocjitsu_dispatch_kernels(text: str) -> tuple[str, ...]:
     return tuple(names)
 
 
+# A display name may hold spaces (``copy<float, int>``): it runs to the next field.
+_RACE_KERNEL_RE = re.compile(r"(?:^|\s)kernel=(.*?)(?=\s+\w+=|\s*$)")
+
+
 def _race_blocks(text: str) -> Iterable[tuple[re.Match[str], dict[str, str], str]]:
     for match in _RACE_START_RE.finditer(text):
         fields = dict(_RACE_FIELD_RE.findall(match.group("fields")))
+        if (kernel := _RACE_KERNEL_RE.search(match.group("fields"))) is not None:
+            fields["kernel"] = kernel.group(1)
         if "type" not in fields:
             continue  # prose that happens to start with RACE
         end = text.find("END_RACE", match.end())
