@@ -281,8 +281,8 @@ class NativeLauncherContract:
                     ]
                 )
 
-        for i in range(len(capsule.allocations)):
-            lines.append(f"  HIP_OK(hipFree(device_{i}));")
+        for i in range(len(capsule.allocations)):  # the allocation, not the aligned pointer inside it
+            lines.append(f"  HIP_OK(hipFree(raw_{i}));")
         lines.extend(
             [
                 "  if (global_scratch) HIP_OK(hipFree(global_scratch));",

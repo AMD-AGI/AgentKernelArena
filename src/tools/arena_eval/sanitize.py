@@ -1063,12 +1063,21 @@ def capture(contract, role: str) -> dict:
                 objects = hip_code_objects(library, output) if library.is_file() else []
                 if objects:
                     runtime.use_library(library, objects)
-            _run_once(contract, call, case, device)  # warm-up: JIT compilation and module loads
+            runtime.warmup = True
+            try:
+                _run_once(contract, call, case, device)  # warm-up: JIT compilation and module loads
+            finally:
+                runtime.warmup = False
             runtime.active = True
             try:
                 _run_once(contract, call, case, device)
             finally:
                 runtime.active = False
+            # A kernel only the warm-up call launched (a one-time
+            # initialisation) was not recorded, so no replay checked it.
+            manifest["replay_skipped"].extend(
+                f"{name}: launched only in the warm-up call, which is not recorded"
+                for name in sorted(runtime.warmup_kernels - runtime.dispatched_kernels))
             if language == "hip":
                 manifest["code_objects"] = [{"code_object": item.name,
                                              "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),

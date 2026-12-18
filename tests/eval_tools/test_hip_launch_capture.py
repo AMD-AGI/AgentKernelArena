@@ -201,6 +201,22 @@ def test_a_launch_is_recorded_with_its_arguments_and_reachable_memory(tmp_path):
     assert (directory / f"a{_DESTINATION:x}.after.bin").read_bytes() == bytes(range(16))
 
 
+def test_a_kernel_launched_only_in_the_warm_up_call_is_noted(tmp_path):
+    memory = {_SOURCE: bytearray(range(16)), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory)
+    ran = []
+    recorder.warmup = True  # the unrecorded warm-up call: a one-time initialisation kernel and the copy
+    recorder.asm_hook(copy_kernel(), "_Z4initv", (1, 1, 1), (64, 1, 1), 0, b"", lambda: ran.append("init"))
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(),
+                      lambda: ran.append("copy"))
+    recorder.warmup, recorder.active = False, True
+    recorder.asm_hook(copy_kernel(), "_Z4copyPKfPfiS_", (2, 1, 1), (64, 1, 1), 0, _copy_buffer(),
+                      lambda: ran.append("copy"))
+    assert ran == ["init", "copy", "copy"] and len(recorder.launches) == 1
+    # The initialisation kernel ran on the GPU but no replay checked it.
+    assert recorder.warmup_kernels - recorder.dispatched_kernels == {"_Z4initv"}
+
+
 def test_allocator_blocks_are_taken_at_the_size_their_tensor_requested():
     snapshot = [{"blocks": [
         {"state": "active_allocated", "address": 0x2000, "requested_size": 4, "size": 512},

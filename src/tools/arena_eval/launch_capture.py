@@ -149,6 +149,12 @@ class LaunchRecorder:
         self.unidentified: list[str] = []   # such launches whose code object is not known: Waitcheck misses them
         self.bytes = 0
         self.active = False
+        # The warm-up call is not recorded, but the role kernels it launches
+        # are noted: one that the recorded call does not launch again was not
+        # checked by any replay.
+        self.warmup = False
+        self.warmup_kernels: set[str] = set()
+        self.dispatched_kernels: set[str] = set()
         # The launch each thread has between its two callbacks; one lock
         # serialises the bookkeeping, since HIP calls arrive on any thread.
         self._inflight: dict[int, dict] = {}
@@ -420,6 +426,8 @@ class LaunchRecorder:
                 self._leave(f"the launch failed with hipError {status}" if status else "")
                 return
             if not self.active:
+                if self.warmup:
+                    self._note_warmup(api, function, stream, caller)
                 return
             entry = self._arrive()
             if api in _UNRECORDED:
@@ -446,6 +454,7 @@ class LaunchRecorder:
                 digest = hashlib.sha256(data).hexdigest()
                 self.module_objects.setdefault(digest, data)
                 self.module_kernels.setdefault(digest, set()).add(info.name)
+            self.dispatched_kernels.add(info.name)
             grid, block = self._geometry(api, dims)
             values = self._values(info, args, extra)
             self._record(entry, info.name,
@@ -454,6 +463,35 @@ class LaunchRecorder:
             self.skipped.append(str(exc))
         except Exception as exc:  # a recording failure must never break the role's launch
             self.skipped.append(f"recorder error: {type(exc).__name__}: {exc}"[:400])
+
+    def _note_warmup(self, api, function, stream, caller) -> None:
+        """Note a role kernel the warm-up call launched; a module's code goes where Waitcheck reads it."""
+        try:
+            if api in _UNRECORDED:
+                name, by_stub = _UNRECORDED[api]
+                if self._ours_by_stub(function) if by_stub else self._ours_by_caller(caller):
+                    self.unrecorded_launches += 1
+                    self.warmup_kernels.add(f"a {name} launch")  # names no kernel a later launch could match
+                    if not by_stub:
+                        self._keep_module(name, function)
+                return
+            if api in _STUB_APIS:
+                if not self._ours_by_stub(function):
+                    return
+                _, info = self._stub_kernel(function or 0, stream or 0)
+            else:
+                if not self._ours_by_caller(caller):
+                    return
+                data, info = self._module_kernel(function or 0)
+                digest = hashlib.sha256(data).hexdigest()
+                self.module_objects.setdefault(digest, data)
+                self.module_kernels.setdefault(digest, set()).add(info.name)
+            self.warmup_kernels.add(info.name)
+        except (CaptureSkip, codeobject.CodeObjectError) as exc:
+            self.warmup_kernels.add(f"a launch whose kernel is not known ({exc})")
+            self.unidentified.append(f"warm-up call: a launch whose code object is not known ({exc})")
+        except Exception as exc:  # noting must never break the role's launch
+            self.warmup_kernels.add(f"a launch the recorder could not note ({type(exc).__name__})")
 
     def _keep_module(self, name: str, function) -> None:
         """Keep the code object of a module launch that is not recorded, so Waitcheck still checks it."""
@@ -477,7 +515,10 @@ class LaunchRecorder:
     def asm_hook(self, image: bytes, symbol: str, grid, block, shared_bytes: int, packed: bytes, run) -> None:
         """Called by ``aka_asm`` for each launch; ``run`` performs it."""
         if not self.active:
+            if self.warmup:
+                self.warmup_kernels.add(symbol)
             return run()
+        self.dispatched_kernels.add(symbol)
         entry = self._arrive()
         try:
             self._hip = self._hip or _hip_runtime()

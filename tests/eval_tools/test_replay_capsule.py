@@ -133,6 +133,8 @@ def test_a_replayed_buffer_keeps_the_low_bits_of_its_captured_address(tmp_path):
     source = NativeLauncherContract().render(ReplayCapsule.load(path))
     assert "HIP_OK(hipMalloc(&raw_0, " in source and f" + {REPLAY_ALIGNMENT}ULL));" in source
     assert f"((0x0ULL - reinterpret_cast<std::uintptr_t>(raw_0)) % {REPLAY_ALIGNMENT}ULL);" in source
+    # The allocation HIP returned is freed, not the aligned pointer inside it.
+    assert "HIP_OK(hipFree(raw_0));" in source and "hipFree(device_" not in source
 
 
 @pytest.mark.parametrize(

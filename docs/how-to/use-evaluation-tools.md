@@ -203,7 +203,11 @@ default per-tool deadline is 1200 seconds.
   settings. Each skipped launch leaves
   rocJITsu and Volta unverified, and so does a launch the tool's deadline left
   no time to replay, or one its index does not account for (Volta analyses
-  identical launches once; a repeat must be identical to an analysed one). Waitcheck reads code objects, not launches: a launch the
+  identical launches once; a repeat must be identical to an analysed one).
+  The capture records the second of two calls (the first compiles and loads
+  modules); a role kernel only the first call launched, such as a one-time
+  initialisation, leaves rocJITsu and Volta unverified for a HIP, FlyDSL or
+  asm role, and its module's code is still given to Waitcheck. Waitcheck reads code objects, not launches: a launch the
   recorder skipped leaves it short only when its code object is missing too.
   Of a module the role loaded at run time, or a FlyDSL or asm code object,
   it checks the kernels launched from it (every kernel when a launch went
