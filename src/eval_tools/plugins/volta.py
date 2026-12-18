@@ -546,18 +546,29 @@ def _judged_runs(runs: list[VoltaLog], kernel: str, confirms: list[VoltaLog | No
     rule at the same instruction and access; any other verdict is unverified
     (``unconfirmed`` says why when there is no such run).
     """
+    indexed: dict[int, tuple[str, set, set, dict]] = {}
+
+    def index(confirm: VoltaLog | None) -> tuple[str, set, set, dict]:
+        """A confirming run's verdicts, judged once: (why it confirms nothing, rejections' keys, proved
+        rules, rejections by rule)."""
+        if id(confirm) not in indexed:
+            if confirm is None or confirm.failure:
+                why = unconfirmed or "no run at the captured addresses" if confirm is None else \
+                    f"the run at the captured addresses did not conclude ({confirm.failure})"
+                indexed[id(confirm)] = (why, set(), set(), {})
+            else:
+                there = judge(confirm)
+                indexed[id(confirm)] = (
+                    "", {_confirmation_key(other, confirm.captured) for other in there if other.status == "rejected"},
+                    {other.rule for other in there if other.status == "proved"},
+                    {other.rule: other for other in there if other.status == "rejected"})
+        return indexed[id(confirm)]
+
     def agreed(item: Verdict, run: VoltaLog, confirm: VoltaLog | None) -> Verdict:
-        if confirm is None or confirm.failure:
-            why = unconfirmed or "no run at the captured addresses" if confirm is None else \
-                f"the run at the captured addresses did not conclude ({confirm.failure})"
-            there: tuple[Verdict, ...] = ()
-        else:
-            why, there = "", judge(confirm)
-        if item.status == "rejected" and _confirmation_key(item, run.captured) not in {
-                _confirmation_key(other, confirm.captured) for other in there if other.status == "rejected"}:
+        why, found, proved, rejected = index(confirm)
+        if item.status == "rejected" and _confirmation_key(item, run.captured) not in found:
             detail = why or "the run at the captured addresses did not reproduce it"
-        elif item.status == "proved" and item.rule not in {other.rule for other in there if other.status == "proved"}:
-            rejected = {other.rule: other for other in there if other.status == "rejected"}
+        elif item.status == "proved" and item.rule not in proved:
             detail = why or (f"the run at the captured addresses rejected it: "
                              f"{rejected[item.rule].site or rejected[item.rule].detail}" if item.rule in rejected
                              else "the run at the captured addresses did not prove it")

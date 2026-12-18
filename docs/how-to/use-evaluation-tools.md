@@ -207,9 +207,10 @@ default per-tool deadline is 1200 seconds.
   happen to hold one); an address of memory outside both (a raw `hipMalloc`)
   is not looked for, and a replay that follows one does not reproduce the
   GPU's outputs, so it attests nothing. A HIP-runtime launch is not
-  recorded when its code object was loaded before recording began, when an
-  `aka_asm` launch's argument buffer holds a nonzero byte in no argument its
-  metadata declares (handwritten code can read it; replay would pass zero), when a
+  recorded when its code object was loaded before recording began, when a
+  packed argument buffer (`aka_asm`'s, or a module launch's `extra`) holds a
+  nonzero byte in no argument the kernel's metadata declares (the kernel
+  receives the whole buffer; replay would pass zero), when a
   by-value argument holds, at any byte offset, an address of memory the
   runtime allocated, pinned or registered (it cannot be relocated for
   replay), when its code object is a compressed offload bundle, when it

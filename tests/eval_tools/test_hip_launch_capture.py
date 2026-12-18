@@ -427,6 +427,24 @@ def test_an_asm_launch_with_a_nonzero_byte_in_no_declared_argument_is_not_record
     assert "nonzero byte at offset 200, in no argument its metadata declares" in recorder.skipped[0]
 
 
+def test_a_module_launch_with_a_nonzero_byte_in_no_declared_argument_is_not_recorded():
+    import ctypes
+
+    info = codeobject.kernels(copy_kernel())["_Z4copyPKfPfiS_"]
+
+    def values(packed: bytes) -> list[bytes]:
+        # hipModuleLaunchKernel's ``extra``: {BUFFER_POINTER, &buffer, BUFFER_SIZE, &size, END}
+        buffer, size = ctypes.create_string_buffer(packed, len(packed)), ctypes.c_size_t(len(packed))
+        extra = [1, ctypes.addressof(buffer), 2, ctypes.addressof(size), 3]
+        return LaunchRecorder._values(info, None, extra)
+
+    packed = bytearray(_copy_buffer())
+    assert len(values(bytes(packed))) == len(info.explicit)
+    packed[250] = 1   # the kernel receives it; replay would pass zero
+    with pytest.raises(CaptureSkip, match="nonzero byte at offset 250"):
+        values(bytes(packed))
+
+
 def test_a_buffer_holding_a_device_address_is_not_recorded(tmp_path):
     table = 0x7F0000300000  # a tensor the launch does not name, live in the caching allocator
     for holder, address in ((_SOURCE, _DESTINATION + 4), (_DESTINATION, table + 16)):

@@ -1042,6 +1042,20 @@ def test_an_overrun_named_by_another_array_at_the_captured_addresses_is_still_co
     assert _judged_runs([run], "k", [other])[0].status == "inconclusive"
 
 
+def test_a_report_with_thousands_of_witnesses_is_confirmed_in_one_pass():
+    import time
+
+    from src.eval_tools.plugins.volta import _judged_runs
+
+    witnesses = "".join(_READ_AFTER_WRITE.replace("addr: 256", f"addr: {4 * index}") for index in range(2048))
+    log, code = volta_log({"memory-conflict freedom": witnesses})
+    run = read_log(log, code, ())
+    started = time.monotonic()
+    result, _ = _judged_runs([run], "k", [run])
+    # Each confirming run is judged once, not once per witness.
+    assert time.monotonic() - started < 5 and len(result.findings) == 2048
+
+
 def test_a_hidden_argument_the_capture_does_not_record_makes_the_launch_undescribable():
     from src.tools.arena_eval import codeobject
     from tests.eval_tools.test_hip_launch_capture import code_object, kernel_metadata

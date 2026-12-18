@@ -473,7 +473,9 @@ class LaunchRecorder:
             if buffer is None or size is None:
                 raise CaptureSkip("the launch's extra array has no argument buffer")
             packed = ctypes.string_at(buffer, size)
-            return _from_buffer(explicit, packed)
+            # The kernel receives the whole buffer; a byte in no declared
+            # argument that is not zero (what replay passes) could steer it.
+            return _from_buffer(explicit, packed, strict=True)
         if explicit:
             raise CaptureSkip("the launch passed no kernel arguments")
         return []
