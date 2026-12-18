@@ -163,14 +163,27 @@ def parse_rocjitsu(
     attested: bool,
     report_text: str = "",
     timed_out: bool = False,
+    only_kernel: Optional[str] = None,
 ) -> ParseResult:
+    """``only_kernel``: the one kernel whose reports count. A report that names
+    another kernel (a ROCm helper the run dispatched, such as a fill) is not a
+    finding of it; one that names no kernel cannot be attributed and leaves the
+    run inconclusive."""
     combined = "\n".join(part for part in (stdout, stderr, report_text) if part)
     kernel_matches = list(_KERNEL_RE.finditer(combined))
     loaded = _loaded_code_objects(combined)
     findings = []
+    unattributed = 0
     seen_findings: set[tuple[object, ...]] = set()
     for match, fields, raw in _race_blocks(combined):
         kernel = _kernel_symbol(fields.get("symbol")) or _kernel_symbol(fields.get("kernel"))
+        if only_kernel is not None:
+            # The report's own fields only: the log and the report are separate
+            # files, so the dispatch printed before it says nothing.
+            if kernel is None:
+                unattributed += 1
+            if kernel != only_kernel:
+                continue
         if kernel is None:
             for candidate in kernel_matches:
                 if candidate.start() < match.start():
@@ -220,6 +233,9 @@ def parse_rocjitsu(
                 },
             )
         )
+    if unattributed:
+        return ParseResult(INCONCLUSIVE, reason_code="rocjitsu_race_not_attributed",
+                           details=f"{unattributed} report(s) name no kernel", attested=attested)
     if findings:
         return ParseResult(FINDING, tuple(findings), "rocjitsu_race", attested=attested)
     if timed_out:

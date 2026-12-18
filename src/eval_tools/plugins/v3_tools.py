@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 from dataclasses import replace
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from ..adapters.aka_v3_capsules import (
     launch_code_object_sha256,
     load_manifest,
 )
+from ..adapters.native_launcher import _scalar_bytes
 from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from ..contracts import (
     CapabilityCheck,
@@ -204,9 +206,14 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
                 same = source.get("kind") == "tensor" and \
                     (str(source["allocation"]), int(source["byte_offset"])) == (argument.ref, argument.byte_offset)
             else:
+                # Compared as the bytes the kernel receives: a NaN equals
+                # itself there, and -0.0 is not +0.0.
                 value = source.get("value")
-                same = source.get("kind") == "value" and (int(value) if isinstance(value, bool) else value) == \
-                    argument.value
+                try:
+                    same = source.get("kind") == "value" and _scalar_bytes(replace(
+                        argument, value=int(value) if isinstance(value, bool) else value)) == _scalar_bytes(argument)
+                except (TypeError, ValueError, OverflowError, struct.error, CapsuleValidationError):
+                    same = False
             if not same:
                 return f"the capsule's argument {argument.name} is not its launch's"
     referenced = {argument.ref for argument in capsule.abi if argument.kind == "pointer" and argument.ref}
@@ -334,6 +341,7 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
     parsed, unverified = [], list(index.get("skipped") or []) + unaccounted(manifest, index)
     replays = {"exact": 0, "differs": 0, "incomplete": 0}
     unattested: list[str] = []
+    helpers: list[str] = []   # reports of kernels other than the capsule's, kept as a signal only
     for entry in index.get("entries", []):
         if "error" in entry:
             unverified.append(f"{entry.get('directory')}: {entry['error']}")
@@ -375,7 +383,14 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
         differs = entry["returncode"] == 4 and "AKA_REPLAY_RESULT differs" in combined
         replays["exact" if exact else "differs" if differs else "incomplete"] += 1
         attested = dispatched and exact
-        result = parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report)
+        # Only reports of the capsule's kernel count: the replay launcher's
+        # own HIP calls can dispatch ROCm helpers (a fill), which rocJITsu
+        # instruments too.
+        result = parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report,
+                                only_kernel=kernel)
+        everything = parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report)
+        helpers.extend(f"{entry['directory']} {item.kernel}: {item.kind} {item.location}"
+                       for item in everything.findings if item.kernel != kernel)
         if result.status == FINDING and not attested:
             unattested.extend(f"{entry['directory']} {kernel}: {item.kind} {item.location}" for item in result.findings)
             reason = ("rocjitsu_v3_race_on_differing_replay" if dispatched and differs
@@ -388,4 +403,4 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
         parsed.append(result)
     return parsed_to_run_result(plugin.name, aggregate("rocjitsu", parsed, unverified), execution,
                                 metadata={**_metadata(index, parsed), "replay_outputs": replays,
-                                          "unattested_races": unattested[:16]})
+                                          "unattested_races": unattested[:16], "other_kernel_races": helpers[:16]})

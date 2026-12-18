@@ -704,7 +704,8 @@ def test_a_changed_captured_hsaco_is_rejected(tmp_path):
         build_capsule(directory, manifest={}, task_id="t", image_digest="d", rocm_version="r", framework_version="f")
 
 
-_RACE_REPORT = "RACE type=LDS reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown\n  write ds_write_b32\nEND_RACE\n"
+_RACE_REPORT = ("RACE kernel=copy_kernel symbol=copy_kernel dispatch=3 type=LDS access=read reg=508 wave=0 lane=0 "
+                "wg=0,0,0 conflict=unknown\n  write ds_write_b32\nEND_RACE\n")
 
 
 def _rocjitsu_artifacts(tmp_path: Path, *, replay: str):
@@ -780,6 +781,48 @@ def test_rocjitsu_v3_reads_a_race_only_for_its_launchs_workgroup_and_lds(tmp_pat
     result = get_plugin("rocjitsu").parse(context, execution())
     assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
     assert "block or dynamic LDS" in result.summary
+
+
+def test_rocjitsu_v3_counts_only_its_capsules_kernel(tmp_path):
+    # A ROCm helper the replay launcher dispatched (a fill) is not the candidate's kernel.
+    helper = _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel",
+                                  "kernel=__amd_rocclr_fillBufferUnAligned symbol=__amd_rocclr_fillBufferUnAligned")
+    context = _rocjitsu_artifacts(tmp_path / "helper", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(helper)
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.CLEAN and not result.findings
+    assert result.metadata["other_kernel_races"]
+    # A report naming no kernel cannot be attributed.
+    unnamed = _RACE_REPORT.replace("kernel=copy_kernel symbol=copy_kernel dispatch=3 ", "")
+    context = _rocjitsu_artifacts(tmp_path / "unnamed", replay="pass")
+    (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text(unnamed + _RACE_REPORT)
+    result = get_plugin("rocjitsu").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    assert "rocjitsu_race_not_attributed" in result.summary
+
+
+@pytest.mark.parametrize("built, recorded, same", [
+    (float("nan"), float("nan"), True),   # NaN is not equal to itself as a number, but its bytes are
+    (0.0, -0.0, False),                   # equal as numbers, not as the bytes the kernel receives
+    (1.5, 1.5, True),
+])
+def test_a_triton_scalar_is_compared_as_the_bytes_the_kernel_receives(tmp_path, built, recorded, same):
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    path = directory / "launch.json"
+    record = json.loads(path.read_text())
+    record["signature"]["n"] = "fp32"
+    record["arguments"][2]["value"] = built
+    path.write_text(json.dumps(record))
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    record["arguments"][2]["value"] = recorded
+    path.write_text(json.dumps(record))
+    mismatch = v3_tools._record_mismatch(directory, json.loads(path.read_text()), capsule)
+    assert (mismatch == "") is same
+    assert same or "argument arg2" in mismatch
 
 
 def test_rocjitsu_v3_accounts_for_every_captured_launch_and_its_own_capsule(tmp_path):

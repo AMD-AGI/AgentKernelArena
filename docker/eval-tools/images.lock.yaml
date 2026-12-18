@@ -79,6 +79,9 @@ tools:
     commit: 886c9fd117cc2969a8a0709fd2f860dbf8d32f19
     crate: volta_cli
     rust_toolchain: 1.100.0
+    rustup_init:
+      version: 1.29.4
+      sha256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
     patches:
       - docker/eval-tools/volta/list-every-witness.patch
     license: MIT

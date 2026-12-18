@@ -324,6 +324,12 @@ def _info(capsule: ReplayCapsule):
     return codeobject.kernels(capsule.resolve(capsule.code_object.path).read_bytes())[capsule.code_object.kernel_name]
 
 
+@pytest.mark.parametrize("target", ["amdgcn-amd-amdhsa--gfx950", "amdgcn-amd-amdhsa--gfx950:sramecc+:xnack-",
+                                    "amdgcn-amd-amdhsa-unknown-gfx950", "amdgcn-amd-amdhsa-unknown-gfx950:xnack-"])
+def test_the_disassembler_is_given_the_processor_of_any_target_spelling(target):
+    assert volta_adapter.processor(target) == "gfx950"
+
+
 def test_an_array_keeps_the_low_bits_of_its_captured_address():
     arrays = [{"name": "a0", "shape": [4]}, {"name": "a1", "shape": [0x8000]}]
     # A kernel that branches on a pointer's alignment takes the path it took on the GPU.
@@ -633,6 +639,26 @@ def test_volta_is_clean_only_when_every_captured_launch_is_accounted_for(tmp_pat
     _repeat_launch(context, entry={"duplicate_of": "elsewhere"})
     orphan = get_plugin("volta").parse(context, execution())
     assert orphan.finding == FindingStatus.INCONCLUSIVE and "was not verified" in orphan.summary
+
+
+def test_a_repeated_launch_is_judged_at_its_own_captured_addresses(tmp_path, monkeypatch):
+    # The first launch's overflow of a0 lands in a1 on the GPU (unverified);
+    # the repeat's allocations lie apart, so the same run is a finding for it.
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path / "probe"), verify_files=True)
+    arrays = volta_adapter.launch_config(capsule, _info(capsule), volta_adapter.changed_allocations(capsule))["arrays"]
+    base = int(arrays[0]["base"], 16)
+    size = 4 * arrays[0]["shape"][0]
+    log, code = volta_log(abort=f"wave 1 aborted at instruction 6: 4-byte read at {base + size:#x} is not an "
+                                "element of an input array")
+    context = _volta_artifacts(tmp_path / "run", log, code)
+    _repeat_launch(context, entry={})
+    adjacent = ((0x1000, 0x1000 + size), (0x1000 + size, 0x1000 + 2 * size))
+    apart = ((0x1000, 0x1000 + size), (0x900000000, 0x900000000 + size))
+    monkeypatch.setattr(volta_plugin, "_captured_extents",
+                        lambda item: apart if item.base_dir.name == "repeat" else adjacent)
+    result = get_plugin("volta").parse(context, execution())
+    assert result.finding == FindingStatus.FOUND
+    assert [item.kind for item in result.findings] == ["volta-global_bounds"]
 
 
 def test_a_repeated_launch_must_be_the_one_its_twin_analysed(tmp_path):

@@ -765,22 +765,30 @@ def gpu_asan(contract, role: str) -> dict:
 class _Capture:
     """Records Triton/Gluon launches: compiled kernel, grid, arguments, memory before and after."""
 
-    def __init__(self, output: Path):
+    def __init__(self, output: Path, code_only: bool = False):
         self.output = output
         self.launches: list[dict] = []
         self.skipped: list[str] = []
         self.bytes = 0
         self.active = False
+        # A code-only capture (Waitcheck's) keeps each launched kernel's code
+        # object and name, with no memory snapshot and no launch or byte limit.
+        self.code_only = code_only
+        self.code_objects: dict[str, dict] = {}   # SHA256 -> code object entry
 
     def _storage(self, tensor):
         storage = tensor.untyped_storage()
         return storage.data_ptr(), storage.nbytes(), storage
 
     def record(self, jit, args, kwargs, grid, run):
-        import torch
-
         if not self.active:
             return run()
+        if self.code_only:
+            kernel = run()
+            self._keep_code(kernel, getattr(jit, "__name__", "?"))
+            return kernel
+        import torch
+
         if len(self.launches) >= CAPTURE_MAX_LAUNCHES:
             self.skipped.append(f"launch limit {CAPTURE_MAX_LAUNCHES}")
             return run()
@@ -822,6 +830,21 @@ class _Capture:
         launch_grid = tuple(int(item) for item in launch_grid) + (1,) * (3 - len(tuple(launch_grid)))
         self._save(kernel, launch_grid, arguments, before, after)
         return kernel
+
+    def _keep_code(self, kernel, function: str) -> None:
+        hsaco = kernel.asm.get("hsaco") if kernel is not None and hasattr(kernel, "asm") else None
+        if not isinstance(hsaco, (bytes, bytearray)):
+            self.skipped.append(f"{function}: the launch returned no compiled kernel")
+            return
+        digest = hashlib.sha256(bytes(hsaco)).hexdigest()
+        name = str(kernel.name)
+        if digest not in self.code_objects:
+            path = self.output / "code" / f"{digest[:16]}.hsaco"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(bytes(hsaco))
+            self.code_objects[digest] = {"code_object": f"code/{path.name}", "sha256": digest, "kernels": []}
+        if name not in self.code_objects[digest]["kernels"]:
+            self.code_objects[digest]["kernels"].append(name)
 
     @staticmethod
     def _bytes(storage, nbytes: int) -> bytes:
@@ -1025,7 +1048,7 @@ def capture(contract, role: str) -> dict:
     # are identical at every comparison.
     recorder, original, observed, previous_profile, runtime = None, None, [], None, None
     if language in ("triton", "gluon"):
-        recorder = _Capture(output)
+        recorder = _Capture(output, code_only=os.environ.get(CODE_ONLY_ENV) == "1")
         original = recorder.install()
     else:
         from . import launch_capture
@@ -1061,6 +1084,7 @@ def capture(contract, role: str) -> dict:
             manifest["skipped"] = recorder.skipped
             manifest["code_objects"] = [{"code_object": item["hsaco"], "sha256": item["hsaco_sha256"],
                                          "kernels": [item["kernel_name"]]} for item in recorder.launches]
+            manifest["code_objects"] += list(recorder.code_objects.values())
         else:
             objects = []
             if language == "hip":

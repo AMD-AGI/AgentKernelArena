@@ -182,7 +182,11 @@ default per-tool deadline is 1200 seconds.
   need not round like the hardware, and once such a value feeds a branch or
   an address the replay can take a path the GPU did not. The races such a
   replay reports are listed in the record's `unattested_races`, never as
-  findings. `replay_outputs` counts replays whose outputs matched exactly,
+  findings. A race seeded into a kernel can change its outputs, so such a
+  replay may not reproduce them either. Only reports of the capsule's kernel
+  count: the replay launcher's HIP calls can dispatch ROCm helpers (a fill),
+  whose reports are listed in `other_kernel_races`, and a report that names
+  no kernel leaves the launch unverified. `replay_outputs` counts replays whose outputs matched exactly,
   differed, or did not complete. The replay places each buffer at the offset
   its captured address had in a 64 KiB block, so a kernel that picks a path
   by a pointer's alignment takes the GPU's; the replay marker must name the
@@ -209,8 +213,10 @@ default per-tool deadline is 1200 seconds.
   initialisation, leaves rocJITsu and Volta unverified for a HIP, FlyDSL or
   asm role (a kernel is its code object and symbol: the same name in another
   module is another kernel), and its module's code is still given to
-  Waitcheck. Waitcheck reads code objects, not launches: its capture takes
-  no memory snapshot and writes no replay record, and a launch the recorder
+  Waitcheck. Waitcheck reads code objects, not launches: its capture (also
+  of a Triton or Gluon role) keeps each launched kernel's code object and
+  name, takes no memory snapshot, writes no replay record and is not held to
+  the replay's launch and memory limits, and a launch the recorder
   skipped leaves it short only when its code object is missing too. The
   recorder forwards each HIP call to the runtime's own definition, also when
   a Python extension loaded the runtime into a local scope.
@@ -236,7 +242,11 @@ default per-tool deadline is 1200 seconds.
   not kept. An access past an array's end that, taken from that array, falls
   inside another allocation of the launch at the captured addresses leaves
   VR6 unverified, not a finding: on the GPU it may have been that
-  allocation's element. The capture names each allocation by its device address. A global address in a finding's
+  allocation's element. A kernel whose path depends on the distance between
+  two allocations (rather than their order or alignment) can take another
+  path in Volta than on the GPU; a finding on such a path is not checked
+  against the captured layout, a known limit. A repeated identical launch is
+  judged from the analysed one's run at its own captured addresses. The capture names each allocation by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
@@ -247,7 +257,8 @@ default per-tool deadline is 1200 seconds.
   says what that record says (code object, kernel, grid and the memory every
   pointer reaches; for a HIP-runtime launch also its block, dynamic LDS and
   every argument, for a Triton launch its workgroup size (`num_warps` times
-  the warp size), dynamic LDS and its pointer and scalar arguments;
+  the warp size), dynamic LDS and its pointer and scalar arguments, a
+  scalar compared as the bytes the kernel receives;
   rocJITsu checks the same), and recomputes the description from the
   capsule. Volta's AMD
   model has only input and output arrays; an allocation the launch changed is
@@ -359,7 +370,7 @@ The pinned sidecar dependencies are recorded in
 | `rocjitsu` | rocJITsu from pinned `rocm-systems` commit `32557c8c...` (the race plugin with direct-to-LDS tracking and LDS write-after-write reports), built with GCC 13 for `gfx950`. |
 | `rocjitsu_waitcheck` | rocJITsu Waitcheck experimental C API and CLI from pinned `rocm-systems` commit `38accdf9...`; zstd source is separately checksum-locked. |
 | `rocjitsu_consan` | rocJITsu ConSan HSA hook from pinned `rocm-systems` commit `ed35c0b...`, forced to strict record/replay mode. |
-| `volta` | Volta (`francois141/revolta`, MIT) `volta_cli` from pinned commit `886c9fd1...`, built by Rust 1.100.0 with that commit's lock file and one patch (`docker/eval-tools/volta/list-every-witness.patch`) so its report lists every witness of a failed check instead of three. |
+| `volta` | Volta (`francois141/revolta`, MIT) `volta_cli` from pinned commit `886c9fd1...`, built by Rust 1.100.0 (installed by rustup-init 1.29.4, checked against its published SHA-256) with that commit's lock file and one patch (`docker/eval-tools/volta/list-every-witness.patch`) so its report lists every witness of a failed check instead of three. |
 | `hip_fpsan` | HIP-FpSan headers/source from pinned commit `0ac9be8a...`. |
 | `page_fault_guard` | None: the scoring base unchanged (the lane only switches allocators off). |
 | `csan` | None: PyTorch's bundled `torch.cuda._sanitizer`. |

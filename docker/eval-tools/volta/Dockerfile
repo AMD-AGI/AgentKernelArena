@@ -9,6 +9,10 @@ ARG BUILD_JOBS=8
 ARG VOLTA_REPOSITORY=https://github.com/francois141/revolta
 ARG VOLTA_COMMIT=886c9fd117cc2969a8a0709fd2f860dbf8d32f19
 ARG RUST_TOOLCHAIN=1.100.0
+# The installer is a pinned release checked against its published SHA256;
+# rustup then checks every toolchain component against the channel manifest.
+ARG RUSTUP_VERSION=1.29.4
+ARG RUSTUP_INIT_SHA256=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -19,8 +23,12 @@ ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
 # Volta's command line prints three witnesses of a failed check and only counts
 # the rest; the patch prints every one, so the baseline comparison sees them all.
 COPY docker/eval-tools/volta/list-every-witness.patch /build/list-every-witness.patch
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y -q --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" \
+RUN curl --proto '=https' --tlsv1.2 -sSf -o /build/rustup-init \
+        "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+    && echo "${RUSTUP_INIT_SHA256}  /build/rustup-init" | sha256sum -c - \
+    && chmod +x /build/rustup-init \
+    && /build/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" \
+    && rm /build/rustup-init \
     && git init -q /build/revolta \
     && git -C /build/revolta fetch -q --depth 1 "${VOLTA_REPOSITORY}" "${VOLTA_COMMIT}" \
     && git -C /build/revolta checkout -q FETCH_HEAD \

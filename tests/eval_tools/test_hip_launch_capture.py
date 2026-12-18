@@ -243,6 +243,27 @@ def test_a_code_only_capture_reads_no_memory(tmp_path):
     assert recorder.dispatched_kernels == {(hashlib.sha256(copy_kernel()).hexdigest(), "_Z4copyPKfPfiS_")}
 
 
+def test_a_code_only_triton_capture_keeps_each_kernels_code_and_no_memory(tmp_path):
+    from types import SimpleNamespace
+
+    from src.tools.arena_eval.sanitize import CAPTURE_MAX_LAUNCHES, _Capture
+
+    capture = _Capture(tmp_path, code_only=True)
+    capture.active = True
+    first = SimpleNamespace(name="add_kernel", asm={"hsaco": b"\x7fELF add"})
+    second = SimpleNamespace(name="mul_kernel", asm={"hsaco": b"\x7fELF mul"})
+    jit = SimpleNamespace(__name__="add")
+    # No argument is bound or read, and no launch or byte limit applies.
+    for kernel in [first] * (CAPTURE_MAX_LAUNCHES + 4) + [second]:
+        assert capture.record(jit, ("not", "a", "tensor"), {}, None, lambda kernel=kernel: kernel) is kernel
+    capture.record(jit, (), {}, None, lambda: None)
+    assert capture.launches == [] and capture.skipped == ["add: the launch returned no compiled kernel"]
+    objects = sorted(capture.code_objects.values(), key=lambda item: item["kernels"])
+    assert [item["kernels"] for item in objects] == [["add_kernel"], ["mul_kernel"]]
+    for item in objects:
+        assert hashlib.sha256((tmp_path / item["code_object"]).read_bytes()).hexdigest() == item["sha256"]
+
+
 def test_allocator_blocks_are_taken_at_the_size_their_tensor_requested():
     snapshot = [{"blocks": [
         {"state": "active_allocated", "address": 0x2000, "requested_size": 4, "size": 512},

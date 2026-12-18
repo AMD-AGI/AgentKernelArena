@@ -491,23 +491,38 @@ def _captured_extents(capsule: ReplayCapsule) -> tuple[tuple[int, int] | None, .
     return tuple(extents)
 
 
-def _duplicate_mismatch(output: Path, entry: dict, captured: dict, verified: dict) -> str:
-    """Why a launch the entry point did not analyse is not covered by the identical one it names, or ``""``."""
+def _duplicate_runs(output: Path, entry: dict, captured: dict,
+                    verified: dict) -> tuple[list[VoltaLog], str, str]:
+    """The analysed runs of the identical launch a launch the entry point did not analyse names,
+    judged at its own captured addresses (VR6 depends on them), its kernel, and why they do not cover it."""
     twin = entry.get("duplicate_of")
     if twin not in verified:
-        return f"the launch it repeats ({twin}) was not verified"
+        return [], "", f"the launch it repeats ({twin}) was not verified"
     try:
         capsule = ReplayCapsule.load(output / entry["capsule"], verify_files=True)
         if captured.get(entry["directory"]) != capsule.code_object.sha256:
-            return "the capsule's code object is not the captured one"
+            return [], "", "the capsule's code object is not the captured one"
         problem = v3_tools.capsule_digest_mismatch(output, entry) or v3_tools.capsule_mismatch(output, entry, capsule)
         if problem:
-            return problem
-        if _launch_key(capsule) != verified[twin]:
-            return f"the launch is not identical to {twin}, the one analysed"
+            return [], "", problem
+        key, runs = verified[twin]
+        if _launch_key(capsule) != key:
+            return [], "", f"the launch is not identical to {twin}, the one analysed"
+        extents = _captured_extents(capsule)
     except (OSError, ValueError, KeyError, TypeError, CapsuleValidationError) as error:
-        return f"{type(error).__name__}: {error}"[:600]
-    return ""
+        return [], "", f"{type(error).__name__}: {error}"[:600]
+    return [replace(run, captured=extents) for run in runs], capsule.code_object.kernel_name, ""
+
+
+def _judged_runs(runs: list[VoltaLog], kernel: str) -> tuple[ParseResult | None, str]:
+    """The verdict of a launch's runs (earlier runs a repeat replaced, then the last), or why there is none."""
+    # What an earlier run found before it stopped is a definite witness.
+    earlier = [item for run in runs[:-1] if not run.failure for item in judge(run) if item.status == "rejected"]
+    run = runs[-1]
+    if run.failure and not earlier:
+        return None, f"{kernel}: {run.failure}"
+    verdicts = (() if run.failure else judge(run)) + tuple(earlier)
+    return judged_result(_distinct_verdicts(verdicts), kernel), ""
 
 
 # ---------------------------------------------------------------- plugin
@@ -549,7 +564,7 @@ class VoltaPlugin:
         captured = {item["directory"]: launch_code_object_sha256(item) for item in manifest.get("launches", [])}
         parsed, seconds = [], 0.0
         unverified = list(index.get("skipped") or []) + v3_tools.unaccounted(manifest, index)
-        verified: dict[str, str] = {}   # analysed launch -> the key of its launch description
+        verified: dict[str, tuple[str, list[VoltaLog]]] = {}   # analysed launch -> description key, runs
         duplicates = []
         for entry in index.get("entries", []):
             if "duplicate_of" in entry:
@@ -597,21 +612,22 @@ class VoltaPlugin:
             except (OSError, ValueError, KeyError) as error:
                 unverified.append(f"{entry['directory']}: {type(error).__name__}: {error}"[:600])
                 continue
-            # What an earlier run found before it stopped is a definite witness.
-            earlier = [item for run in logs[:-1] if not run.failure for item in judge(run) if item.status == "rejected"]
-            run = logs[-1]
-            if run.failure and not earlier:
-                unverified.append(f"{entry['directory']} {kernel}: {run.failure}"[:600])
+            result, problem = _judged_runs(logs, kernel)
+            if result is None:
+                unverified.append(f"{entry['directory']} {problem}"[:600])
                 continue
-            verdicts = (() if run.failure else judge(run)) + tuple(earlier)
-            parsed.append(judged_result(_distinct_verdicts(verdicts), kernel))
-            verified[entry["directory"]] = key
-        # A launch identical to an analysed one shares its verdict; any other
-        # is not covered.
+            parsed.append(result)
+            verified[entry["directory"]] = (key, logs)
+        # A launch identical to an analysed one is judged from that one's runs
+        # at its own captured addresses; any other is not covered.
         for entry in duplicates:
-            problem = _duplicate_mismatch(output, entry, captured, verified)
-            if problem:
-                unverified.append(f"{entry.get('directory')}: {problem}")
+            runs, kernel, problem = _duplicate_runs(output, entry, captured, verified)
+            if not problem:
+                result, problem = _judged_runs(runs, kernel)
+                if result is not None:
+                    parsed.append(result)
+                    continue
+            unverified.append(f"{entry.get('directory')}: {problem}"[:600])
         metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1)}
         return parsed_to_run_result(self.name, v3_tools.aggregate("volta", parsed, unverified), execution,

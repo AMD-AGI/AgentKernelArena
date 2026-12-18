@@ -114,6 +114,16 @@ def elf_target(code_object: bytes) -> str:
     return f"amdgcn-amd-amdhsa--{processor}{features}"
 
 
+def processor(target: str) -> str:
+    """The processor a target ID names: its triple's last field, without features.
+
+    Clang leaves the triple's environment empty (``amdgcn-amd-amdhsa--gfx950``);
+    MLIR-based compilers such as FlyDSL's spell it ``unknown``
+    (``amdgcn-amd-amdhsa-unknown-gfx950``).
+    """
+    return target.partition(":")[0].rpartition("-")[2]
+
+
 def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
     """An assembly source equivalent to ``code_object`` (one AMDHSA ELF), as Volta reads it.
 
@@ -128,7 +138,7 @@ def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
         metadata = notes[notes.index("---\n"):notes.index("\n...\n") + 5]
         target_match = re.search(r"amdhsa\.target:\s+(\S+)", metadata)
         target = target_match[1].strip("'\"") if target_match is not None else elf_target(code_object)
-        mcpu = f"--mcpu={target.rpartition('--')[2].partition(':')[0]}"
+        mcpu = f"--mcpu={processor(target)}"
         # ``-z``: a run of zero bytes is code like any other (0x00000000 is an
         # instruction); without it objdump prints "..." and the words vanish.
         text = _run_tool(_tool("llvm-objdump"), "-d", "-z", mcpu, str(path), deadline=deadline)
