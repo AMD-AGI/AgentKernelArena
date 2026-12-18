@@ -188,6 +188,10 @@ class NativeLauncherContract:
         # 64 KiB) takes the one it took on the GPU.
         for i, allocation in enumerate(capsule.allocations):
             low = captured_low_bits(allocation.id)
+            if low % max(int(allocation.alignment or 1), 1):
+                # An id that is no captured address (an external capsule's
+                # own name) keeps the alignment the capsule declares.
+                low = 0
             lines.extend(
                 [
                     f"  void* raw_{i} = nullptr;",

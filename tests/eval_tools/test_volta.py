@@ -505,6 +505,28 @@ def test_volta_records_an_identical_launch_as_a_repeat_of_the_analysed_one(tmp_p
     assert repeat["duplicate_of"] == first["directory"] and repeat["capsule_sha256"]
 
 
+def test_volta_analyses_an_identical_launch_at_other_captured_addresses_again(tmp_path, monkeypatch):
+    import itertools
+
+    entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 2)
+    monkeypatch.setattr(volta_adapter, "launch_key", lambda sha, config: "same")
+    monkeypatch.setattr(volta_adapter, "assembly", lambda data, *, deadline=None: "\t.text\n")
+    monkeypatch.setattr(volta_adapter, "run", lambda binary, isa, config, **kwargs: volta_adapter.VoltaRun(
+        returncode=0, log="", memory_bytes=0, seconds=0.1))
+    original, launches = volta_adapter.describe_launch, itertools.count()
+
+    def describe(capsule, info, changed, exact=False):
+        description, keys = original(capsule, info, changed, exact)
+        if not exact:  # the second launch's allocations lie 4 GiB higher: the same separated description
+            shift = next(launches) << 32
+            keys = [f"a{int(key[1:], 16) + shift:x}" if key.startswith("a") else key for key in keys]
+        return description, keys
+
+    monkeypatch.setattr(volta_adapter, "describe_launch", describe)
+    first, second = entrypoint._volta(args, tmp_path / "out", manifest)
+    assert "duplicate_of" not in first and "duplicate_of" not in second and second["confirm"]
+
+
 def test_volta_records_a_launch_whose_disassembly_ran_out_of_time(tmp_path, monkeypatch):
     import subprocess
 

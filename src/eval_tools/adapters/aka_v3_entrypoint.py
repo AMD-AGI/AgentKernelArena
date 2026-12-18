@@ -308,8 +308,10 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
             continue
         # Volta's verdict depends on the code and on everything the launch
         # description gives it (geometry, arguments, layout and the contents
-        # of small input arrays), so only an identical launch is analysed once.
-        key = volta.launch_key(capsule.code_object.sha256, description)
+        # of small input arrays), and its run at the captured addresses on
+        # those addresses (each allocation id is its address), so only an
+        # identical launch at the same addresses is analysed once.
+        key = (volta.launch_key(capsule.code_object.sha256, description), tuple(keys))
         if key in seen:
             # Recorded, so the scoring side can check that every captured
             # launch was analysed, here or as the identical one it names.

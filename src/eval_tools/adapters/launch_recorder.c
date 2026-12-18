@@ -49,7 +49,8 @@ enum {
   AKA_API_LAUNCH_KERNEL_EXC = 15,
   AKA_API_DRV_LAUNCH_KERNEL_EX = 16,
   AKA_API_GRAPH_LAUNCH = 17,
-  AKA_API_LAUNCH_BY_PTR = 18
+  AKA_API_LAUNCH_BY_PTR = 18,
+  AKA_API_HCC_MODULE_LAUNCH = 19
 };
 
 static aka_launch_callback_t callback;
@@ -424,6 +425,19 @@ int hipGraphLaunch(void *graph, void *stream) {
   NEXT(hipGraphLaunch, int (*)(void *, void *));
   int status;
   DISPATCH(AKA_API_GRAPH_LAUNCH, NULL, no_dims, 0, stream, NULL, NULL, next_hipGraphLaunch(graph, stream));
+  return status;
+}
+
+/* Deprecated, still exported by some runtimes: global sizes in work-items, with timing events. */
+int hipHccModuleLaunchKernel(void *function, uint32_t wx, uint32_t wy, uint32_t wz, uint32_t lx, uint32_t ly,
+                             uint32_t lz, size_t shared, void *stream, void **params, void **extra, void *start,
+                             void *stop) {
+  NEXT(hipHccModuleLaunchKernel, int (*)(void *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t,
+                                         size_t, void *, void **, void **, void *, void *));
+  int status;
+  DISPATCH(AKA_API_HCC_MODULE_LAUNCH, function, no_dims, 0, stream, NULL, NULL,
+           next_hipHccModuleLaunchKernel(function, wx, wy, wz, lx, ly, lz, shared, stream, params, extra, start,
+                                         stop));
   return status;
 }
 

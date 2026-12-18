@@ -485,7 +485,8 @@ def test_a_skipped_overlapping_launch_stays_in_flight_until_it_returns(tmp_path)
 
 
 @pytest.mark.parametrize("api,name,by_stub", [(10, "hipLaunchCooperativeKernel", True),
-                                              (17, "hipGraphLaunch", False)])
+                                              (17, "hipGraphLaunch", False),
+                                              (19, "hipHccModuleLaunchKernel", False)])
 def test_a_launch_through_an_api_that_is_not_recorded_is_listed(tmp_path, monkeypatch, api, name, by_stub):
     import src.tools.arena_eval.launch_capture as launch_capture
 

@@ -42,7 +42,8 @@ _STUB_APIS = frozenset({0, 3})  # the kernel is named by its host stub in the ro
 _UNRECORDED = {10: ("hipLaunchCooperativeKernel", True), 11: ("hipModuleLaunchCooperativeKernel", False),
                12: ("hipLaunchCooperativeKernelMultiDevice", False), 13: ("hipExtLaunchMultiKernelMultiDevice", False),
                14: ("hipModuleLaunchCooperativeKernelMultiDevice", False), 15: ("hipLaunchKernelExC", True),
-               16: ("hipDrvLaunchKernelEx", False), 17: ("hipGraphLaunch", False), 18: ("hipLaunchByPtr", True)}
+               16: ("hipDrvLaunchKernelEx", False), 17: ("hipGraphLaunch", False), 18: ("hipLaunchByPtr", True),
+               19: ("hipHccModuleLaunchKernel", False)}
 _CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint),
                              ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
                              ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_void_p)

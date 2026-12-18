@@ -189,7 +189,9 @@ default per-tool deadline is 1200 seconds.
   a display name is attributed through the dispatch records; one that cannot
   be attributed leaves a launch with no attributed finding unverified. `replay_outputs` counts replays whose outputs matched exactly,
   differed, or did not complete. The replay places each buffer at the offset
-  its captured address had in a 64 KiB block, so a kernel that picks a path
+  its captured address had in a 64 KiB block (a capsule whose allocation id
+  names no such address within the alignment it declares keeps that
+  alignment), so a kernel that picks a path
   by a pointer's alignment takes the GPU's, but distances between buffers are
   not kept: a kernel whose path depends on them could take another path that
   still writes the same bytes (a known limit). The replay marker must name the
@@ -202,7 +204,8 @@ default per-tool deadline is 1200 seconds.
   overlaps a launch on another host thread (either memory snapshot could hold
   the other's writes), or when it goes through a dispatch API the recorder
   does not decode (cooperative, multi-device, `hipLaunchKernelExC`,
-  `hipDrvLaunchKernelEx`, `hipGraphLaunch`). Launches of
+  `hipDrvLaunchKernelEx`, `hipGraphLaunch`, the deprecated
+  `hipHccModuleLaunchKernel`). Launches of
   PyTorch's and ROCm's own libraries (rocBLAS, hipBLASLt, MIOpen and others)
   are not the role's kernels and are not recorded, nor is a launch from an
   offload bundle with several different gfx950 images (feature variants such
@@ -263,12 +266,12 @@ default per-tool deadline is 1200 seconds.
   to where the capture read it (the two layouts may name one address by
   different arrays). Anything else, also a second run that does not
   conclude, is unverified. This doubles Volta's analysis time per launch.
-  A repeated identical launch is judged from the analysed one's runs at its
-  own captured addresses, and only when its allocations lie at the analysed
-  launch's captured addresses (otherwise it is unverified).
+  A launch identical to an analysed one, at the same captured addresses, is
+  judged from that one's runs; at other addresses it is analysed again.
   A report longer than 64 MiB stops the run, which is then unverified. The capture names each allocation by its device address. A global address in a finding's
-  location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
-  launch description, the contents of small input arrays included. A run
+  location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object,
+  launch description (the contents of small input arrays included) and set
+  of captured addresses. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
   lifetime), proves no rule; an allocation that is not whole 32-bit words is
   not described and stays unverified. The scoring process checks that the

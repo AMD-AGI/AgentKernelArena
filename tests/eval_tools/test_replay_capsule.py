@@ -135,6 +135,15 @@ def test_a_replayed_buffer_keeps_the_low_bits_of_its_captured_address(tmp_path):
     assert f"((0x0ULL - reinterpret_cast<std::uintptr_t>(raw_0)) % {REPLAY_ALIGNMENT}ULL);" in source
     # The allocation HIP returned is freed, not the aligned pointer inside it.
     assert "HIP_OK(hipFree(raw_0));" in source and "hipFree(device_" not in source
+    # An id that is no captured address (an external capsule's own name) keeps
+    # the alignment the capsule declares.
+    for name, alignment, low in (("a10001", 256, 0x0), ("a10100", 256, 0x100), ("a10001", 1, 0x1)):
+        raw = json.loads(path.read_text().replace('"buf"', f'"{name}"'))
+        raw["allocations"][0]["alignment"] = alignment
+        renamed = path.with_name(f"{name}-{alignment}.json")
+        renamed.write_text(json.dumps(raw))
+        source = NativeLauncherContract().render(ReplayCapsule.load(renamed))
+        assert f"((0x{low:x}ULL - reinterpret_cast<std::uintptr_t>(raw_0))" in source
 
 
 @pytest.mark.parametrize(
