@@ -25,6 +25,7 @@ from ..adapters.aka_v3_capsules import (
     hip_launch_abi,
     launch_code_object_sha256,
     load_manifest,
+    triton_launch_abi,
 )
 from ..adapters.native_launcher import _scalar_bytes
 from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
@@ -220,6 +221,15 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
                     same = False
             if not same:
                 return f"the capsule's argument {argument.name} is not its launch's"
+
+        # Each slot of the lowered ABI (Volta and the launcher read them in
+        # order) holds the argument the record's signature puts there.
+        def slots(abi):
+            return [(item.index, item.name, item.kind, item.c_type, item.size, item.ref, item.byte_offset)
+                    for item in abi]
+
+        if slots(capsule.abi) != slots(triton_launch_abi(record)):
+            return "the capsule's arguments are not in its launch's order"
     referenced = {argument.ref for argument in capsule.abi if argument.kind == "pointer" and argument.ref}
     named = [(str(item["id"]), int(item["byte_size"]), item["before_blob"], item["expected_blob"])
              for item in record["allocations"] if item["id"] in referenced]

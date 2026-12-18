@@ -1098,3 +1098,22 @@ def test_rocjitsu_v3_reports_a_race_in_an_attested_hip_launch_replay(tmp_path):
     mixed = get_plugin("rocjitsu").parse(
         _hip_rocjitsu_artifacts(tmp_path / "mixed", entry_adapter="triton_aot"), execution())
     assert mixed.finding == FindingStatus.INCONCLUSIVE
+
+
+def test_a_triton_capsule_must_hold_each_argument_in_its_launchs_slot(tmp_path):
+    from dataclasses import replace
+
+    from src.eval_tools.plugins import v3_tools
+
+    directory = _launch_dir(tmp_path)
+    record = json.loads((directory / "launch.json").read_text())
+    capsule = ReplayCapsule.load(build_capsule(directory, manifest={"case": "t1", "seed": 7, "role": "candidate"},
+                                               task_id="t", image_digest="sha256:image", rocm_version="10.0.0",
+                                               framework_version="3.8.0"), verify_files=True)
+    assert v3_tools._record_mismatch(directory, record, capsule) == ""
+    # The two pointers swapped slots but kept their names and allocations:
+    # Volta and the launcher read slots in order, so this is another launch.
+    first, second, *rest = capsule.abi
+    swapped = replace(capsule, abi=(replace(second, index=0), replace(first, index=1), *rest))
+    assert v3_tools._record_mismatch(directory, record, swapped) == \
+        "the capsule's arguments are not in its launch's order"

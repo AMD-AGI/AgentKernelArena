@@ -219,10 +219,11 @@ default per-tool deadline is 1200 seconds.
   initialisation, leaves rocJITsu and Volta unverified for a HIP, FlyDSL or
   asm role (a kernel is its code object and symbol: the same name in another
   module is another kernel), and its module's code is still given to
-  Waitcheck. For a Triton or Gluon role the same holds for a kernel function
-  only the first call launched (its autotuning trials are the same function
-  as the kernel the second call launches); Waitcheck's capture keeps its
-  last compiled code. Waitcheck reads code objects, not launches: its capture (also
+  Waitcheck. For a Triton or Gluon role the same holds for a compiled kernel
+  (code object and name) only the first call launched, such as another
+  specialization of a function the second call launched; launches inside
+  Triton's autotuner benchmarking are its trials, not the role's launches.
+  Waitcheck's capture keeps the code of such a kernel. Waitcheck reads code objects, not launches: its capture (also
   of a Triton or Gluon role) keeps each launched kernel's code object and
   name, takes no memory snapshot, writes no replay record and is not held to
   the replay's launch and memory limits, and a launch the recorder
@@ -243,7 +244,8 @@ default per-tool deadline is 1200 seconds.
   address), and an access past a tensor but inside its allocation is not out
   of bounds there. A PyTorch tensor's allocation is the size it requested,
   not the rounded allocator block it sits in; a pointer into a block's
-  padding is not recorded. Each array lies in a 4 GiB block of its own at the
+  padding, or into an allocator block that holds no tensor, is not
+  recorded. Each array lies in a 4 GiB block of its own at the
   offset its captured address had in one (the low 32 bits are kept), in the
   order of the captured addresses, so a branch on a pointer's alignment or on
   which of two pointers is lower takes the GPU's path, and an access past
@@ -275,8 +277,9 @@ default per-tool deadline is 1200 seconds.
   says what that record says (code object, kernel, grid and the memory every
   pointer reaches; for a HIP-runtime launch also its block, dynamic LDS and
   every argument, for a Triton launch its workgroup size (`num_warps` times
-  the warp size), dynamic LDS and its pointer and scalar arguments, a
-  scalar compared as the bytes the kernel receives;
+  the warp size), dynamic LDS and its pointer and scalar arguments, each
+  in the slot its signature gives and a scalar compared as the bytes the
+  kernel receives;
   rocJITsu checks the same), and recomputes the description from the
   capsule. Volta's AMD
   model has only input and output arrays; an allocation the launch changed is
@@ -579,7 +582,7 @@ worker:
 | `triton_fpsan` | Compile both equivalent and known-wrong reference/candidate pairs in separate caches; require matching/distinct digests respectively and FpSan compiler metadata for every compiled kernel. |
 | `gpu_asan` | Compile and run safe/OOB HIP fixtures and safe/OOB Triton fixtures; the task profile selects the relevant lane. |
 | `rocjitsu` | Under the race configuration, a barrier-protected LDS exchange and a waited direct-to-LDS load must run clean, a racy LDS exchange must report an LDS race, and a racy direct-to-LDS load must report a race on the load into LDS; every run must complete and print the detector's summary. |
-| `volta` | Compile a barrier-protected and a racy LDS exchange into one code object, describe each launch as a captured one is described, and require the production verdict rules to prove the first and reject the second under VR1. |
+| `volta` | Compile a barrier-protected and a racy LDS exchange into one code object, describe each launch as a captured one is described, run each in both layouts (apart and at a captured address), and require the production verdict rules, which count a verdict only where the two runs agree, to prove the first and reject the second under VR1. |
 | `rocjitsu_waitcheck` | Compile unbundled `gfx950` code objects and run the production entrypoint, inventory, C API, and parser on the correct-wait and missing-wait fixtures; retain a direct CLI hazard check as an independent engine control. |
 | `rocjitsu_consan` | Compile raw safe/racy HSACOs plus an image-owned module launcher, run the production entrypoint with separate instrumented/oracle argv, require the oracle environment to be scrubbed, and make the production parser return clean/finding with exact FNV attribution. |
 | `hip_fpsan` | Require explicitly ported equivalent expressions to match and a known-wrong expression to produce a different digest. |

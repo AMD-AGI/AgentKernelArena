@@ -72,6 +72,34 @@ def _constant_key(raw: str) -> Any:
     return tuple(value) if isinstance(value, list) else value
 
 
+def _triton_source(record: Mapping[str, Any]) -> tuple[SimpleNamespace, dict[int, tuple[str, int]], dict[int, Any]]:
+    """A Triton launch record's compiled source (signature, constants, argument names), pointer bindings
+    and scalar values, keyed by argument position."""
+    pointer_bindings: dict[int, tuple[str, int]] = {}
+    scalar_values: dict[int, Any] = {}
+    for argument in record["arguments"]:
+        index = int(argument["index"])
+        if argument["kind"] == "tensor":
+            pointer_bindings[index] = (str(argument["allocation"]), int(argument["byte_offset"]))
+        elif argument["kind"] == "value":
+            value = argument["value"]
+            scalar_values[index] = int(value) if isinstance(value, bool) else value
+    source = SimpleNamespace(
+        signature=dict(record["signature"]),
+        constants={_constant_key(key): value for key, value in record["constants"].items()},
+        fn=SimpleNamespace(arg_names=list(record["arg_names"])),
+    )
+    return source, pointer_bindings, scalar_values
+
+
+def triton_launch_abi(record: Mapping[str, Any]) -> tuple[AbiArgument, ...]:
+    """The lowered launcher ABI a Triton launch record gives, slot by slot, as its capsule is built."""
+    from .triton_aot import source_abi
+
+    source, pointer_bindings, scalar_values = _triton_source(record)
+    return source_abi(source, pointer_bindings=pointer_bindings, scalar_values=scalar_values)
+
+
 def _codeobject():
     """The framework's metadata reader (``src/tools/arena_eval/codeobject.py``), shared with the runner."""
     from src.tools.arena_eval import codeobject
@@ -155,25 +183,9 @@ def build_capsule(
     if hashlib.sha256(data).hexdigest() != record["hsaco_sha256"]:
         raise CapsuleValidationError("captured HSACO hash does not match its record")
     code_object_version, xnack = code_object_target(data)
-    pointer_bindings: dict[int, tuple[str, int]] = {}
-    scalar_values: dict[int, Any] = {}
-    for argument in record["arguments"]:
-        index = int(argument["index"])
-        if argument["kind"] == "tensor":
-            pointer_bindings[index] = (str(argument["allocation"]), int(argument["byte_offset"]))
-        elif argument["kind"] == "value":
-            value = argument["value"]
-            scalar_values[index] = int(value) if isinstance(value, bool) else value
-    compiled = SimpleNamespace(
-        asm={"hsaco": data},
-        name=record["kernel_name"],
-        metadata=dict(record["metadata"]),
-        src=SimpleNamespace(
-            signature=dict(record["signature"]),
-            constants={_constant_key(key): value for key, value in record["constants"].items()},
-            fn=SimpleNamespace(arg_names=list(record["arg_names"])),
-        ),
-    )
+    source, pointer_bindings, scalar_values = _triton_source(record)
+    compiled = SimpleNamespace(asm={"hsaco": data}, name=record["kernel_name"], metadata=dict(record["metadata"]),
+                               src=source)
     staging = launch_dir / "aot"
     artifact = extract_triton_aot(compiled, staging, grid=record["grid"], pointer_bindings=pointer_bindings,
                                   scalar_values=scalar_values)
@@ -245,4 +257,5 @@ def launch_code_object_sha256(launch: Mapping[str, Any]) -> str:
 
 
 __all__ = ["ADAPTERS", "CAPTURE_SCHEMA", "HIP_RUNTIME_RECORDER", "build_capsule", "captured_allocations",
-           "code_object_target", "hip_launch_abi", "launch_code_object_sha256", "load_manifest"]
+           "code_object_target", "hip_launch_abi", "launch_code_object_sha256", "load_manifest",
+           "triton_launch_abi"]

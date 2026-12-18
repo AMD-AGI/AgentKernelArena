@@ -91,24 +91,8 @@ def build_triton_abi(
     return tuple(result)
 
 
-def extract_triton_aot(
-    compiled_kernel: object,
-    output_dir: Path,
-    *,
-    grid: Sequence[int],
-    pointer_bindings: Mapping[int, tuple[str, int]],
-    scalar_values: Mapping[int, Any],
-) -> TritonAotArtifact:
-    asm = getattr(compiled_kernel, "asm", None)
-    if not isinstance(asm, Mapping) or not isinstance(asm.get("hsaco"), (bytes, bytearray)):
-        raise CapsuleValidationError("CompiledKernel.asm['hsaco'] bytes are unavailable")
-    name = str(getattr(compiled_kernel, "name", ""))
-    if not name:
-        raise CapsuleValidationError("CompiledKernel kernel name is unavailable")
-    metadata = getattr(compiled_kernel, "metadata", None)
-    if metadata is None:
-        raise CapsuleValidationError("CompiledKernel metadata is unavailable")
-    src = getattr(compiled_kernel, "src", None)
+def _indexed_source(src: object) -> tuple[dict[int, str], dict[int, Any]]:
+    """The source signature and constexpr values of a compiled kernel, keyed by argument position."""
     signature = getattr(src, "signature", None)
     constants = getattr(src, "constants", {})
     if not isinstance(signature, Mapping):
@@ -155,6 +139,36 @@ def extract_triton_aot(
             raise CapsuleValidationError(f"duplicate Triton constexpr position {index}")
         indexed_constants[index] = value
 
+    return indexed_signature, indexed_constants
+
+
+def source_abi(src: object, *, pointer_bindings: Mapping[int, tuple[str, int]],
+               scalar_values: Mapping[int, Any]) -> tuple[AbiArgument, ...]:
+    """The lowered launcher ABI of a compiled kernel's source (see :func:`build_triton_abi`)."""
+    signature, constants = _indexed_source(src)
+    return build_triton_abi(signature, constants=constants, pointer_bindings=pointer_bindings,
+                            scalar_values=scalar_values)
+
+
+def extract_triton_aot(
+    compiled_kernel: object,
+    output_dir: Path,
+    *,
+    grid: Sequence[int],
+    pointer_bindings: Mapping[int, tuple[str, int]],
+    scalar_values: Mapping[int, Any],
+) -> TritonAotArtifact:
+    asm = getattr(compiled_kernel, "asm", None)
+    if not isinstance(asm, Mapping) or not isinstance(asm.get("hsaco"), (bytes, bytearray)):
+        raise CapsuleValidationError("CompiledKernel.asm['hsaco'] bytes are unavailable")
+    name = str(getattr(compiled_kernel, "name", ""))
+    if not name:
+        raise CapsuleValidationError("CompiledKernel kernel name is unavailable")
+    metadata = getattr(compiled_kernel, "metadata", None)
+    if metadata is None:
+        raise CapsuleValidationError("CompiledKernel metadata is unavailable")
+    indexed_signature, indexed_constants = _indexed_source(getattr(compiled_kernel, "src", None))
+
     dims = tuple(int(v) for v in grid)
     if len(dims) > 3 or not dims:
         raise CapsuleValidationError("Triton grid must have one to three dimensions")
@@ -195,4 +209,4 @@ def extract_triton_aot(
     )
 
 
-__all__ = ["TritonAotArtifact", "build_triton_abi", "extract_triton_aot"]
+__all__ = ["TritonAotArtifact", "build_triton_abi", "extract_triton_aot", "source_abi"]

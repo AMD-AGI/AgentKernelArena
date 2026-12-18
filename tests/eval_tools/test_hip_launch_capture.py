@@ -13,7 +13,7 @@ import pytest
 from src.eval_tools.adapters.aka_v3_capsules import build_capsule, launch_code_object_sha256
 from src.eval_tools.adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from src.tools.arena_eval import codeobject
-from src.tools.arena_eval.launch_capture import CaptureSkip, LaunchRecorder, _from_buffer, active_blocks
+from src.tools.arena_eval.launch_capture import CaptureSkip, LaunchRecorder, _from_buffer, allocator_blocks
 
 
 # ------------------------------------------------------------- code objects
@@ -144,7 +144,7 @@ class _FakeRecorder(LaunchRecorder):
         self._hip = object()  # no HIP runtime: memory is read from ``memory``
 
     def _blocks(self):
-        return active_blocks([{"blocks": [
+        return allocator_blocks([{"blocks": [
             {"state": "active_allocated", "address": base, "requested_size": len(data),
              "size": len(data) + self.padding.get(base, 0)} for base, data in self.memory.items()]}])
 
@@ -267,27 +267,46 @@ def test_a_code_only_triton_capture_keeps_each_kernels_code_and_no_memory(tmp_pa
 
 
 @pytest.mark.parametrize("code_only", [False, True])
-def test_a_triton_kernel_only_the_warm_up_call_launched_is_noted(tmp_path, code_only):
-    from types import SimpleNamespace
+def test_a_triton_kernel_only_the_warm_up_call_launched_is_noted(tmp_path, monkeypatch, code_only):
+    import sys
+    from types import ModuleType, SimpleNamespace
 
     from src.tools.arena_eval.sanitize import CAPTURE_MAX_LAUNCHES, _Capture
 
     capture = _Capture(tmp_path, code_only=code_only)
     if not code_only:  # the recorded launch is skipped at the launch limit: no GPU needed, still launched
         capture.launches = [{}] * CAPTURE_MAX_LAUNCHES
+
+    class Autotuner:  # stands for Triton's: its trials run inside ``_bench``
+        def _bench(self, jit, kernel):
+            return capture.record(jit, (), {}, None, lambda: kernel)
+
+    module = ModuleType("triton.runtime.autotuner")
+    module.Autotuner = Autotuner
+    monkeypatch.setitem(sys.modules, "triton.runtime.autotuner", module)
     tuned, init = SimpleNamespace(__name__="matmul"), SimpleNamespace(__name__="init_table")
-    trial = SimpleNamespace(name="matmul_kernel", asm={"hsaco": b"\x7fELF trial"})
+    chosen = SimpleNamespace(name="matmul_kernel", asm={"hsaco": b"\x7fELF chosen"})
+    other = SimpleNamespace(name="matmul_kernel", asm={"hsaco": b"\x7fELF other config"})
+    small = SimpleNamespace(name="matmul_kernel", asm={"hsaco": b"\x7fELF small M"})
     table = SimpleNamespace(name="init_table_kernel", asm={"hsaco": b"\x7fELF table"})
     capture.warmup = True
-    for jit, kernel in ((tuned, trial), (tuned, trial), (init, table)):  # autotuning trials and a one-time init
+    for kernel in (chosen, other):
+        assert Autotuner()._bench(tuned, kernel) is kernel   # trials of two configs
+    for jit, kernel in ((tuned, chosen), (tuned, small), (init, table)):
         assert capture.record(jit, (), {}, None, lambda kernel=kernel: kernel) is kernel
     capture.warmup = False
     capture.active = True
-    capture.record(tuned, (), {}, None, lambda: trial)   # the tuned function runs again; the init does not
+    capture.record(tuned, (), {}, None, lambda: chosen)   # the tuned specialization runs again; the rest do not
     capture.active = False
-    assert capture.warmup_only() == ["init_table"]
-    kept = sorted(kernel for item in capture.code_objects.values() for kernel in item["kernels"])
-    assert kept == (["init_table_kernel", "matmul_kernel"] if code_only else [])
+    # Another specialization of the same function and the one-time init are
+    # not covered; a trial of a config the tuner did not pick is not the role's launch.
+    assert [name.split(" (")[0:2] for name in capture.warmup_only()] == [
+        ["init_table", "init_table_kernel, code object " + hashlib.sha256(b"\x7fELF table").hexdigest()[:12] + ")"],
+        ["matmul", "matmul_kernel, code object " + hashlib.sha256(b"\x7fELF small M").hexdigest()[:12] + ")"]]
+    kept = sorted(item["sha256"] for item in capture.code_objects.values())
+    expected = sorted(hashlib.sha256(data).hexdigest() for data in (b"\x7fELF chosen", b"\x7fELF small M",
+                                                                     b"\x7fELF table"))
+    assert kept == (expected if code_only else [])
 
 
 def test_a_stub_kernel_defined_in_two_code_objects_is_not_recorded(tmp_path):
@@ -314,7 +333,13 @@ def test_allocator_blocks_are_taken_at_the_size_their_tensor_requested():
         {"state": "active_allocated", "address": 0x1000, "size": 256},  # no request reported: the whole block
         {"state": "inactive", "address": 0x3000, "requested_size": 8, "size": 512},
     ]}]
-    assert active_blocks(snapshot) == [(0x1000, 256, 256), (0x2000, 4, 512)]
+    # A block that holds no tensor requests nothing: a pointer into it reaches no tensor.
+    assert allocator_blocks(snapshot) == [(0x1000, 256, 256), (0x2000, 4, 512), (0x3000, 0, 512)]
+    recorder = LaunchRecorder.__new__(LaunchRecorder)
+    recorder._address_range = lambda pointer: pytest.fail("a pointer into the allocator's segment fell back to HIP")
+    with pytest.raises(CaptureSkip, match="holds no tensor"):
+        recorder._allocation(0x3010, allocator_blocks(snapshot))
+    assert recorder._allocation(0x2002, allocator_blocks(snapshot)) == (0x2000, 4)
 
 
 def test_a_tensor_in_a_rounded_block_is_captured_at_its_requested_size(tmp_path):

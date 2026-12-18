@@ -587,11 +587,12 @@ def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path
         Path(argv[-1]).write_bytes(probe)
         return {"command": argv, "returncode": 0, "_stdout": "", "_stderr": ""}
 
-    configs = {}
+    configs, bases = {}, {}
 
     def run(binary, isa, config, **_kwargs):
         launch = worker.json.loads(Path(config).read_text())
         configs[launch["kernel"]] = launch
+        bases.setdefault(launch["kernel"], []).append(launch["arrays"][0]["base"])
         log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE} if "racy" in launch["kernel"] else None)
         return volta.VoltaRun(code, log, 1 << 30, 0.5)
 
@@ -601,6 +602,8 @@ def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path
     result = worker._volta_positive({"volta_binary": "/opt/volta/bin/volta"}, tmp_path / "probes", tmp_path,
                                     tmp_path / "artifacts")
     assert result["passed"] is True
+    # Each probe runs in both layouts: apart, then at its captured address.
+    assert [len(item) for item in bases.values()] == [2, 2] and bases["volta_probe_safe"][1] == "0x7f0000100000"
     params = configs["volta_probe_safe"]["params"]
     # The whole 264-byte segment rounded to 320 bytes, with the hidden geometry filled.
     assert params[0] == {"ptr": "output"} and params[1] == {"int": 1} and params[4] == {"int": 128}
@@ -609,6 +612,18 @@ def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path
     monkeypatch.setattr(volta, "run", lambda *a, **k: volta.VoltaRun(0, volta_log()[0], 1 << 30, 0.5))
     assert worker._volta_positive({"volta_binary": "/opt/volta/bin/volta"}, tmp_path / "probes", tmp_path,
                                   tmp_path / "a2")["passed"] is False
+    # A race found apart but not at the captured address is not a detection.
+    calls = []
+
+    def apart_only(binary, isa, config, **_kwargs):
+        calls.append(config)
+        racy = "racy" in Path(config).name and len(calls) % 2 == 1
+        log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE} if racy else None)
+        return volta.VoltaRun(code, log, 1 << 30, 0.5)
+
+    monkeypatch.setattr(volta, "run", apart_only)
+    assert worker._volta_positive({"volta_binary": "/opt/volta/bin/volta"}, tmp_path / "probes", tmp_path,
+                                  tmp_path / "a3")["passed"] is False
 
 
 def test_a_probe_step_past_the_controls_budget_is_not_run(tmp_path: Path) -> None:

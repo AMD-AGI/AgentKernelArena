@@ -762,6 +762,20 @@ def gpu_asan(contract, role: str) -> dict:
 # capture
 
 
+def _autotuning_trial() -> bool:
+    """Whether this launch is one of Triton's autotuning trials (``Autotuner._bench``), not a launch the role made."""
+    try:
+        from triton.runtime.autotuner import Autotuner
+    except ImportError:
+        return False
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_name == "_bench" and isinstance(frame.f_locals.get("self"), Autotuner):
+            return True
+        frame = frame.f_back
+    return False
+
+
 class _Capture:
     """Records Triton/Gluon launches: compiled kernel, grid, arguments, memory before and after."""
 
@@ -775,25 +789,44 @@ class _Capture:
         # object and name, with no memory snapshot and no launch or byte limit.
         self.code_only = code_only
         self.code_objects: dict[str, dict] = {}   # SHA256 -> code object entry
-        # The warm-up call is not recorded. A kernel function it launched that
-        # the recorded call did not (a one-time initialisation, not one of
-        # its own autotuning trials, which are the same function) is noted
-        # with its last compiled kernel.
+        # The warm-up call is not recorded. A compiled kernel (code object and
+        # name) it launched outside an autotuning trial that the recorded call
+        # did not launch (a one-time initialisation, another specialization)
+        # is noted with its function's name.
         self.warmup = False
-        self.warmup_functions: dict[int, tuple[str, object]] = {}   # id(JITFunction) -> (name, kernel)
-        self.recorded_functions: set[int] = set()
+        self.warmup_kernels: dict[tuple[str, str], tuple[str, object]] = {}   # key -> (function, kernel)
+        self.recorded_kernels: set[tuple[str, str]] = set()
+        self._keys: dict[int, tuple[tuple[str, str], object]] = {}   # id(kernel) -> (key, kernel), hashed once
 
     def _storage(self, tensor):
         storage = tensor.untyped_storage()
         return storage.data_ptr(), storage.nbytes(), storage
 
+    def _key(self, kernel, function: str) -> tuple[str, str]:
+        """A compiled kernel's identity: its code object's SHA256 and its name (kept alive, so its id stays its own)."""
+        if id(kernel) in self._keys and self._keys[id(kernel)][1] is kernel:
+            return self._keys[id(kernel)][0]
+        hsaco = kernel.asm.get("hsaco") if kernel is not None and hasattr(kernel, "asm") else None
+        if not isinstance(hsaco, (bytes, bytearray)):
+            return "", f"{function} (no code object)"
+        key = hashlib.sha256(bytes(hsaco)).hexdigest(), str(kernel.name)
+        self._keys[id(kernel)] = (key, kernel)
+        return key
+
     def record(self, jit, args, kwargs, grid, run):
+        function = getattr(jit, "__name__", "?")
         if not self.active:
             kernel = run()
-            if self.warmup:
-                self.warmup_functions[id(jit)] = (getattr(jit, "__name__", "?"), kernel)
+            if self.warmup and not _autotuning_trial():
+                self.warmup_kernels[self._key(kernel, function)] = (function, kernel)
             return kernel
-        self.recorded_functions.add(id(jit))
+        launch = run
+
+        def run():
+            kernel = launch()
+            self.recorded_kernels.add(self._key(kernel, function))
+            return kernel
+
         if self.code_only:
             kernel = run()
             self._keep_code(kernel, getattr(jit, "__name__", "?"))
@@ -843,13 +876,13 @@ class _Capture:
         return kernel
 
     def warmup_only(self) -> list[str]:
-        """The kernel functions only the warm-up call launched; a code-only capture keeps their code."""
+        """The compiled kernels only the warm-up call launched; a code-only capture keeps their code."""
         names = []
-        for key, (name, kernel) in self.warmup_functions.items():
-            if key not in self.recorded_functions:
-                names.append(name)
+        for key, (function, kernel) in self.warmup_kernels.items():
+            if key not in self.recorded_kernels:
+                names.append(f"{function} ({key[1]}{f', code object {key[0][:12]}' if key[0] else ''})")
                 if self.code_only:
-                    self._keep_code(kernel, name)
+                    self._keep_code(kernel, function)
         return sorted(names)
 
     def _keep_code(self, kernel, function: str) -> None:

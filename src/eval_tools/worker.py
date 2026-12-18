@@ -611,12 +611,13 @@ def _volta_positive(
     """Volta rejects a known LDS race (VR1) and proves its barrier-protected twin.
 
     The probe's code object goes through the same assembly rewrite, launch
-    description and verdict rules as a captured launch.
+    description, two layouts (apart and at a captured address) and verdict
+    rules as a captured launch.
     """
     from src.tools.arena_eval import codeobject
 
     from .adapters import volta
-    from .plugins.volta import judge, judged_result, read_log
+    from .plugins.volta import _judged_runs, read_log
 
     deadline = time.monotonic() + POSITIVE_CONTROL_BUDGET_SECONDS
     hipcc = shutil.which("hipcc") or "/opt/rocm/bin/hipcc"
@@ -630,6 +631,9 @@ def _volta_positive(
         cwd=work_dir, environment={}, artifact_dir=artifact_dir, deadline=deadline,
     )
     controls: dict[str, Any] = {}
+    # Where a capture might have read the output array (a typical device address).
+    captured = 0x7F0000100000
+    extents = ((captured, captured + 512),)
     if steps["compile"]["returncode"] == 0 and binary:
         artifact_dir.mkdir(parents=True, exist_ok=True)
         isa = work_dir / "volta_probe.s"
@@ -640,22 +644,28 @@ def _volta_positive(
             # Laid out exactly as a captured launch: one output array and the
             # whole kernel-argument segment, hidden arguments included.
             info = kernels[kernel]
-            arrays = volta.lay_out([{"name": "output", "kind": "out", "dtype": "i32", "shape": [128]}])
-            launch = {"kernel": kernel, "grid": [1, 1, 1], "block": [128, 1, 1], "dynamic_shared_bytes": 0,
-                      "arrays": arrays,
-                      "params": volta.kernel_arguments(info, (1, 1, 1), (128, 1, 1), 0,
-                                                       {info.explicit[0].offset: "output"}, {})}
-            config = work_dir / f"{kernel}.json"
-            config.write_text(json.dumps(launch), encoding="utf-8")
-            run = volta.run(binary, isa, config, cpu_seconds=60, deadline=deadline)
-            (artifact_dir / f"{kernel}.volta.log").write_text(run.log, encoding="utf-8")
-            try:
+            runs, seconds = [], 0.0
+            for layout, exact in (("apart", False), ("captured", True)):
+                arrays = volta.lay_out([{"name": "output", "kind": "out", "dtype": "i32", "shape": [128]}],
+                                       [captured], exact=exact)
+                launch = {"kernel": kernel, "grid": [1, 1, 1], "block": [128, 1, 1], "dynamic_shared_bytes": 0,
+                          "arrays": arrays,
+                          "params": volta.kernel_arguments(info, (1, 1, 1), (128, 1, 1), 0,
+                                                           {info.explicit[0].offset: "output"}, {})}
+                config = work_dir / f"{kernel}.{layout}.json"
+                config.write_text(json.dumps(launch), encoding="utf-8")
+                run = volta.run(binary, isa, config, cpu_seconds=60, deadline=deadline)
+                (artifact_dir / f"{kernel}.{layout}.volta.log").write_text(run.log, encoding="utf-8")
                 base = int(arrays[0]["base"], 16)
-                parsed = judged_result(judge(read_log(run.log, run.returncode, ((base, base + 512),), run.failure)),
-                                       kernel)
+                runs.append(read_log(run.log, run.returncode, ((base, base + 512),), run.failure, 0, extents))
+                seconds += run.seconds
+            try:
+                parsed, problem = _judged_runs(runs[:1], kernel, runs[1])
+                if parsed is None:
+                    raise ValueError(problem)
                 controls[kernel] = {"status": parsed.status, "reason": parsed.reason_code,
                                     "rules": sorted({str(item.metadata.get("rule")) for item in parsed.findings}),
-                                    "seconds": round(run.seconds, 2)}
+                                    "seconds": round(seconds, 2)}
             except Exception as error:
                 controls[kernel] = {"status": "error", "reason": f"{type(error).__name__}: {error}"}
     passed = (controls.get("volta_probe_safe", {}).get("status") == "pass"
