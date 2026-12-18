@@ -102,17 +102,23 @@ The largest timed and the largest checked case is 32768 tokens; it runs first.
 
 ## Comparison
 
-The baseline rounds every GEMM output and `pre`, `h`, `grad_h` and `grad_pre` to bfloat16 (SQNR against the
-bf16-rounded reference 48.83 to 48.89 dB for `grad_x`, 48.77 to 48.87 for `grad_w_up` and 47.18 to 47.29 for
-`grad_w_down` over the scored draws); a correct implementation that rounds at other points (other GEMM kernels or
-accumulation orders, the elementwise steps in float32) has errors of the same size at other elements, so `k = 2`
-with no violation rejects it. Each weight-gradient element sums every token. Such implementations measured on the
-scored draws and on fresh draws, all with every sum in float32, pass these bounds: in a draw no element of
-`grad_x` exceeds its bound, and at most 52 elements of `grad_w_up` and 24 of `grad_w_down` (of the 880 and 440
-admitted) do, none beyond twice it:
+The baseline rounds every GEMM output and `pre`, `h`, `grad_h` and `grad_pre` to bfloat16 and is bitwise repeatable
+(SQNR against the bf16-rounded reference 48.80 to 48.89 dB for `grad_x`, 48.75 to 48.86 for `grad_w_up` and 47.15 to
+47.30 for `grad_w_down` over the 88 scored and 968 fresh draws). A correct implementation that rounds at other points
+has errors of the same size at other elements, so `k = 2` with no violation rejects it. Six such implementations ran
+on every draw: float32 GEMMs with the module's four bfloat16 roundings, bfloat16 GEMMs with the elementwise steps in
+float32, `pre` and `grad_h` kept in float32 with `h` and `grad_pre` rounded once, every step in float32, the weight
+gradients summed over 4096-token chunks in float32, and `grad_x` and `grad_h` each as two float32 halves of its
+reduction. Without a fraction they need `k` up to 3.68 for `grad_x` (at 4093 tokens), 11.2 for `grad_w_up` and 11.0
+for `grad_w_down` (at 128 and 132 tokens, where a weight-gradient element sums the fewest products). The bounds below
+hold two margins for all six on every draw: at most half of the admitted elements exceed `k`, and outside the admitted
+elements none needs more than `k / 2`. The elementwise check would therefore still pass every one of them with its
+errors doubled.
 
-- `grad_x`: `k = 5`, `max_violation_fraction = 1e-6` (no element at 128 tokens, 134, about a thirtieth of
-  one 4096-element token row, at 32768).
+- `grad_x`: `k = 5`, `max_violation_fraction = 2e-6` (1 element at 128 tokens, 268, a fifteenth of one 4096-element
+  token row, at 32768). No element exceeds `k`; outside the admitted ones none needs more than 2.42.
 - `grad_w_up`: `k = 8`, `max_violation_fraction = 1e-5`; `grad_w_down`: `k = 7`, `max_violation_fraction = 5e-6`.
   Their sizes do not grow with `n_tokens`, so each fraction admits a fixed number of elements in every case (880 and
-  440: about a fifth of one 4096-element row of `grad_w_up`, a fiftieth of one 21504-element row of `grad_w_down`).
+  440: about a fifth of one 4096-element row of `grad_w_up`, a fiftieth of one 21504-element row of `grad_w_down`). At
+  most 1 and 23 elements exceed `k` (the 23 at 132 tokens; peaks under 1.5 times the bound); outside the admitted ones
+  none needs more than 2.71 and 2.93.

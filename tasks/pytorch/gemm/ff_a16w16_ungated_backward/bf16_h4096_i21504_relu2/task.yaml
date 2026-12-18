@@ -60,7 +60,7 @@ baseline:
       autograd's matrix-product backward does, takes grad_x and grad_w_up with torch.autograd.grad from h, and copies
       the three gradients into the preallocated outputs.
 compare:
-  grad_x: {bound: baseline_relative, k: 5, max_violation_fraction: 0.000001}
+  grad_x: {bound: baseline_relative, k: 5, max_violation_fraction: 0.000002}
   grad_w_up: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00001}
   grad_w_down: {bound: baseline_relative, k: 7, max_violation_fraction: 0.000005}
 workloads: workloads.json
