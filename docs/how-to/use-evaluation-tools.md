@@ -183,7 +183,10 @@ default per-tool deadline is 1200 seconds.
   an address the replay can take a path the GPU did not. The races such a
   replay reports are listed in the record's `unattested_races`, never as
   findings. `replay_outputs` counts replays whose outputs matched exactly,
-  differed, or did not complete. Tensor-descriptor arguments and
+  differed, or did not complete. The replay places each buffer at the offset
+  its captured address had in a 64 KiB block, so a kernel that picks a path
+  by a pointer's alignment takes the GPU's; the replay marker must name the
+  digest of the capsule replayed. Tensor-descriptor arguments and
   non-zero global scratch cannot be lowered yet. A HIP-runtime launch is not
   recorded when its code object was loaded before recording began, when a
   by-value argument holds, at any byte offset, an address of memory the
@@ -199,7 +202,8 @@ default per-tool deadline is 1200 seconds.
   as `xnack+` and `xnack-`), since the runtime picks one by the device's
   settings. Each skipped launch leaves
   rocJITsu and Volta unverified, and so does a launch the tool's deadline left
-  no time to replay. Waitcheck reads code objects, not launches: a launch the
+  no time to replay, or one its index does not account for (Volta analyses
+  identical launches once; a repeat must be identical to an analysed one). Waitcheck reads code objects, not launches: a launch the
   recorder skipped leaves it short only when its code object is missing too.
   Of a module the role loaded at run time, or a FlyDSL or asm code object,
   it checks the kernels launched from it (every kernel when a launch went
@@ -245,9 +249,9 @@ default per-tool deadline is 1200 seconds.
   disassembled for the processor its ELF header names. Lanes of one store writing one LDS word
   (a write/write conflict alone) is unverified, not a finding: Volta cannot
   compare the values written. A read of an LDS word no wave wrote (VR5) is
-  never a finding. Volta prints three witnesses per failed check; the ones
-  it only counts are one more finding, carrying their number, so a baseline
-  excuses them only with as many unlisted. Input arrays of up to 64 Ki words carry their captured
+  never a finding. The image's Volta lists every witness of a failed check
+  (upstream prints three and counts the rest); were a report to count some,
+  they would be one more finding carrying their number. Input arrays of up to 64 Ki words carry their captured
   contents, so indices loaded from them stay concrete.
 - CSAN sees PyTorch dispatches only; AKA's static policy already forbids
   candidates from switching streams.
@@ -342,7 +346,7 @@ The pinned sidecar dependencies are recorded in
 | `rocjitsu` | rocJITsu from pinned `rocm-systems` commit `32557c8c...` (the race plugin with direct-to-LDS tracking and LDS write-after-write reports), built with GCC 13 for `gfx950`. |
 | `rocjitsu_waitcheck` | rocJITsu Waitcheck experimental C API and CLI from pinned `rocm-systems` commit `38accdf9...`; zstd source is separately checksum-locked. |
 | `rocjitsu_consan` | rocJITsu ConSan HSA hook from pinned `rocm-systems` commit `ed35c0b...`, forced to strict record/replay mode. |
-| `volta` | Volta (`francois141/revolta`, MIT) `volta_cli` from pinned commit `886c9fd1...`, built by Rust 1.100.0 with that commit's lock file. |
+| `volta` | Volta (`francois141/revolta`, MIT) `volta_cli` from pinned commit `886c9fd1...`, built by Rust 1.100.0 with that commit's lock file and one patch (`docker/eval-tools/volta/list-every-witness.patch`) so its report lists every witness of a failed check instead of three. |
 | `hip_fpsan` | HIP-FpSan headers/source from pinned commit `0ac9be8a...`. |
 | `page_fault_guard` | None: the scoring base unchanged (the lane only switches allocators off). |
 | `csan` | None: PyTorch's bundled `torch.cuda._sanitizer`. |

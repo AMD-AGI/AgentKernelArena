@@ -769,6 +769,29 @@ def test_rocjitsu_v3_reads_a_race_only_for_the_launch_its_triton_capsule_describ
     assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings and message in result.summary
 
 
+def test_rocjitsu_v3_accounts_for_every_captured_launch_and_its_own_capsule(tmp_path):
+    context = _rocjitsu_artifacts(tmp_path / "missing", replay="pass")
+    capture = Path(context.artifact_dir) / "v3-rocjitsu" / "capture" / "capture.json"
+    manifest = json.loads(capture.read_text())
+    manifest["launches"].append({**manifest["launches"][0], "directory": "launch-01"})
+    capture.write_text(json.dumps(manifest))
+    (capture.parent.parent / "race.log").write_text('[rocjitsu] Kernel dispatch: "copy_kernel"\n')  # no race
+    missing = get_plugin("rocjitsu").parse(context, execution())
+    assert missing.finding == FindingStatus.INCONCLUSIVE
+    assert "launch-01: the captured launch is not in the tool's index" in missing.summary
+    # The replay marker and the index name a digest; the capsule replayed must have it.
+    context = _rocjitsu_artifacts(tmp_path / "other", replay="pass")
+    output = Path(context.artifact_dir) / "v3-rocjitsu"
+    index = json.loads((output / "index.json").read_text())
+    old = index["entries"][0]["capsule_sha256"]
+    index["entries"][0]["capsule_sha256"] = "0" * 64
+    (output / "index.json").write_text(json.dumps(index))
+    (output / "replay.log").write_text((output / "replay.log").read_text().replace(old, "0" * 64))
+    other = get_plugin("rocjitsu").parse(context, execution())
+    assert other.finding == FindingStatus.INCONCLUSIVE and not other.findings
+    assert "not the one its index entry names" in other.summary
+
+
 def test_rocjitsu_v3_is_unverified_on_a_replay_with_differing_outputs(tmp_path):
     context = _rocjitsu_artifacts(tmp_path, replay="differs")
     (Path(context.artifact_dir) / "v3-rocjitsu" / "race.log").write_text('[rocjitsu] Kernel dispatch: "copy_kernel"\n')

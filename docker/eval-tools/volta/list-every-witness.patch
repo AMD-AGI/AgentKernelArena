@@ -1,0 +1,21 @@
+diff --git a/crates/volta_cli/src/output.rs b/crates/volta_cli/src/output.rs
+index f60bca7..51febf6 100644
+--- a/crates/volta_cli/src/output.rs
++++ b/crates/volta_cli/src/output.rs
+@@ -40,15 +40,12 @@ pub(crate) fn print_graph_report(
+     for s in report.summaries() {
+         let check = format!("{} ({})", s.property.name(), s.property.algorithm());
+         println!("  {:<55} {}", check, s.verdict.name());
+-        for f in s.findings.iter().take(3) {
++        for f in s.findings.iter() {
+             println!("      {}", f);
+             for &e in &f.events {
+                 println!("        {}", event_source(graph, source, e));
+             }
+         }
+-        if s.findings.len() > 3 {
+-            println!("      ... ({} more)", s.findings.len() - 3);
+-        }
+     }
+     if let Some(deadlock) = report.deadlock() {
+         println!(

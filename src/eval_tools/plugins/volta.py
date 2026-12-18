@@ -434,6 +434,37 @@ def _input_mismatch(output: Path, entry: dict, capsule: ReplayCapsule) -> str:
     return ""
 
 
+def _launch_key(capsule: ReplayCapsule) -> str:
+    """The key the entry point deduplicates launches on: code object and launch description."""
+    from src.tools.arena_eval import codeobject
+
+    from ..adapters import volta as volta_adapter
+
+    code = capsule.resolve(capsule.code_object.path).read_bytes()
+    info = codeobject.kernels(code)[capsule.code_object.kernel_name]
+    description = volta_adapter.launch_config(capsule, info, volta_adapter.changed_allocations(capsule))
+    return volta_adapter.launch_key(capsule.code_object.sha256, description)
+
+
+def _duplicate_mismatch(output: Path, entry: dict, captured: dict, verified: dict) -> str:
+    """Why a launch the entry point did not analyse is not covered by the identical one it names, or ``""``."""
+    twin = entry.get("duplicate_of")
+    if twin not in verified:
+        return f"the launch it repeats ({twin}) was not verified"
+    try:
+        capsule = ReplayCapsule.load(output / entry["capsule"], verify_files=True)
+        if captured.get(entry["directory"]) != capsule.code_object.sha256:
+            return "the capsule's code object is not the captured one"
+        problem = v3_tools.capsule_digest_mismatch(output, entry) or v3_tools.capsule_mismatch(output, entry, capsule)
+        if problem:
+            return problem
+        if _launch_key(capsule) != verified[twin]:
+            return f"the launch is not identical to {twin}, the one analysed"
+    except (OSError, ValueError, KeyError, TypeError, CapsuleValidationError) as error:
+        return f"{type(error).__name__}: {error}"[:600]
+    return ""
+
+
 # ---------------------------------------------------------------- plugin
 
 
@@ -471,8 +502,14 @@ class VoltaPlugin:
             return parsed_to_run_result(self.name, problem, execution, metadata=v3_tools._metadata(index, []))
         output = v3_tools._output_dir(context, "volta")
         captured = {item["directory"]: launch_code_object_sha256(item) for item in manifest.get("launches", [])}
-        parsed, unverified, seconds = [], list(index.get("skipped") or []), 0.0
+        parsed, seconds = [], 0.0
+        unverified = list(index.get("skipped") or []) + v3_tools.unaccounted(manifest, index)
+        verified: dict[str, str] = {}   # analysed launch -> the key of its launch description
+        duplicates = []
         for entry in index.get("entries", []):
+            if "duplicate_of" in entry:
+                duplicates.append(entry)
+                continue
             if "error" in entry:
                 unverified.append(f"{entry.get('directory')}: {entry['error']}")
                 continue
@@ -505,6 +542,7 @@ class VoltaPlugin:
                 if problem:
                     unverified.append(f"{entry['directory']}: {problem}")
                     continue
+                key = _launch_key(capsule)
                 line = kernel_line((output / entry["isa"]).read_text(encoding="utf-8", errors="replace"), kernel)
                 logs = [read_log((output / item["log"]).read_text(encoding="utf-8", errors="replace"),
                                  item.get("returncode"),
@@ -521,6 +559,13 @@ class VoltaPlugin:
                 continue
             verdicts = (() if run.failure else judge(run)) + tuple(earlier)
             parsed.append(judged_result(_distinct_verdicts(verdicts), kernel))
+            verified[entry["directory"]] = key
+        # A launch identical to an analysed one shares its verdict; any other
+        # is not covered.
+        for entry in duplicates:
+            problem = _duplicate_mismatch(output, entry, captured, verified)
+            if problem:
+                unverified.append(f"{entry.get('directory')}: {problem}")
         metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1)}
         return parsed_to_run_result(self.name, v3_tools.aggregate("volta", parsed, unverified), execution,

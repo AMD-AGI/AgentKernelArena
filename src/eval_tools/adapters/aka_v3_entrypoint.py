@@ -277,7 +277,7 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
     from src.tools.arena_eval import codeobject
 
     deadline = min(time.monotonic() + args.analysis_budget, args.deadline)
-    entries, seen, assemblies = [], set(), {}
+    entries, seen, assemblies = [], {}, {}
     for launch in manifest.get("launches", []):
         entry = {"directory": launch["directory"], "kernel_name": launch["kernel_name"]}
         try:
@@ -300,8 +300,12 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         # of small input arrays), so only an identical launch is analysed once.
         key = volta.launch_key(capsule.code_object.sha256, description)
         if key in seen:
+            # Recorded, so the scoring side can check that every captured
+            # launch was analysed, here or as the identical one it names.
+            entries.append({**entry, "duplicate_of": seen[key], "capsule": capsule_path.relative_to(output).as_posix(),
+                            "capsule_sha256": _sha256(capsule_path)})
             continue
-        seen.add(key)
+        seen[key] = launch["directory"]
         if len(seen) > args.max_launches:
             entries.append({**entry, "error": f"not analysed: Volta analyses at most {args.max_launches} "
                             "distinct launches per role"})

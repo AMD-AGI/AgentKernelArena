@@ -16,11 +16,19 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/opt/rust/rustup CARGO_HOME=/opt/rust/cargo
+# Volta's command line prints three witnesses of a failed check and only counts
+# the rest; the patch prints every one, so the baseline comparison sees them all.
+COPY docker/eval-tools/volta/list-every-witness.patch /build/list-every-witness.patch
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
         | sh -s -- -y -q --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" \
+    && git init -q /build/revolta \
+    && git -C /build/revolta fetch -q --depth 1 "${VOLTA_REPOSITORY}" "${VOLTA_COMMIT}" \
+    && git -C /build/revolta checkout -q FETCH_HEAD \
+    && test "$(git -C /build/revolta rev-parse HEAD)" = "${VOLTA_COMMIT}" \
+    && git -C /build/revolta apply /build/list-every-witness.patch \
+    && ! grep -q "findings.iter().take(3)" /build/revolta/crates/volta_cli/src/output.rs \
     && CARGO_FEATURE_C_NO_TESTS=1 CARGO_BUILD_JOBS="${BUILD_JOBS}" /opt/rust/cargo/bin/cargo install -q --locked \
-        --root /opt/volta --git "${VOLTA_REPOSITORY}" --rev "${VOLTA_COMMIT}" volta_cli \
-    && grep -q "#${VOLTA_COMMIT})" /opt/volta/.crates.toml \
+        --root /opt/volta --path /build/revolta/crates/volta_cli \
     && /opt/volta/bin/volta --help | head -1 | grep -q "^The Volta PTX analysis engine"
 
 FROM ${BASE_IMAGE}

@@ -122,6 +122,19 @@ def test_native_launcher_contract_contains_exact_launch_and_hidden_args(tmp_path
     assert source.index("HIP_OK(hipDeviceSynchronize());") < source.index("  print_loaded_code_objects();")
 
 
+def test_a_replayed_buffer_keeps_the_low_bits_of_its_captured_address(tmp_path):
+    from src.eval_tools.adapters.native_launcher import REPLAY_ALIGNMENT, captured_low_bits
+
+    # The capture names an allocation by its device address; a kernel that
+    # branches on alignment (up to 64 KiB) then takes the GPU's path.
+    assert captured_low_bits("a7f0000101100") == 0x1100
+    assert captured_low_bits("a1") == 0 and captured_low_bits("scratch") == 0
+    path, _ = capsule_fixture(tmp_path)
+    source = NativeLauncherContract().render(ReplayCapsule.load(path))
+    assert "HIP_OK(hipMalloc(&raw_0, " in source and f" + {REPLAY_ALIGNMENT}ULL));" in source
+    assert f"((0x0ULL - reinterpret_cast<std::uintptr_t>(raw_0)) % {REPLAY_ALIGNMENT}ULL);" in source
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

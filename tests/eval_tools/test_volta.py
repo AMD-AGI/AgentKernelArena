@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -457,6 +458,17 @@ def test_volta_disassembles_each_code_object_once_inside_the_budget(tmp_path, mo
     assert len(calls) == 1 and 100 < calls[0] <= 120
 
 
+def test_volta_records_an_identical_launch_as_a_repeat_of_the_analysed_one(tmp_path, monkeypatch):
+    entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 2)
+    monkeypatch.setattr(volta_adapter, "launch_key", lambda sha, config: "same")
+    monkeypatch.setattr(volta_adapter, "assembly", lambda data, *, deadline=None: "\t.text\n")
+    monkeypatch.setattr(volta_adapter, "run", lambda binary, isa, config, **kwargs: volta_adapter.VoltaRun(
+        returncode=0, log="", memory_bytes=0, seconds=0.1))
+    first, repeat = entrypoint._volta(args, tmp_path / "out", manifest)
+    assert "duplicate_of" not in first and "log" in first
+    assert repeat["duplicate_of"] == first["directory"] and repeat["capsule_sha256"]
+
+
 def test_volta_records_a_launch_whose_disassembly_ran_out_of_time(tmp_path, monkeypatch):
     import subprocess
 
@@ -556,6 +568,54 @@ def test_volta_is_clean_only_when_every_launch_was_proved(tmp_path):
     timed_out = get_plugin("volta").parse(
         _volta_artifacts(tmp_path / "timeout", "", None, failure="timeout: volta ran 360 s"), execution())
     assert timed_out.finding == FindingStatus.INCONCLUSIVE
+
+
+def _repeat_launch(context, *, entry: dict | None) -> None:
+    """Add a second captured launch identical to the first, with ``entry`` (if any) for it in the index."""
+    output = Path(context.artifact_dir) / "v3-volta"
+    capture = output / "capture"
+    manifest = json.loads((capture / "capture.json").read_text())
+    first = manifest["launches"][0]
+    shutil.copytree(capture / first["directory"], capture / "repeat")
+    manifest["launches"].append({**first, "directory": "repeat", "code_object": "repeat/kernel.co"})
+    (capture / "capture.json").write_text(json.dumps(manifest))
+    if entry is not None:
+        index = json.loads((output / "index.json").read_text())
+        index["entries"].append({"directory": "repeat", "kernel_name": first["kernel_name"],
+                                 "duplicate_of": first["directory"], "capsule": "capture/repeat/capsule.json",
+                                 "capsule_sha256": hashlib.sha256((capture / "repeat" / "capsule.json").read_bytes())
+                                 .hexdigest(), **entry})
+        (output / "index.json").write_text(json.dumps(index))
+
+
+def test_volta_is_clean_only_when_every_captured_launch_is_accounted_for(tmp_path):
+    log, code = volta_log()
+    # An identical launch the entry point analysed once shares that verdict.
+    context = _volta_artifacts(tmp_path / "repeat", log, code)
+    _repeat_launch(context, entry={})
+    assert get_plugin("volta").parse(context, execution()).finding == FindingStatus.CLEAN
+    # A captured launch the index leaves out was not checked.
+    context = _volta_artifacts(tmp_path / "missing", log, code)
+    _repeat_launch(context, entry=None)
+    missing = get_plugin("volta").parse(context, execution())
+    assert missing.finding == FindingStatus.INCONCLUSIVE and "not in the tool's index" in missing.summary
+    # Nor is one that names a launch nothing analysed.
+    context = _volta_artifacts(tmp_path / "orphan", log, code)
+    _repeat_launch(context, entry={"duplicate_of": "elsewhere"})
+    orphan = get_plugin("volta").parse(context, execution())
+    assert orphan.finding == FindingStatus.INCONCLUSIVE and "was not verified" in orphan.summary
+
+
+def test_a_repeated_launch_must_be_the_one_its_twin_analysed(tmp_path):
+    log, code = volta_log()
+    context = _volta_artifacts(tmp_path, log, code)
+    _repeat_launch(context, entry={})
+    record = Path(context.artifact_dir) / "v3-volta" / "capture" / "repeat" / "launch.json"
+    changed = json.loads(record.read_text())
+    changed["grid"] = [9, 1, 1]
+    record.write_text(json.dumps(changed))
+    result = get_plugin("volta").parse(context, execution())
+    assert result.finding == FindingStatus.INCONCLUSIVE and "kernel and grid" in result.summary
 
 
 def test_volta_reads_a_verdict_only_for_the_capsules_own_launch(tmp_path):

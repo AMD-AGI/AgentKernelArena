@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 from .replay_capsule import AbiArgument, CapsuleValidationError, ReplayCapsule
+
+
+# A replayed buffer sits at the captured address's offset in a block this size.
+REPLAY_ALIGNMENT = 1 << 16
+
+
+def captured_low_bits(allocation_id: str) -> int:
+    """The captured device address's offset in a ``REPLAY_ALIGNMENT`` block (0 when the id names none).
+
+    A captured allocation's id is ``a`` followed by its device address in hex.
+    """
+    match = re.fullmatch(r"a([0-9a-f]+)", allocation_id)
+    address = int(match[1], 16) if match else 0
+    return address % REPLAY_ALIGNMENT if address >= REPLAY_ALIGNMENT else 0
 
 
 def _cpp_string(value: str) -> str:
@@ -168,11 +183,17 @@ class NativeLauncherContract:
             f"  HIP_OK(hipModuleGetFunction(&function, module, {_cpp_string(capsule.code_object.kernel_name)}));",
         ]
 
+        # Each buffer keeps the low bits of the address the capture read it
+        # from, so a kernel that picks a path by a pointer's alignment (up to
+        # 64 KiB) takes the one it took on the GPU.
         for i, allocation in enumerate(capsule.allocations):
+            low = captured_low_bits(allocation.id)
             lines.extend(
                 [
-                    f"  void* device_{i} = nullptr;",
-                    f"  HIP_OK(hipMalloc(&device_{i}, {allocation.byte_size}));",
+                    f"  void* raw_{i} = nullptr;",
+                    f"  HIP_OK(hipMalloc(&raw_{i}, {allocation.byte_size} + {REPLAY_ALIGNMENT}ULL));",
+                    f"  void* device_{i} = static_cast<unsigned char*>(raw_{i}) +",
+                    f"      ((0x{low:x}ULL - reinterpret_cast<std::uintptr_t>(raw_{i})) % {REPLAY_ALIGNMENT}ULL);",
                     f"  auto host_{i} = read_exact(capsule_path(capsule_root, {_cpp_string(allocation.before_blob)}), {allocation.byte_size});",
                     f"  if (host_{i}.size() != {allocation.byte_size}) {{ std::fprintf(stderr, \"invalid input blob {i}\\n\"); return 3; }}",
                 ]

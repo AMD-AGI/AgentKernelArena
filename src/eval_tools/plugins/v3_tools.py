@@ -13,6 +13,7 @@ replay capsule). A v3 task declares none, so on that path:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -210,6 +211,19 @@ def _record_mismatch(launch_dir: Path, record: dict, capsule: ReplayCapsule) -> 
     return ""
 
 
+def unaccounted(manifest: dict, index: dict) -> list[str]:
+    """The captured launches the tool's index does not account for: a launch it dropped was not checked."""
+    listed = {entry.get("directory") for entry in index.get("entries", []) if isinstance(entry, dict)}
+    return [f"{launch.get('directory')}: the captured launch is not in the tool's index"
+            for launch in manifest.get("launches", []) if launch.get("directory") not in listed]
+
+
+def capsule_digest_mismatch(output: Path, entry: dict) -> str:
+    """Why the capsule file is not the one the index entry (and so its replay marker) names, or ``""``."""
+    digest = hashlib.sha256((output / str(entry.get("capsule", ""))).read_bytes()).hexdigest()
+    return "" if digest == entry.get("capsule_sha256") else "the capsule is not the one its index entry names"
+
+
 def entrypoint_invocation(plugin, context: ToolContext, tool: str, extra: list[str]) -> ToolInvocation:
     output = _output_dir(context, tool)
     output.mkdir(parents=True, exist_ok=True)
@@ -313,7 +327,7 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
         return parsed_to_run_result(plugin.name, problem, execution, metadata=_metadata(index, []))
     output = _output_dir(context, "rocjitsu")
     captured = {item["directory"]: launch_code_object_sha256(item) for item in manifest.get("launches", [])}
-    parsed, unverified = [], list(index.get("skipped") or [])
+    parsed, unverified = [], list(index.get("skipped") or []) + unaccounted(manifest, index)
     replays = {"exact": 0, "differs": 0, "incomplete": 0}
     unattested: list[str] = []
     for entry in index.get("entries", []):
@@ -329,7 +343,8 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
             unverified.append(f"{entry['directory']}: capsule code object is not the captured one")
             continue
         try:
-            mismatch = capsule_mismatch(output, entry, capsule)
+            # The replay marker names the capsule by the index's digest.
+            mismatch = capsule_digest_mismatch(output, entry) or capsule_mismatch(output, entry, capsule)
         except (OSError, ValueError, TypeError) as error:
             mismatch = f"the launch record cannot be read: {error}"
         if mismatch:

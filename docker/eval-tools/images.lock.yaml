@@ -79,6 +79,8 @@ tools:
     commit: 886c9fd117cc2969a8a0709fd2f860dbf8d32f19
     crate: volta_cli
     rust_toolchain: 1.100.0
+    patches:
+      - docker/eval-tools/volta/list-every-witness.patch
     license: MIT
 
   hip_fpsan:
