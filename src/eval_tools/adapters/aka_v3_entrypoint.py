@@ -138,9 +138,9 @@ def _capture(args, output: Path) -> tuple[dict | None, str | None]:
     return load_manifest(capture_dir), None
 
 
-def _inventory(waitcheck: Path, code_object: Path, target: str) -> list[dict]:
+def _inventory(waitcheck: Path, code_object: Path, target: str, timeout: float = 300) -> list[dict]:
     completed = subprocess.run([str(waitcheck), str(code_object), "--target", target, "--list-kernels"],
-                               capture_output=True, text=True, check=False, timeout=300)
+                               capture_output=True, text=True, check=False, timeout=timeout)
     if completed.returncode != 0:
         raise RuntimeError(completed.stderr.strip() or completed.stdout.strip() or "inventory failed")
     records = []
@@ -159,8 +159,13 @@ def _waitcheck(args, output: Path, manifest: dict) -> list[dict]:
         if not code_object.is_relative_to(capture_dir.resolve()) or _sha256(code_object) != item["sha256"]:
             entries.append({"code_object": item["code_object"], "error": "captured code object changed"})
             continue
+        remaining = args.deadline - time.monotonic()
+        if remaining < 5:  # what is not started is recorded as not analysed, never dropped
+            entries.append({"code_object": item["code_object"], "error": "not analysed: the tool's deadline "
+                            "was reached"})
+            continue
         try:
-            inventory = _inventory(args.waitcheck, code_object, args.target)
+            inventory = _inventory(args.waitcheck, code_object, args.target, timeout=min(300.0, remaining))
         except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
             entries.append({"code_object": item["code_object"], "error": f"inventory: {error}"})
             continue
@@ -170,6 +175,12 @@ def _waitcheck(args, output: Path, manifest: dict) -> list[dict]:
             entries.append({"code_object": item["code_object"], "error": f"dispatched kernels {wanted} are not "
                             "all in the code object's inventory"})
         for record in selected:
+            remaining = args.deadline - time.monotonic()
+            if remaining < 5:
+                entries.append({"code_object": item["code_object"], "code_object_sha256": item["sha256"],
+                                "kernel_name": record["kernel_name"],
+                                "error": "not analysed: the tool's deadline was reached"})
+                continue
             log = output / "kernels" / f"{number:02d}-{len(entries):03d}.log"
             log.parent.mkdir(parents=True, exist_ok=True)
             returncode, stdout, stderr = run_bounded(
@@ -177,7 +188,7 @@ def _waitcheck(args, output: Path, manifest: dict) -> list[dict]:
                  "--capi-wrapper", str(args.capi_wrapper), "--code-object", str(code_object),
                  "--expected-sha256", item["sha256"], "--target", args.target,
                  "--expected-kernel", str(record["kernel_name"]), "--kernel-entry", str(record["kernel_entry"])],
-                timeout=max(1.0, min(args.kernel_timeout, args.deadline - time.monotonic())))
+                timeout=min(args.kernel_timeout, remaining))
             log.write_text(stdout + ("\n" + stderr if stderr else ""), encoding="utf-8")
             entries.append({"code_object": item["code_object"], "code_object_sha256": item["sha256"],
                             "kernel_name": record["kernel_name"], "kernel_entry": record["kernel_entry"],

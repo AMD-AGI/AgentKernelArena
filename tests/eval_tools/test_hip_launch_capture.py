@@ -208,6 +208,18 @@ def test_a_by_value_argument_holding_a_device_pointer_is_not_recorded(tmp_path):
     assert "holds a device pointer" in recorder.skipped[0]
 
 
+def test_a_packed_by_value_argument_holding_a_device_pointer_at_offset_four_is_not_recorded(tmp_path):
+    packed = bytearray(_copy_buffer()) + bytearray(16)
+    struct.pack_into("<Q", packed, 16 + 4, _SOURCE + 8)  # a packed struct: { int n; void* p; }
+    kernel = code_object(kernel_metadata("k", [(0, 8, "global_buffer"), (8, 8, "global_buffer"),
+                                               (16, 12, "by_value")], kernarg=32))
+    memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
+    recorder = _FakeRecorder(tmp_path, memory)
+    recorder.active = True
+    recorder.asm_hook(kernel, "k", (1, 1, 1), (64, 1, 1), 0, bytes(packed[:32]), lambda: None)
+    assert recorder.launches == [] and "holds a device pointer" in recorder.skipped[0]
+
+
 def test_recording_limits_skip_launches_but_never_the_launch(tmp_path):
     memory = {_SOURCE: bytearray(16), _DESTINATION: bytearray(16)}
     recorder = _FakeRecorder(tmp_path, memory, max_bytes=16)
@@ -392,9 +404,11 @@ def test_module_loads_supply_the_code_a_language_observer_missed(tmp_path, langu
     data = copy_kernel()
     digest = hashlib.sha256(data).hexdigest()
     manifest = {"code_objects": [], "skipped": []}
-    _add_module_code_objects(manifest, {digest: data}, tmp_path, language)
-    # Every launched module's code is there: nothing is missing.
+    _add_module_code_objects(manifest, {digest: data}, tmp_path, language, {digest: {"_Z4copyPKfPfiS_"}})
+    # Every launched module's code is there: nothing is missing. Waitcheck
+    # reads only the kernels launched from it.
     assert manifest["skipped"] == [] and [item["sha256"] for item in manifest["code_objects"]] == [digest]
+    assert manifest["code_objects"][0]["kernels"] == ["_Z4copyPKfPfiS_"]
     assert (tmp_path / manifest["code_objects"][0]["code_object"]).read_bytes() == data
     empty = {"code_objects": [], "skipped": []}
     _add_module_code_objects(empty, {}, tmp_path, language)

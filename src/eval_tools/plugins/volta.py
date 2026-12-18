@@ -35,8 +35,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Sequence
 
 from ..adapters.aka_v3_capsules import launch_code_object_sha256
 from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
@@ -265,11 +266,28 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
         why = f"unknown: volta concluded {run.conclusion}" + (f" ({', '.join(unread)})" if unread else "")
         verdicts = tuple(Verdict(item.rule, item.number, "unchecked", why) if item.status == "proved" else item
                          for item in verdicts)
-    return verdicts
+    return _with_array_sites(verdicts, run.arrays)
 
 
 # A global address in an abort ("4-byte read at 0x...") or a conflict ("at Global 0x...").
-_GLOBAL_ACCESS = re.compile(r"(\d+-byte (?:read|write) at |\bGlobal )0x[0-9a-fA-F]+")
+_GLOBAL_ACCESS = re.compile(r"(\d+-byte (?:read|write) at |\bGlobal )0x([0-9a-fA-F]+)")
+
+
+def _relative_to_arrays(text: str, arrays: Sequence[tuple[int, int]]) -> str:
+    """``text`` with each global address as its array and the offset into it (``a1+0x40``).
+
+    Arrays are laid out in argument order, so the same name is the same
+    allocation of the launch in any layout; an address past an array's end
+    (up to the next alignment boundary) is named from that array.
+    """
+    def named(match: re.Match[str]) -> str:
+        address = int(match[2], 16)
+        for index, (start, end) in enumerate(arrays):
+            if start <= address < max(end, (end // ARRAY_ALIGNMENT + 1) * ARRAY_ALIGNMENT):
+                return f"{match[1]}a{index}+{address - start:#x}"
+        return match[0]
+
+    return _GLOBAL_ACCESS.sub(named, text)
 
 
 def finding_location(item: Verdict) -> str:
@@ -284,6 +302,17 @@ def finding_location(item: Verdict) -> str:
     text = item.detail if re.match(r"instruction \d+: ", item.detail) is not None and not item.site \
         else item.site or item.detail
     return f"VR{item.number}@" + _GLOBAL_ACCESS.sub(r"\g<1>0x?", text)[:400]
+
+
+def _with_array_sites(verdicts: tuple[Verdict, ...], arrays: Sequence[tuple[int, int]]) -> tuple[Verdict, ...]:
+    """Rejections that name a global address get it as an array and offset in their site."""
+    result = []
+    for item in verdicts:
+        text = item.site or item.detail
+        if item.status == "rejected" and _GLOBAL_ACCESS.search(text):
+            item = replace(item, site=_relative_to_arrays(text, arrays))
+        result.append(item)
+    return tuple(result)
 
 
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:

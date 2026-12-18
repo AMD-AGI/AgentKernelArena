@@ -953,19 +953,24 @@ def _flydsl_observer(observed: list):
     return profile
 
 
-def _add_module_code_objects(manifest: dict, module_objects: dict, output: Path, language: str) -> None:
+def _add_module_code_objects(manifest: dict, module_objects: dict, output: Path, language: str,
+                             module_kernels: dict | None = None) -> None:
     """List the modules the role loaded at run time (hipModuleLoadData), which are its code too.
 
-    Code is missing only when neither the language's own source nor the
-    runtime's module loads gave any. A HIP extension's kernels are launched
-    through its unbundled code objects, so those are checked on their own.
+    Each lists only the kernels launched from it: a module can hold other
+    specializations the case never ran. Code is missing only when neither
+    the language's own source nor the runtime's module loads gave any. A HIP
+    extension's kernels are launched through its unbundled code objects, so
+    those are checked on their own.
     """
+    module_kernels = module_kernels or {}
     listed = {item["sha256"] for item in manifest["code_objects"]}
     for digest, data in module_objects.items():
         if digest not in listed:
             path = output / f"module-{len(manifest['code_objects']):02d}.co"
             path.write_bytes(data)
-            manifest["code_objects"].append({"code_object": path.name, "sha256": digest, "kernels": None})
+            manifest["code_objects"].append({"code_object": path.name, "sha256": digest,
+                                             "kernels": sorted(module_kernels.get(digest, ())) or None})
     if language != "hip" and not manifest["code_objects"]:
         manifest["skipped"].append({"asm": "no assembly code object was loaded"}.get(
             language, "no FlyDSL code object was observed"))
@@ -1066,7 +1071,10 @@ def capture(contract, role: str) -> dict:
                 manifest["code_objects"] = _asm_code_objects(output)
             else:
                 manifest["code_objects"] = _flydsl_code_objects(observed, output)
-            _add_module_code_objects(manifest, runtime.module_objects, output, language)
+            # A launch through an API the recorder does not decode names no
+            # kernel, so then every kernel of a module is checked.
+            _add_module_code_objects(manifest, runtime.module_objects, output, language,
+                                     None if runtime.unrecorded_launches else runtime.module_kernels)
             manifest["launches"] = runtime.launches
             manifest["replay_skipped"].extend(runtime.skipped)
         if check is not None:

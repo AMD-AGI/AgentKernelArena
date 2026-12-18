@@ -150,7 +150,21 @@ def test_a_defect_a_run_stopped_at_is_located_at_its_instruction():
                                 "input array")
     (finding,) = judged_result(judge(read_log(log, code, ((0x10000, 0x10010),))), "k").findings
     assert finding.kind == "volta-global_bounds"
-    assert finding.location == "VR6@instruction 6: 4-byte read at 0x? is not an element of an input array"
+    # The address is named by its array and offset, which do not move with the layout.
+    assert finding.location == "VR6@instruction 6: 4-byte read at a0+0x10 is not an element of an input array"
+
+
+def test_reads_past_different_arrays_at_one_instruction_are_apart():
+    arrays = ((0x10000, 0x10010), (0x20000, 0x20010))
+
+    def location(address: int) -> str:
+        log, code = volta_log(abort=f"wave 1 aborted at instruction 6: 4-byte read at {address:#x} is not an "
+                                    "element of an input array")
+        (finding,) = judged_result(judge(read_log(log, code, arrays)), "k").findings
+        return finding.location
+
+    assert location(0x10010) != location(0x20010)
+    assert location(0x20010).endswith("read at a1+0x10 is not an element of an input array")
 
 
 def test_defects_at_one_instruction_number_on_different_resources_are_apart():

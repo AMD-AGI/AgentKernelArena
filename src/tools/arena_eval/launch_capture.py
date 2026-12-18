@@ -105,6 +105,8 @@ class LaunchRecorder:
         self.launches: list[dict] = []
         self.skipped: list[str] = []
         self.module_objects: dict[str, bytes] = {}   # SHA256 -> code object of a recorded module launch
+        self.module_kernels: dict[str, set[str]] = {}   # SHA256 -> the kernels launched from it
+        self.unrecorded_launches = 0   # the role's launches through an API the recorder does not decode
         self.bytes = 0
         self.active = False
         # The launch each thread has between its two callbacks; one lock
@@ -233,12 +235,13 @@ class LaunchRecorder:
                 arguments.append({**entry, "kind": "pointer", "allocation": key, "byte_offset": pointer - base})
                 continue
             arguments.append({**entry, "kind": "bytes", "bytes_hex": raw.hex()})
-        # A pointer hidden inside a by-value argument cannot be relocated for replay.
+        # A pointer hidden inside a by-value argument cannot be relocated for
+        # replay; a packed aggregate can hold one at any byte offset.
         for entry in arguments:
             if entry["kind"] != "bytes":
                 continue
             raw = bytes.fromhex(entry["bytes_hex"])
-            for at in range(0, len(raw) - 7, 8):
+            for at in range(0, len(raw) - 7):
                 word = int.from_bytes(raw[at:at + 8], "little")
                 if any(base <= word < base + size for base, size in allocations.values()) or \
                         (word >> 40 and any(base <= word < base + size for base, size in blocks)):
@@ -361,6 +364,7 @@ class LaunchRecorder:
             if api in _UNRECORDED:
                 name, by_stub = _UNRECORDED[api]
                 if self._ours_by_stub(function) if by_stub else self._ours_by_caller(caller):
+                    self.unrecorded_launches += 1
                     raise CaptureSkip(f"{name}: a launch through this API is not recorded")
                 return
             if api in _STUB_APIS:
@@ -371,7 +375,9 @@ class LaunchRecorder:
                 if not self._ours_by_caller(caller):
                     return  # rocBLAS, hipBLASLt, MIOpen, ... launched on the role's behalf
                 data, info = self._module_kernel(function or 0)
-                self.module_objects.setdefault(hashlib.sha256(data).hexdigest(), data)
+                digest = hashlib.sha256(data).hexdigest()
+                self.module_objects.setdefault(digest, data)
+                self.module_kernels.setdefault(digest, set()).add(info.name)
             grid, block = self._geometry(api, dims)
             values = self._values(info, args, extra)
             self._record(entry, info.name,

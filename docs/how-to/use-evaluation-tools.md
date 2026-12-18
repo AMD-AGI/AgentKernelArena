@@ -183,8 +183,8 @@ default per-tool deadline is 1200 seconds.
   differed, or did not complete. Tensor-descriptor arguments and
   non-zero global scratch cannot be lowered yet. A HIP-runtime launch is not
   recorded when its code object was loaded before recording began, when a
-  by-value argument holds a device pointer (it cannot be relocated for
-  replay), when its code object is a compressed offload bundle, when it
+  by-value argument holds a device pointer at any byte offset (it cannot be
+  relocated for replay), when its code object is a compressed offload bundle, when it
   overlaps a launch on another host thread (either memory snapshot could hold
   the other's writes), or when it goes through a dispatch API the recorder
   does not decode (cooperative, multi-device, `hipLaunchKernelExC`,
@@ -197,11 +197,18 @@ default per-tool deadline is 1200 seconds.
   rocJITsu and Volta unverified, and so does a launch the tool's deadline left
   no time to replay. Waitcheck reads code objects, not launches: a launch the
   recorder skipped leaves it short only when its code object is missing too.
+  Of a module the role loaded at run time it checks the kernels launched
+  from it (every kernel when a launch went through an API the recorder does
+  not decode); a kernel its deadline left no time for is unverified.
 - Volta checks one workgroup of each launch. The capture records no element
   types, so each array is a whole allocation of 32-bit words: pointers into
   one allocation reach one array (an interior pointer is passed as its
   address), and an access past a tensor but inside its allocation is not out
-  of bounds there. A launch is analysed once per distinct code object and
+  of bounds there. Each array starts at a 64 KiB boundary; offsets inside an
+  allocation are kept, and GPU allocations are at least 256-byte aligned, so
+  a branch on alignment up to 256 bytes takes the GPU's path, while one on
+  coarser alignment may not. A global address in a finding's location is
+  named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
   Volta concludes `UNKNOWN`, or rejects on a check no rule reads (resource
   lifetime), proves no rule; an allocation that is not whole 32-bit words is

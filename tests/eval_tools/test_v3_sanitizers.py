@@ -827,6 +827,33 @@ def test_volta_verdicts_are_written_before_the_version_query(tmp_path, monkeypat
     assert json.loads(index.read_text())["volta_version"] == "volta 0.1.0"
 
 
+def test_waitcheck_starts_nothing_after_the_deadline_and_records_what_it_did_not_analyse(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "k.co").write_bytes(b"code")
+    digest = hashlib.sha256(b"code").hexdigest()
+    manifest = {"code_objects": [{"code_object": "k.co", "sha256": digest, "kernels": None}]}
+    started = []
+    monkeypatch.setattr(aka_v3_entrypoint, "_inventory", lambda *a, **k: (started.append("inventory"), [
+        {"kernel_name": "a", "kernel_entry": 0}, {"kernel_name": "b", "kernel_entry": 256}])[1])
+    monkeypatch.setattr(aka_v3_entrypoint, "run_bounded", lambda *a, **k: (started.append("kernel"), (0, "", ""))[1])
+    args = SimpleNamespace(deadline=aka_v3_entrypoint.time.monotonic(), waitcheck="w", capi_wrapper="c",
+                           python="python3", target="gfx950", kernel_timeout=900)
+    (entry,) = aka_v3_entrypoint._waitcheck(args, tmp_path, manifest)
+    assert started == [] and entry["error"].startswith("not analysed")
+    # With the inventory listed but no time for the kernels, each kernel is recorded as not analysed.
+    clock = iter([0.0])  # the inventory starts at 0 s; every later reading is past the deadline
+    args.deadline = 50.0
+    monkeypatch.setattr(aka_v3_entrypoint, "time", SimpleNamespace(monotonic=lambda: next(clock, 99.0)))
+    entries = aka_v3_entrypoint._waitcheck(args, tmp_path, manifest)
+    assert started == ["inventory"] and [item["kernel_name"] for item in entries] == ["a", "b"]
+    assert all(item["error"].startswith("not analysed") for item in entries)
+
+
 def test_the_recorder_build_keeps_to_a_quarter_of_the_time_left(tmp_path, monkeypatch):
     from src.eval_tools.adapters import aka_v3_entrypoint
 
