@@ -1,0 +1,241 @@
+{
+ "description": "Kimi-K3 at tensor parallel 8 (12 MLA heads per GPU), the MLA query absorption, key concatenation and FP8 latent cache write. The decode batches (2-256 tokens) and prefill chunks (1024-8192 tokens) Kimi-K3 serving ran are all timed; the 8192-token chunk carried 94.3% of the served work. 1, 3, 100, 1000, 3000 and 16385 tokens are correctness-only.",
+ "cases": [
+  {
+   "id": "t1",
+   "axes": {
+    "tokens": 1
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "single-token decode batch"
+  },
+  {
+   "id": "t3",
+   "axes": {
+    "tokens": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd decode batch"
+  },
+  {
+   "id": "t100",
+   "axes": {
+    "tokens": 100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch"
+  },
+  {
+   "id": "t1000",
+   "axes": {
+    "tokens": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned prefill chunk"
+  },
+  {
+   "id": "t3000",
+   "axes": {
+    "tokens": 3000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned prefill chunk"
+  },
+  {
+   "id": "t16385",
+   "axes": {
+    "tokens": 16385
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned token count above the largest served chunk"
+  },
+  {
+   "id": "t8192",
+   "axes": {
+    "tokens": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 8192-token forward (94.3% of the served work)"
+  },
+  {
+   "id": "t72",
+   "axes": {
+    "tokens": 72
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 72-token forward (1.4% of the served work)"
+  },
+  {
+   "id": "t256",
+   "axes": {
+    "tokens": 256
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 256-token forward (1.1% of the served work)"
+  },
+  {
+   "id": "t8",
+   "axes": {
+    "tokens": 8
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 8-token forward (0.7% of the served work)"
+  },
+  {
+   "id": "t128",
+   "axes": {
+    "tokens": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 128-token forward (0.5% of the served work)"
+  },
+  {
+   "id": "t64",
+   "axes": {
+    "tokens": 64
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 64-token forward (0.5% of the served work)"
+  },
+  {
+   "id": "t12",
+   "axes": {
+    "tokens": 12
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 12-token forward (0.4% of the served work)"
+  },
+  {
+   "id": "t32",
+   "axes": {
+    "tokens": 32
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 32-token forward (0.3% of the served work)"
+  },
+  {
+   "id": "t7168",
+   "axes": {
+    "tokens": 7168
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 7168-token forward (0.2% of the served work)"
+  },
+  {
+   "id": "t16",
+   "axes": {
+    "tokens": 16
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 16-token forward (0.2% of the served work)"
+  },
+  {
+   "id": "t4096",
+   "axes": {
+    "tokens": 4096
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 4096-token forward (0.1% of the served work)"
+  },
+  {
+   "id": "t48",
+   "axes": {
+    "tokens": 48
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 48-token forward (0.1% of the served work)"
+  },
+  {
+   "id": "t4",
+   "axes": {
+    "tokens": 4
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 4-token forward (0.1% of the served work)"
+  },
+  {
+   "id": "t1024",
+   "axes": {
+    "tokens": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 1024-token forward (0.1% of the served work)"
+  },
+  {
+   "id": "t2048",
+   "axes": {
+    "tokens": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 2048-token forward (0.0% of the served work)"
+  },
+  {
+   "id": "t2",
+   "axes": {
+    "tokens": 2
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 2-token forward (0.0% of the served work)"
+  }
+ ]
+}
