@@ -820,6 +820,8 @@ class _Capture:
             if self.warmup and not _autotuning_trial():
                 self.warmup_kernels[self._key(kernel, function)] = (function, kernel)
             return kernel
+        if _autotuning_trial():
+            return run()   # a trial of a configuration the tuner may discard, also when it tunes again
         launch = run
 
         def run():
@@ -1183,10 +1185,10 @@ def capture(contract, role: str) -> dict:
                 manifest["code_objects"] = _asm_code_objects(output)
             else:
                 manifest["code_objects"] = _flydsl_code_objects(observed, output)
-            # A launch through an API the recorder does not decode names no
-            # kernel, so then every kernel of a module is checked.
-            _add_module_code_objects(manifest, runtime.module_objects, output, language,
-                                     None if runtime.unrecorded_launches else runtime.module_kernels)
+            # A module launch through an API the recorder does not decode
+            # still names its kernel through its function handle; one that
+            # names none is listed in ``unidentified`` below.
+            _add_module_code_objects(manifest, runtime.module_objects, output, language, runtime.module_kernels)
             # Code no tool can list (a graph or multi-device launch of a module).
             manifest["skipped"].extend(runtime.unidentified)
             manifest["launches"] = runtime.launches

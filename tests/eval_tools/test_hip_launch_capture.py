@@ -296,8 +296,10 @@ def test_a_triton_kernel_only_the_warm_up_call_launched_is_noted(tmp_path, monke
         assert capture.record(jit, (), {}, None, lambda kernel=kernel: kernel) is kernel
     capture.warmup = False
     capture.active = True
+    assert Autotuner()._bench(tuned, other) is other      # the role tunes again: a trial is still not its launch
     capture.record(tuned, (), {}, None, lambda: chosen)   # the tuned specialization runs again; the rest do not
     capture.active = False
+    assert hashlib.sha256(b"\x7fELF other config").hexdigest() not in {key[0] for key in capture.recorded_kernels}
     # Another specialization of the same function and the one-time init are
     # not covered; a trial of a config the tuner did not pick is not the role's launch.
     assert [name.split(" (")[0:2] for name in capture.warmup_only()] == [
@@ -486,7 +488,8 @@ def test_a_skipped_overlapping_launch_stays_in_flight_until_it_returns(tmp_path)
 
 @pytest.mark.parametrize("api,name,by_stub", [(10, "hipLaunchCooperativeKernel", True),
                                               (17, "hipGraphLaunch", False),
-                                              (19, "hipHccModuleLaunchKernel", False)])
+                                              (19, "hipHccModuleLaunchKernel", False),
+                                              (20, "hipLaunchKernel_spt", True)])
 def test_a_launch_through_an_api_that_is_not_recorded_is_listed(tmp_path, monkeypatch, api, name, by_stub):
     import src.tools.arena_eval.launch_capture as launch_capture
 
@@ -536,12 +539,17 @@ def test_the_code_object_of_an_unrecorded_module_launch_is_kept_for_waitcheck(tm
     recorder.active = True
     monkeypatch.setattr(launch_capture, "_library_of", lambda address: "/role/runtime.so" if address == 3 else "")
     data = copy_kernel()
-    monkeypatch.setattr(recorder, "_module_kernel", lambda function: (data, None))
+    monkeypatch.setattr(recorder, "_module_kernel",
+                        lambda function: (data, codeobject.kernels(data)["_Z4copyPKfPfiS_"]))
     dims = (ctypes.c_uint * 6)()
     recorder._on_launch(0, 11, 7, dims, 0, None, None, None, 0, 3)  # hipModuleLaunchCooperativeKernel
     recorder._on_launch(1, 11, 7, dims, 0, None, None, None, 0, 3)
-    assert recorder.module_objects == {hashlib.sha256(data).hexdigest(): data}
+    digest = hashlib.sha256(data).hexdigest()
+    assert recorder.module_objects == {digest: data}
+    # Its function handle names the kernel, so Waitcheck still checks only the kernels launched from the module.
+    assert recorder.module_kernels == {digest: {"_Z4copyPKfPfiS_"}}
     assert recorder.unidentified == [] and recorder.unrecorded_launches == 1 and recorder.launches == []
+    assert recorder.skipped == ["hipModuleLaunchCooperativeKernel: a launch through this API is not recorded"]
 
 
 def test_a_failed_launch_is_not_recorded(tmp_path):

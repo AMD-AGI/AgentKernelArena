@@ -205,7 +205,8 @@ default per-tool deadline is 1200 seconds.
   the other's writes), or when it goes through a dispatch API the recorder
   does not decode (cooperative, multi-device, `hipLaunchKernelExC`,
   `hipDrvLaunchKernelEx`, `hipGraphLaunch`, the deprecated
-  `hipHccModuleLaunchKernel`). Launches of
+  `hipHccModuleLaunchKernel`, and the per-thread-default-stream `_spt`
+  launch variants). Launches of
   PyTorch's and ROCm's own libraries (rocBLAS, hipBLASLt, MIOpen and others)
   are not the role's kernels and are not recorded, nor is a launch from an
   offload bundle with several different gfx950 images (feature variants such
@@ -225,7 +226,8 @@ default per-tool deadline is 1200 seconds.
   Waitcheck. For a Triton or Gluon role the same holds for a compiled kernel
   (code object and name) only the first call launched, such as another
   specialization of a function the second call launched; launches inside
-  Triton's autotuner benchmarking are its trials, not the role's launches.
+  Triton's autotuner benchmarking are its trials, not the role's launches,
+  in either call.
   Waitcheck's capture keeps the code of such a kernel. Waitcheck reads code objects, not launches: its capture (also
   of a Triton or Gluon role) keeps each launched kernel's code object and
   name, takes no memory snapshot, writes no replay record and is not held to
@@ -234,8 +236,9 @@ default per-tool deadline is 1200 seconds.
   recorder forwards each HIP call to the runtime's own definition, also when
   a Python extension loaded the runtime into a local scope.
   Of a module the role loaded at run time, or a FlyDSL or asm code object,
-  it checks the kernels launched from it (every kernel when a launch went
-  through an API the recorder does not decode); a kernel its deadline left
+  it checks the kernels launched from it (a module launch through an API
+  the recorder does not decode still names its kernel by its function
+  handle); a kernel its deadline left
   no time for is unverified. A
   launch of the role's that names no single module kernel (`hipGraphLaunch`,
   the multi-device APIs), or a module launch whose code object the recorder

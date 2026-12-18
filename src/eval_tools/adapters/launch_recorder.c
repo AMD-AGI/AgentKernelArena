@@ -50,7 +50,10 @@ enum {
   AKA_API_DRV_LAUNCH_KERNEL_EX = 16,
   AKA_API_GRAPH_LAUNCH = 17,
   AKA_API_LAUNCH_BY_PTR = 18,
-  AKA_API_HCC_MODULE_LAUNCH = 19
+  AKA_API_HCC_MODULE_LAUNCH = 19,
+  AKA_API_LAUNCH_KERNEL_SPT = 20,
+  AKA_API_COOPERATIVE_SPT = 21,
+  AKA_API_GRAPH_LAUNCH_SPT = 22
 };
 
 static aka_launch_callback_t callback;
@@ -472,6 +475,32 @@ int hipHccModuleLaunchKernel(void *function, uint32_t wx, uint32_t wy, uint32_t 
   DISPATCH(AKA_API_HCC_MODULE_LAUNCH, function, no_dims, 0, stream, NULL, NULL,
            next_hipHccModuleLaunchKernel(function, wx, wy, wz, lx, ly, lz, shared, stream, params, extra, start,
                                          stop));
+  return status;
+}
+
+/* Per-thread default stream variants (HIP_API_PER_THREAD_DEFAULT_STREAM). */
+int hipLaunchKernel_spt(const void *function, aka_dim3 grid, aka_dim3 block, void **args, size_t shared,
+                        void *stream) {
+  NEXT(hipLaunchKernel_spt, int (*)(const void *, aka_dim3, aka_dim3, void **, size_t, void *));
+  int status;
+  DISPATCH(AKA_API_LAUNCH_KERNEL_SPT, function, no_dims, 0, stream, NULL, NULL,
+           next_hipLaunchKernel_spt(function, grid, block, args, shared, stream));
+  return status;
+}
+
+int hipLaunchCooperativeKernel_spt(const void *function, aka_dim3 grid, aka_dim3 block, void **args,
+                                   uint32_t shared, void *stream) {
+  NEXT(hipLaunchCooperativeKernel_spt, int (*)(const void *, aka_dim3, aka_dim3, void **, uint32_t, void *));
+  int status;
+  DISPATCH(AKA_API_COOPERATIVE_SPT, function, no_dims, 0, stream, NULL, NULL,
+           next_hipLaunchCooperativeKernel_spt(function, grid, block, args, shared, stream));
+  return status;
+}
+
+int hipGraphLaunch_spt(void *graph, void *stream) {
+  NEXT(hipGraphLaunch_spt, int (*)(void *, void *));
+  int status;
+  DISPATCH(AKA_API_GRAPH_LAUNCH_SPT, NULL, no_dims, 0, stream, NULL, NULL, next_hipGraphLaunch_spt(graph, stream));
   return status;
 }
 

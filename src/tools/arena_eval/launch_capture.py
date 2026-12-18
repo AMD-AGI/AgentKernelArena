@@ -43,7 +43,8 @@ _UNRECORDED = {10: ("hipLaunchCooperativeKernel", True), 11: ("hipModuleLaunchCo
                12: ("hipLaunchCooperativeKernelMultiDevice", False), 13: ("hipExtLaunchMultiKernelMultiDevice", False),
                14: ("hipModuleLaunchCooperativeKernelMultiDevice", False), 15: ("hipLaunchKernelExC", True),
                16: ("hipDrvLaunchKernelEx", False), 17: ("hipGraphLaunch", False), 18: ("hipLaunchByPtr", True),
-               19: ("hipHccModuleLaunchKernel", False)}
+               19: ("hipHccModuleLaunchKernel", False), 20: ("hipLaunchKernel_spt", True),
+               21: ("hipLaunchCooperativeKernel_spt", True), 22: ("hipGraphLaunch_spt", False)}
 _CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint),
                              ctypes.c_size_t, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
                              ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.c_void_p)
@@ -512,15 +513,20 @@ class LaunchRecorder:
             self.warmup_kernels.add(("", f"a launch the recorder could not note ({type(exc).__name__})"))
 
     def _keep_module(self, name: str, function) -> None:
-        """Keep the code object of a module launch that is not recorded, so Waitcheck still checks it."""
+        """Keep the code object and kernel of a module launch that is not recorded, so Waitcheck still checks it.
+
+        A launch whose kernel cannot be recovered is code no tool can list.
+        """
         try:
             if not function:
                 raise CaptureSkip("the API names no single kernel")
-            data, _ = self._module_kernel(function)
+            data, info = self._module_kernel(function)
         except (CaptureSkip, codeobject.CodeObjectError) as exc:
             self.unidentified.append(f"{name}: a launch whose code object is not known ({exc})")
             return
-        self.module_objects.setdefault(hashlib.sha256(data).hexdigest(), data)
+        digest = hashlib.sha256(data).hexdigest()
+        self.module_objects.setdefault(digest, data)
+        self.module_kernels.setdefault(digest, set()).add(info.name)
 
     def _ours_by_stub(self, function) -> bool:
         return bool(self.library) and _library_of(function or 0) == self.library
