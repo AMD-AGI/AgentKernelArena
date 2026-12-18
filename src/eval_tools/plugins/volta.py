@@ -500,7 +500,7 @@ def _duplicate_runs(output: Path, entry: dict, captured: dict,
                     verified: dict) -> tuple[list[VoltaLog], VoltaLog | None, str, str]:
     """The analysed runs of the identical launch a launch the entry point did not analyse names, judged
     at its own captured addresses (VR6 depends on them), the confirming run when its allocations lie
-    at the same distances as the analysed launch's, its kernel, and why they do not cover it."""
+    at the analysed launch's captured addresses, its kernel, and why they do not cover it."""
     twin = entry.get("duplicate_of")
     if twin not in verified:
         return [], None, "", f"the launch it repeats ({twin}) was not verified"
@@ -517,16 +517,13 @@ def _duplicate_runs(output: Path, entry: dict, captured: dict,
         extents = _captured_extents(capsule)
     except (OSError, ValueError, KeyError, TypeError, CapsuleValidationError) as error:
         return [], None, "", f"{type(error).__name__}: {error}"[:600]
-    if confirm is not None and _distances(extents) != _distances(twin_extents):
-        confirm = None   # its allocations lie at other distances: the twin's confirming run is not its own
+    if extents != twin_extents:
+        # Its allocations lie elsewhere (an identical description keeps only
+        # each address's low 32 bits): the twin's run at the captured
+        # addresses is not its own.
+        confirm = None
     return ([replace(run, captured=extents) for run in runs],
             None if confirm is None else replace(confirm, captured=extents), capsule.code_object.kernel_name, "")
-
-
-def _distances(extents: tuple[tuple[int, int] | None, ...]) -> tuple[int | None, ...]:
-    """Each extent's start relative to the first captured one (``None`` for scratch)."""
-    first = next((extent[0] for extent in extents if extent is not None), 0)
-    return tuple(None if extent is None else extent[0] - first for extent in extents)
 
 
 def _judged_runs(runs: list[VoltaLog], kernel: str, confirm: VoltaLog | None,
@@ -551,12 +548,13 @@ def _judged_runs(runs: list[VoltaLog], kernel: str, confirm: VoltaLog | None,
         there: tuple[Verdict, ...] = ()
     else:
         why, there = "", judge(confirm)
-    found = {_confirmation_key(item) for item in there if item.status == "rejected"}
+    found = {_confirmation_key(item, confirm.captured) for item in there if item.status == "rejected"} \
+        if confirm is not None else set()
     proved = {item.rule for item in there if item.status == "proved"}
     rejected = {item.rule: item for item in there if item.status == "rejected"}
 
     def agreed(item: Verdict) -> Verdict:
-        if item.status == "rejected" and _confirmation_key(item) not in found:
+        if item.status == "rejected" and _confirmation_key(item, run.captured) not in found:
             detail = why or "the run at the captured addresses did not reproduce it"
         elif item.status == "proved" and item.rule not in proved:
             detail = why or (f"the run at the captured addresses rejected it: "
@@ -569,15 +567,21 @@ def _judged_runs(runs: list[VoltaLog], kernel: str, confirm: VoltaLog | None,
     return judged_result(_distinct_verdicts(tuple(agreed(item) for item in verdicts)), kernel), ""
 
 
-def _confirmation_key(item: Verdict) -> tuple[str, str]:
-    """A rejection's rule and site with its global addresses left out.
+def _confirmation_key(item: Verdict, captured: tuple[tuple[int, int] | None, ...]) -> tuple[str, str]:
+    """A rejection's rule and site with each global access at the address the GPU would have used.
 
     The two layouts can name one access by different arrays (an overrun past
-    a neighbour is named from the nearest array below it), so a rejection is
-    confirmed by the same rule at the same instruction, access and LDS
-    offsets.
+    a neighbour is named from the nearest array below it), so each array and
+    offset is taken back to the captured addresses: a rejection is confirmed
+    by the same rule at the same instruction, the same access and the same
+    LDS offsets.
     """
-    return item.rule, re.sub(r"\ba\d+\+0x[0-9a-f]+", "a?", finding_location(item))
+    def device(match: re.Match[str]) -> str:
+        index = int(match[1])
+        extent = captured[index] if index < len(captured) else None
+        return match[0] if extent is None else f"@{extent[0] + int(match[2], 16):#x}"
+
+    return item.rule, re.sub(r"\ba(\d+)\+0x([0-9a-f]+)", device, finding_location(item))
 
 
 def _confirm_log(output: Path, entry: dict, capsule: ReplayCapsule, line: int,
@@ -710,7 +714,7 @@ class VoltaPlugin:
             runs, confirm, kernel, problem = _duplicate_runs(output, entry, captured, verified)
             if not problem:
                 result, problem = _judged_runs(runs, kernel, confirm,
-                                               "its allocations lie at other distances than the analysed launch's")
+                                               "its allocations lie at other addresses than the analysed launch's")
                 if result is not None:
                     parsed.append(result)
                     continue

@@ -775,6 +775,13 @@ class _Capture:
         # object and name, with no memory snapshot and no launch or byte limit.
         self.code_only = code_only
         self.code_objects: dict[str, dict] = {}   # SHA256 -> code object entry
+        # The warm-up call is not recorded. A kernel function it launched that
+        # the recorded call did not (a one-time initialisation, not one of
+        # its own autotuning trials, which are the same function) is noted
+        # with its last compiled kernel.
+        self.warmup = False
+        self.warmup_functions: dict[int, tuple[str, object]] = {}   # id(JITFunction) -> (name, kernel)
+        self.recorded_functions: set[int] = set()
 
     def _storage(self, tensor):
         storage = tensor.untyped_storage()
@@ -782,7 +789,11 @@ class _Capture:
 
     def record(self, jit, args, kwargs, grid, run):
         if not self.active:
-            return run()
+            kernel = run()
+            if self.warmup:
+                self.warmup_functions[id(jit)] = (getattr(jit, "__name__", "?"), kernel)
+            return kernel
+        self.recorded_functions.add(id(jit))
         if self.code_only:
             kernel = run()
             self._keep_code(kernel, getattr(jit, "__name__", "?"))
@@ -830,6 +841,16 @@ class _Capture:
         launch_grid = tuple(int(item) for item in launch_grid) + (1,) * (3 - len(tuple(launch_grid)))
         self._save(kernel, launch_grid, arguments, before, after)
         return kernel
+
+    def warmup_only(self) -> list[str]:
+        """The kernel functions only the warm-up call launched; a code-only capture keeps their code."""
+        names = []
+        for key, (name, kernel) in self.warmup_functions.items():
+            if key not in self.recorded_functions:
+                names.append(name)
+                if self.code_only:
+                    self._keep_code(kernel, name)
+        return sorted(names)
 
     def _keep_code(self, kernel, function: str) -> None:
         hsaco = kernel.asm.get("hsaco") if kernel is not None and hasattr(kernel, "asm") else None
@@ -1078,10 +1099,19 @@ def capture(contract, role: str) -> dict:
         # call keeps its integrity check and ran audited in correctness.
         call, implementation, check = _load_role(contract, role, enforce=language != "flydsl")
         if recorder is not None:
-            _run_once(contract, call, case, device)  # warm-up: compile and finish any autotuning
+            recorder.warmup = True
+            try:
+                _run_once(contract, call, case, device)  # warm-up: compile and finish any autotuning
+            finally:
+                recorder.warmup = False
             recorder.active = True
             _run_once(contract, call, case, device)
             recorder.active = False
+            # A kernel function only the warm-up call launched was not
+            # recorded, so no replay checked it (Waitcheck's capture keeps its code).
+            manifest["replay_skipped"].extend(
+                f"{name}: launched only in the warm-up call, which is not recorded"
+                for name in recorder.warmup_only())
             manifest["launches"] = recorder.launches
             manifest["skipped"] = recorder.skipped
             manifest["code_objects"] = [{"code_object": item["hsaco"], "sha256": item["hsaco_sha256"],

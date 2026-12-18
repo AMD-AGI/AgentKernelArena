@@ -266,6 +266,30 @@ def test_a_code_only_triton_capture_keeps_each_kernels_code_and_no_memory(tmp_pa
         assert hashlib.sha256((tmp_path / item["code_object"]).read_bytes()).hexdigest() == item["sha256"]
 
 
+@pytest.mark.parametrize("code_only", [False, True])
+def test_a_triton_kernel_only_the_warm_up_call_launched_is_noted(tmp_path, code_only):
+    from types import SimpleNamespace
+
+    from src.tools.arena_eval.sanitize import CAPTURE_MAX_LAUNCHES, _Capture
+
+    capture = _Capture(tmp_path, code_only=code_only)
+    if not code_only:  # the recorded launch is skipped at the launch limit: no GPU needed, still launched
+        capture.launches = [{}] * CAPTURE_MAX_LAUNCHES
+    tuned, init = SimpleNamespace(__name__="matmul"), SimpleNamespace(__name__="init_table")
+    trial = SimpleNamespace(name="matmul_kernel", asm={"hsaco": b"\x7fELF trial"})
+    table = SimpleNamespace(name="init_table_kernel", asm={"hsaco": b"\x7fELF table"})
+    capture.warmup = True
+    for jit, kernel in ((tuned, trial), (tuned, trial), (init, table)):  # autotuning trials and a one-time init
+        assert capture.record(jit, (), {}, None, lambda kernel=kernel: kernel) is kernel
+    capture.warmup = False
+    capture.active = True
+    capture.record(tuned, (), {}, None, lambda: trial)   # the tuned function runs again; the init does not
+    capture.active = False
+    assert capture.warmup_only() == ["init_table"]
+    kept = sorted(kernel for item in capture.code_objects.values() for kernel in item["kernels"])
+    assert kept == (["init_table_kernel", "matmul_kernel"] if code_only else [])
+
+
 def test_a_stub_kernel_defined_in_two_code_objects_is_not_recorded(tmp_path):
     from types import SimpleNamespace
 

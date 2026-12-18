@@ -684,22 +684,27 @@ def test_a_repeated_launch_is_judged_at_its_own_captured_addresses(tmp_path, mon
     apart = ((0x1000, 0x1000 + size), (0x900000000, 0x900000000 + size))
     shifted = tuple((start + (1 << 40), end + (1 << 40)) for start, end in apart)  # the same distances
 
-    def parse(name, first, repeat):
-        context = _volta_artifacts(tmp_path / name, log, code)
+    def parse(name, first, repeat, run=(log, code)):
+        context = _volta_artifacts(tmp_path / name, *run)
         _repeat_launch(context, entry={})
         monkeypatch.setattr(volta_plugin, "_captured_extents",
                             lambda item: repeat if item.base_dir.name == "repeat" else first)
         return get_plugin("volta").parse(context, execution())
 
-    # Apart on the GPU for both, at the same distances: each is a finding.
-    result = parse("apart", apart, shifted)
+    # Apart on the GPU for both, at the same addresses: each is a finding.
+    result = parse("apart", apart, apart)
     assert result.finding == FindingStatus.FOUND
     assert {item.kind for item in result.findings} == {"volta-global_bounds"}
     # The analysed launch's overflow hit a neighbour (unverified); the repeat's
-    # allocations lie at other distances, so the analysed launch's run at its
-    # captured addresses does not confirm the repeat's: unverified too.
+    # allocations lie elsewhere, so the analysed launch's run at its captured
+    # addresses does not confirm the repeat's: unverified too.
     result = parse("other", adjacent, apart)
     assert result.finding == FindingStatus.INCONCLUSIVE and not result.findings
+    # A clean run covers a repeat only at the same captured addresses, not at
+    # the same distances 1 TiB higher (the run there could take another path).
+    clean = volta_log()
+    assert parse("clean", apart, apart, clean).finding == FindingStatus.CLEAN
+    assert parse("shifted", apart, shifted, clean).finding == FindingStatus.INCONCLUSIVE
 
 
 def test_a_repeated_launch_must_be_the_one_its_twin_analysed(tmp_path):
@@ -978,6 +983,8 @@ def test_an_overrun_named_by_another_array_at_the_captured_addresses_is_still_co
     confirm = read_log(there, there_code, captured, captured=captured)
     result, _ = _judged_runs([run], "k", confirm)
     assert result.status == "finding"
-    # Another instruction there is not a confirmation.
+    # Another instruction there is not a confirmation, nor the same instruction reading another address.
     elsewhere = read_log(there.replace("instruction 6", "instruction 9"), there_code, captured, captured=captured)
     assert _judged_runs([run], "k", elsewhere)[0].status == "inconclusive"
+    other = read_log(there.replace("0x1200", "0x1204"), there_code, captured, captured=captured)
+    assert _judged_runs([run], "k", other)[0].status == "inconclusive"

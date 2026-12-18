@@ -219,7 +219,10 @@ default per-tool deadline is 1200 seconds.
   initialisation, leaves rocJITsu and Volta unverified for a HIP, FlyDSL or
   asm role (a kernel is its code object and symbol: the same name in another
   module is another kernel), and its module's code is still given to
-  Waitcheck. Waitcheck reads code objects, not launches: its capture (also
+  Waitcheck. For a Triton or Gluon role the same holds for a kernel function
+  only the first call launched (its autotuning trials are the same function
+  as the kernel the second call launches); Waitcheck's capture keeps its
+  last compiled code. Waitcheck reads code objects, not launches: its capture (also
   of a Triton or Gluon role) keeps each launched kernel's code object and
   name, takes no memory snapshot, writes no replay record and is not held to
   the replay's launch and memory limits, and a launch the recorder
@@ -254,12 +257,13 @@ default per-tool deadline is 1200 seconds.
   every allocation at its captured address, and a verdict counts only where
   the two runs agree: a rule is proved only when both runs prove it, and a
   rejection is a finding only when the second run rejects the same rule at
-  the same instruction and access (the two layouts may name one global
-  address by different arrays). Anything else, also a second run that does
-  not conclude, is unverified. This doubles Volta's analysis time per
-  launch. A repeated identical launch is judged from the analysed one's
-  runs at its own captured addresses, and only when its allocations lie at
-  the same distances as the analysed launch's (otherwise it is unverified).
+  the same instruction and the same access, each global address taken back
+  to where the capture read it (the two layouts may name one address by
+  different arrays). Anything else, also a second run that does not
+  conclude, is unverified. This doubles Volta's analysis time per launch.
+  A repeated identical launch is judged from the analysed one's runs at its
+  own captured addresses, and only when its allocations lie at the analysed
+  launch's captured addresses (otherwise it is unverified).
   A report longer than 64 MiB stops the run, which is then unverified. The capture names each allocation by its device address. A global address in a finding's
   location is named by its array (in argument order) and offset. A launch is analysed once per distinct code object and
   launch description, the contents of small input arrays included. A run
