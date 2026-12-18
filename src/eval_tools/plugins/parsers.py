@@ -162,15 +162,16 @@ def parse_rocjitsu(
         memory = fields.get("type", "unknown")
         reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
         hazard = _RACE_KIND_RE.search(raw)
+        site = _race_site(fields, raw)
         # The identity the baseline comparison matches on: the lane, the byte or
         # register (and the wait counter of a register hazard), and the site of
         # the two accesses, without the absolute PCs that move from run to run.
         location = (f"wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
                     f"{memory.lower()}={fields.get('reg', '?')}"
                     + (f",counter={fields['counter']}" if fields.get("counter") else "")
-                    + f",site={_race_site(fields, raw)}")
+                    + f",site={site}")
         finding_key = (memory.lower(), fields.get("access"), reg, wave, lane, fields.get("wg"), kernel,
-                       fields.get("counter"))
+                       fields.get("counter"), site)
         if finding_key in seen_findings:
             continue
         seen_findings.add(finding_key)

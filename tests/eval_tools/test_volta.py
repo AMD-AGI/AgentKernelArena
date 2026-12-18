@@ -85,6 +85,23 @@ def test_a_read_after_write_lds_conflict_rejects_vr1_with_a_stable_location():
     assert "ds_write_b32 v1, v2" in finding.metadata["detail"]
 
 
+def test_every_distinct_conflict_is_its_own_finding():
+    second = _READ_AFTER_WRITE.replace("addr: 256", "addr: 512").replace("line 352", "line 360")
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + second + _READ_AFTER_WRITE})
+    result = judged_result(judge(read_log(log, code, ())), "k")
+    # A baseline that shares the first conflict cannot excuse the second.
+    assert [item.location for item in result.findings] == [
+        "VR1@WriteRead conflict at Shared 0x? between `line 348: ds_write_b32 v1, v2` and `line 352: ds_read_b32 v0, v0`",
+        "VR1@WriteRead conflict at Shared 0x? between `line 348: ds_write_b32 v1, v2` and `line 360: ds_read_b32 v0, v0`"]
+
+
+def test_a_conflict_keeps_its_location_when_the_run_also_stopped():
+    log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE},
+                          abort="wave 0 aborted at instruction 3: unsupported instruction")
+    (finding,) = judged_result(judge(read_log(log, code, ())), "k").findings
+    assert finding.location.startswith("VR1@WriteRead conflict") and "aborted" not in finding.location
+
+
 def test_lanes_of_one_store_writing_one_word_are_unverified_not_a_finding():
     log, code = volta_log({"memory-conflict freedom": _ONE_STORE_TWO_LANES})
     assert statuses(log, code)["lds_race"] == "unchecked"
@@ -244,6 +261,70 @@ def test_a_launch_whose_arguments_disagree_with_the_kernel_is_not_described(tmp_
     info = codeobject.KernelInfo("k", "k.kd", 8, 0, (codeobject.KernelArgument(0, 8, "global_buffer"),))
     with pytest.raises(volta_adapter.VoltaInputError):
         volta_adapter.launch_config(capsule, info, {})
+
+
+def _entrypoint_args(tmp_path: Path, monkeypatch, launches: int, *, budget: float = 900):
+    from types import SimpleNamespace
+
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    capsule = recorded_copy_capsule(tmp_path / "out")
+    monkeypatch.setattr(aka_v3_entrypoint, "_capsule", lambda args, output, manifest, launch: capsule)
+    manifest = {"launches": [{"directory": f"launch-{index:02d}", "kernel_name": "_Z4copyPKfPfiS_"}
+                             for index in range(launches)]}
+    args = SimpleNamespace(analysis_budget=budget, deadline=float("inf"), max_launches=8, volta="volta",
+                           cpu_seconds=60)
+    return aka_v3_entrypoint, args, manifest  # the capsule lies inside the output directory, as captured
+
+
+def test_volta_disassembles_each_code_object_once_inside_the_budget(tmp_path, monkeypatch):
+    import itertools
+    import time
+
+    entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 2, budget=120)
+    keys, calls = itertools.count(), []
+    monkeypatch.setattr(volta_adapter, "launch_key", lambda sha, config: str(next(keys)))
+
+    def assembly(data, *, deadline=None):
+        calls.append(deadline - time.monotonic())
+        return "\t.text\n"
+
+    monkeypatch.setattr(volta_adapter, "assembly", assembly)
+    monkeypatch.setattr(volta_adapter, "run", lambda binary, isa, config, **kwargs: volta_adapter.VoltaRun(
+        returncode=0, log="", memory_bytes=0, seconds=0.1))
+    entries = entrypoint._volta(args, tmp_path / "out", manifest)
+    assert [entry.get("error") for entry in entries] == [None, None]
+    assert len(calls) == 1 and 100 < calls[0] <= 120
+
+
+def test_volta_records_a_launch_whose_disassembly_ran_out_of_time(tmp_path, monkeypatch):
+    import subprocess
+
+    entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 1)
+
+    def assembly(data, *, deadline=None):
+        raise subprocess.TimeoutExpired("llvm-objdump", 1)
+
+    monkeypatch.setattr(volta_adapter, "assembly", assembly)
+    monkeypatch.setattr(volta_adapter, "run", lambda *args, **kwargs: pytest.fail("Volta ran without inputs"))
+    (entry,) = entrypoint._volta(args, tmp_path / "out", manifest)
+    assert entry["error"].startswith("volta input: TimeoutExpired")
+
+
+def test_llvm_tools_get_only_the_time_that_remains(monkeypatch):
+    import time
+
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen["timeout"] = kwargs["timeout"]
+        return type("Done", (), {"stdout": ""})()
+
+    monkeypatch.setattr(volta_adapter.subprocess, "run", fake_run)
+    volta_adapter._run_tool("llvm-objdump", deadline=time.monotonic() + 7)
+    assert 6 < seen["timeout"] <= 7
+    volta_adapter._run_tool("llvm-objdump")
+    assert seen["timeout"] == 300
 
 
 # ------------------------------------------------------------------ plugin

@@ -632,7 +632,7 @@ def _volta_positive(
         artifact_dir.mkdir(parents=True, exist_ok=True)
         isa = work_dir / "volta_probe.s"
         data = code_object.read_bytes()
-        isa.write_text(volta.assembly(data), encoding="utf-8")
+        isa.write_text(volta.assembly(data, deadline=deadline), encoding="utf-8")
         kernels = codeobject.kernels(data)
         for kernel in ("volta_probe_safe", "volta_probe_racy"):
             # Laid out exactly as a captured launch: one output array and the

@@ -254,7 +254,7 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
     from src.tools.arena_eval import codeobject
 
     deadline = min(time.monotonic() + args.analysis_budget, args.deadline)
-    entries, seen = [], set()
+    entries, seen, assemblies = [], set(), {}
     for launch in manifest.get("launches", []):
         entry = {"directory": launch["directory"], "kernel_name": launch["kernel_name"]}
         try:
@@ -286,7 +286,10 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
             entries.append({**entry, "error": "not analysed: the analysis budget ran out"})
             continue
         try:
-            isa, config = volta.write_inputs(capsule, description, directory)
+            sha = capsule.code_object.sha256
+            if sha not in assemblies:  # each code object is disassembled once, inside the budget
+                assemblies[sha] = volta.assembly(data, deadline=deadline)
+            isa, config = volta.write_inputs(assemblies[sha], description, directory)
         except Exception as error:
             entries.append({**entry, "error": f"volta input: {type(error).__name__}: {error}"[:2000]})
             continue

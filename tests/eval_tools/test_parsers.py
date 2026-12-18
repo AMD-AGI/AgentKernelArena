@@ -131,6 +131,12 @@ def test_rocjitsu_parses_a_register_wait_hazard():
     assert finding.location == "wave=3,lane=0,vgpr=12,counter=vmcnt,site=?<-?+0x20"
 
 
+def test_rocjitsu_keeps_reports_of_one_register_at_different_sites_apart():
+    moved = _CURRENT_REGISTER_RACE.replace("consumer_pc=0x7f00001020", "consumer_pc=0x7f00001040")
+    result = parse_rocjitsu("", _CURRENT_REGISTER_RACE, 0, attested=True, report_text=moved)
+    assert len(result.findings) == 2 and len({item.location for item in result.findings}) == 2
+
+
 def test_rocjitsu_tells_hazards_at_different_instructions_apart():
     # Same wave, lane, register and counter; another consumer instruction is another defect.
     moved = _CURRENT_REGISTER_RACE.replace("consumer_pc=0x7f00001020", "consumer_pc=0x7f00001040")

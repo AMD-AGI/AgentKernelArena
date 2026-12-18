@@ -165,20 +165,26 @@ class Verdict:
     number: int
     status: str  # proved | rejected | unchecked
     detail: str = ""
+    site: str = ""  # the witness of a rejection, without what the run did afterwards
 
 
-def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> Verdict:
+def _distinct(texts) -> list[str]:
+    return list(dict.fromkeys(texts))
+
+
+def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> tuple[Verdict, ...]:
+    """The rule's verdicts: one rejection per distinct witness, so the baseline check compares each one."""
     check = run.checks.get(check_name)
     if check is None:
-        return Verdict(rule, number, "unchecked", f"volta did not run its check of {check_name}")
+        return (Verdict(rule, number, "unchecked", f"volta did not run its check of {check_name}"),)
     aborted = f"; the run aborted at {run.abort}" if run.abort else ""
     status, witness = "", ""
     if check.status == "FAIL":
         if rule == "lds_race":
-            read_write = next((w for w in check.witnesses if _WRITE_WRITE.match(w[0]) is None), None)
-            if read_write is not None:
-                status, witness = "rejected", conflict_text(*read_write)
-            elif check.witnesses:
+            read_writes = _distinct(conflict_text(*w) for w in check.witnesses if _WRITE_WRITE.match(w[0]) is None)
+            if read_writes:
+                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text) for text in read_writes)
+            if check.witnesses:
                 first = conflict_text(*check.witnesses[0])
                 status = "unchecked"
                 witness = (f"undecided: volta omitted {check.omitted} more conflicts after {first}" if check.omitted
@@ -186,32 +192,34 @@ def _graph_rule(run: VoltaLog, number: int, rule: str, check_name: str) -> Verdi
             else:
                 status, witness = "rejected", f"volta failed {check_name} without a witness"
         else:
-            if check.witnesses:
-                text, events, _ = check.witnesses[0]
+            texts = []
+            for text, events, _ in check.witnesses:
                 violation = _EPOCH.match(text)
                 if violation is not None:
                     text = (f"generation {violation[2]} of barrier {violation[1]}"
                             f" is not separated from generation {violation[3]}")
-                witness = text + (": " + ", ".join(f"`{e}`" for e in events) if events else "")
-            status, witness = "rejected", witness or f"volta failed {check_name} without a witness"
+                texts.append(text + (": " + ", ".join(f"`{e}`" for e in events) if events else ""))
+            if texts:
+                return tuple(Verdict(rule, number, "rejected", text + aborted, site=text) for text in _distinct(texts))
+            status, witness = "rejected", f"volta failed {check_name} without a witness"
         if status == "rejected":
-            return Verdict(rule, number, status, witness + aborted)
+            return (Verdict(rule, number, status, witness + aborted, site=witness),)
     if rule == "lds_race":
         stopped = run.abort if re.search(r": LDS race at ", run.abort) and not _LANES_WRITE_ONE_WORD.search(run.abort) \
             else ""
     else:
         stopped = run.deadlock
     if stopped:
-        return Verdict(rule, number, "rejected", stopped)
+        return (Verdict(rule, number, "rejected", stopped),)
     if status:
-        return Verdict(rule, number, status, witness + aborted)
+        return (Verdict(rule, number, status, witness + aborted),)
     if rule == "lds_race" and _LANES_WRITE_ONE_WORD.search(run.abort):
-        return Verdict(rule, number, "unchecked", f"{WAW_UNVERIFIED}: the run aborted at {run.abort}")
+        return (Verdict(rule, number, "unchecked", f"{WAW_UNVERIFIED}: the run aborted at {run.abort}"),)
     if run.incomplete:
-        return Verdict(rule, number, "unchecked", run.incomplete)
+        return (Verdict(rule, number, "unchecked", run.incomplete),)
     if check.status == "UNKNOWN":
-        return Verdict(rule, number, "unchecked", "unknown: " + "; ".join(text for text, _, _ in check.witnesses))
-    return Verdict(rule, number, "proved")
+        return (Verdict(rule, number, "unchecked", "unknown: " + "; ".join(text for text, _, _ in check.witnesses)),)
+    return (Verdict(rule, number, "proved"),)
 
 
 def _abort_rule(run: VoltaLog, number: int, rule: str, defect: bool) -> Verdict:
@@ -223,7 +231,7 @@ def _abort_rule(run: VoltaLog, number: int, rule: str, defect: bool) -> Verdict:
 
 
 def judge(run: VoltaLog) -> tuple[Verdict, ...]:
-    """VR1-VR6 for one Volta run."""
+    """VR1-VR6 for one Volta run (a rule rejected at several sites has a verdict per site)."""
     names = ("lds_race", "barrier_epoch", "pending_read", "lds_bounds", "lds_uninitialized_read", "global_bounds")
     if run.failure:
         return tuple(Verdict(name, number, "unchecked", run.failure) for number, name in enumerate(names, 1))
@@ -241,8 +249,8 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
     else:
         vr5 = Verdict(names[4], 5, "proved")
     verdicts = (
-        _graph_rule(run, 1, names[0], "memory-conflict freedom"),
-        _graph_rule(run, 2, names[1], "barrier epochs (named barriers)"),
+        *_graph_rule(run, 1, names[0], "memory-conflict freedom"),
+        *_graph_rule(run, 2, names[1], "barrier epochs (named barriers)"),
         _abort_rule(run, 3, names[2], pending is not None),
         _abort_rule(run, 4, names[3], lds_defect),
         vr5,
@@ -268,9 +276,9 @@ def finding_location(item: Verdict) -> str:
     assembly (and so its line and instruction numbers) is the code object's.
     """
     at = re.match(r"instruction (\d+)\b", item.detail)
-    if at is not None:
+    if at is not None and not item.site:
         return f"VR{item.number}@instruction {at[1]}"
-    return f"VR{item.number}@" + re.sub(r"0x[0-9a-fA-F]+", "0x?", item.detail)[:400]
+    return f"VR{item.number}@" + re.sub(r"0x[0-9a-fA-F]+", "0x?", item.site or item.detail)[:400]
 
 
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:

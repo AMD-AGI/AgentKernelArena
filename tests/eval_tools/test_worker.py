@@ -585,7 +585,7 @@ def test_volta_positive_control_needs_a_vr1_rejection_and_a_proof(tmp_path: Path
         return volta.VoltaRun(code, log, 1 << 30, 0.5)
 
     monkeypatch.setattr(worker, "_run_probe_step", run_step)
-    monkeypatch.setattr(volta, "assembly", lambda data: "\t.text\n")
+    monkeypatch.setattr(volta, "assembly", lambda data, deadline=None: "\t.text\n")
     monkeypatch.setattr(volta, "run", run)
     result = worker._volta_positive({"volta_binary": "/opt/volta/bin/volta"}, tmp_path / "probes", tmp_path,
                                     tmp_path / "artifacts")

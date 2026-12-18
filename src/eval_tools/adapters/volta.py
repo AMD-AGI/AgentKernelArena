@@ -65,8 +65,9 @@ def _tool(name: str) -> str:
     return str(path)
 
 
-def _run_tool(*argv: str) -> str:
-    return subprocess.run(argv, capture_output=True, text=True, check=True, timeout=300).stdout
+def _run_tool(*argv: str, deadline: float | None = None) -> str:
+    timeout = 300.0 if deadline is None else max(1.0, min(300.0, deadline - time.monotonic()))
+    return subprocess.run(argv, capture_output=True, text=True, check=True, timeout=timeout).stdout
 
 
 def _descriptors(code_object: bytes) -> dict[str, bytes]:
@@ -88,12 +89,15 @@ def _descriptors(code_object: bytes) -> dict[str, bytes]:
     return descriptors
 
 
-def assembly(code_object: bytes) -> str:
-    """An assembly source equivalent to ``code_object`` (one AMDHSA ELF), as Volta reads it."""
+def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
+    """An assembly source equivalent to ``code_object`` (one AMDHSA ELF), as Volta reads it.
+
+    ``deadline`` (a ``time.monotonic()`` value) bounds the LLVM tools it runs.
+    """
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory, "kernel.co")
         path.write_bytes(code_object)
-        notes = _run_tool(_tool("llvm-readobj"), "--notes", str(path))
+        notes = _run_tool(_tool("llvm-readobj"), "--notes", str(path), deadline=deadline)
         if "---\n" not in notes or "\n...\n" not in notes:
             raise VoltaInputError("the code object has no readable AMDGPU metadata note")
         metadata = notes[notes.index("---\n"):notes.index("\n...\n") + 5]
@@ -104,8 +108,8 @@ def assembly(code_object: bytes) -> str:
         mcpu = f"--mcpu={target.rpartition('--')[2].partition(':')[0]}"
         # ``-z``: a run of zero bytes is code like any other (0x00000000 is an
         # instruction); without it objdump prints "..." and the words vanish.
-        text = _run_tool(_tool("llvm-objdump"), "-d", "-z", mcpu, str(path))
-        rodata = _run_tool(_tool("llvm-objdump"), "-d", "-j", ".rodata", mcpu, str(path))
+        text = _run_tool(_tool("llvm-objdump"), "-d", "-z", mcpu, str(path), deadline=deadline)
+        rodata = _run_tool(_tool("llvm-objdump"), "-d", "-j", ".rodata", mcpu, str(path), deadline=deadline)
     lines = [f'\t.amdgcn_target "{target}"', "\t.text"]
     for function in re.split(r"\n(?=[0-9a-f]{16} <)", text)[1:]:
         head, *body = function.strip("\n").splitlines()
@@ -329,12 +333,11 @@ def describe(binary: str) -> str:
     return version.stdout.strip() or "volta"
 
 
-def write_inputs(capsule: ReplayCapsule, config: Mapping[str, Any], directory: Path) -> tuple[Path, Path]:
-    """Write ``kernel.s`` and ``launch.json`` (``config``, from :func:`launch_config`) into ``directory``."""
+def write_inputs(isa_text: str, config: Mapping[str, Any], directory: Path) -> tuple[Path, Path]:
+    """Write ``kernel.s`` (from :func:`assembly`) and ``launch.json`` (from :func:`launch_config`) into ``directory``."""
     directory.mkdir(parents=True, exist_ok=True)
-    code = capsule.resolve(capsule.code_object.path).read_bytes()
     isa = directory / "kernel.s"
-    isa.write_text(assembly(code), encoding="utf-8")
+    isa.write_text(isa_text, encoding="utf-8")
     path = directory / "launch.json"
     path.write_text(json.dumps(config, indent=1), encoding="utf-8")
     return isa, path
