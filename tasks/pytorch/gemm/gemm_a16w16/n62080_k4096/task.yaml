@@ -1,0 +1,56 @@
+schema_version: 3
+description: >-
+  Dense bfloat16 GEMM in the NT layout, out = a @ b.T, with a[m, 4096] activations, a [62080, 4096] row-major
+  weight b and a bfloat16 output [m, 62080], accumulated in float32 or better and rounded to bfloat16 once.
+  The scenario is the LM head of Qwen3.5-397B at tensor parallel 4: each token's final hidden state (4096 wide)
+  is projected onto this GPU's 62080-row slice of the vocabulary. There is no bias.
+operator:
+  name: gemm_a16w16
+  category: gemm
+interface:
+  axes:
+    m:
+      kind: var
+      min: 1
+      max: 512
+      description: "Rows of a: tokens whose logits are computed, one per running request (decode batch, or the last token of each prefill)."
+    n: {kind: const, value: 62080, description: "Output features (rows of b): vocabulary rows per GPU (248320 / 4)."}
+    k: {kind: const, value: 4096, description: Reduction length (the model's hidden size).}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 0.02}
+  outputs:
+    out: {shape: [m, n], dtype: bfloat16}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: sgl-project/sglang
+    revision: 71de97b264b04dcd514cf904003028aefe9775c8
+    path: python/sglang/srt/layers/logits_processor.py
+    license: Apache-2.0
+    notes: >-
+      The baseline is the call SGLang v0.5.18 makes for Qwen3.5-397B-A17B-FP8 at TP4 on MI355X:
+      LogitsProcessor._compute_lm_head's torch.matmul(hidden_states, lm_head.weight.T) on the
+      unquantized bfloat16 head (the FP8 checkpoint leaves lm_head in bfloat16). The production
+      implementation of this layer is that PyTorch call; ROCm PyTorch runs it as a hipBLASLt GEMM, so
+      there is no kernel source to vendor and the timed baseline is the hipBLASLt of the image the
+      task runs in.
+    modifications: >-
+      The torch.matmul call of LogitsProcessor._compute_lm_head as a run() that writes into out;
+      hidden_states is a and lm_head.weight is b.
+compare:
+  out: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

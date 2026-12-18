@@ -1,0 +1,284 @@
+{
+ "description": "Qwen3.5-397B at tensor parallel 4: the LM-head row counts that carried at least 0.05% of the work in Qwen3.5 serving are timed: 1, 2, 4, 8, 16, 32, 64, 128 and 256 rows. Even one row streams the whole 509 MB weight. Row counts the server ran more rarely (3, 5, 7, 9, 13, 14 and 15; under 0.05% of the served work each) are checked for correctness and not timed. 25, 41, 49, 90, 100, 150, 200, 255, 330, 385 and 512 rows are correctness-only as well.",
+ "cases": [
+  {
+   "id": "t100",
+   "axes": {
+    "m": 100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned batch"
+  },
+  {
+   "id": "t255",
+   "axes": {
+    "m": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd batch near the largest graph"
+  },
+  {
+   "id": "t25",
+   "axes": {
+    "m": 25
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned row count between the served sizes"
+  },
+  {
+   "id": "t49",
+   "axes": {
+    "m": 49
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned row count between the served sizes"
+  },
+  {
+   "id": "t385",
+   "axes": {
+    "m": 385
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned row count between the served sizes"
+  },
+  {
+   "id": "t41",
+   "axes": {
+    "m": 41
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t90",
+   "axes": {
+    "m": 90
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t150",
+   "axes": {
+    "m": 150
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t200",
+   "axes": {
+    "m": 200
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t330",
+   "axes": {
+    "m": 330
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t512",
+   "axes": {
+    "m": 512
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "largest row count of the interface"
+  },
+  {
+   "id": "t256",
+   "axes": {
+    "m": 256
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 256 LM-head rows (50.0% of the served work)"
+  },
+  {
+   "id": "t128",
+   "axes": {
+    "m": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 128 LM-head rows (25.0% of the served work)"
+  },
+  {
+   "id": "t64",
+   "axes": {
+    "m": 64
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 64 LM-head rows (12.5% of the served work)"
+  },
+  {
+   "id": "t32",
+   "axes": {
+    "m": 32
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 32 LM-head rows (6.2% of the served work)"
+  },
+  {
+   "id": "t16",
+   "axes": {
+    "m": 16
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 16 LM-head rows (3.2% of the served work)"
+  },
+  {
+   "id": "t8",
+   "axes": {
+    "m": 8
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 8 LM-head rows (1.6% of the served work)"
+  },
+  {
+   "id": "t4",
+   "axes": {
+    "m": 4
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 4 LM-head rows (0.8% of the served work)"
+  },
+  {
+   "id": "t2",
+   "axes": {
+    "m": 2
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 2 LM-head rows (0.4% of the served work)"
+  },
+  {
+   "id": "t1",
+   "axes": {
+    "m": 1
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3.5 serving, 1 LM-head rows (0.2% of the served work)"
+  },
+  {
+   "id": "t5",
+   "axes": {
+    "m": 5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3.5 serving, 5 LM-head rows (0.0% of the served work)"
+  },
+  {
+   "id": "t15",
+   "axes": {
+    "m": 15
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3.5 serving, 15 LM-head rows (0.0% of the served work)"
+  },
+  {
+   "id": "t7",
+   "axes": {
+    "m": 7
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3.5 serving, 7 LM-head rows (0.0% of the served work)"
+  },
+  {
+   "id": "t3",
+   "axes": {
+    "m": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3.5 serving, 3 LM-head rows (0.0% of the served work)"
+  },
+  {
+   "id": "t9",
+   "axes": {
+    "m": 9
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3.5 serving, 9 LM-head rows (0.0% of the served work)"
+  },
+  {
+   "id": "t14",
+   "axes": {
+    "m": 14
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3.5 serving, 14 LM-head rows (0.0% of the served work)"
+  },
+  {
+   "id": "t13",
+   "axes": {
+    "m": 13
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3.5 serving, 13 LM-head rows (0.0% of the served work)"
+  }
+ ]
+}
