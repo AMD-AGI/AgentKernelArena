@@ -268,16 +268,20 @@ def judge(run: VoltaLog) -> tuple[Verdict, ...]:
     return verdicts
 
 
+_GLOBAL_ACCESS = re.compile(r"(\d+-byte (?:read|write) at )0x[0-9a-fA-F]+")
+
+
 def finding_location(item: Verdict) -> str:
     """Where a rejected rule's defect is, stably across runs of the same code.
 
-    The instruction a run stopped at, or else the witness with its addresses
-    masked: global addresses move with the allocation layout, but the
-    assembly (and so its line and instruction numbers) is the code object's.
+    The instruction a run stopped at with what it did there (the register and
+    lane of a pending read, the LDS offset of an access outside the
+    allocation), or else the witness. Global addresses are masked, since they
+    move with the allocation layout; the assembly (and so its line and
+    instruction numbers) and LDS offsets are the code object's.
     """
-    at = re.match(r"instruction (\d+)\b", item.detail)
-    if at is not None and not item.site:
-        return f"VR{item.number}@instruction {at[1]}"
+    if re.match(r"instruction \d+: ", item.detail) is not None and not item.site:
+        return f"VR{item.number}@" + _GLOBAL_ACCESS.sub(r"\g<1>0x?", item.detail)[:400]
     return f"VR{item.number}@" + re.sub(r"0x[0-9a-fA-F]+", "0x?", item.site or item.detail)[:400]
 
 
@@ -330,7 +334,13 @@ def _input_mismatch(output: Path, entry: dict, capsule: ReplayCapsule) -> str:
             return f"the analysed {name} changed"
     code = capsule.resolve(capsule.code_object.path).read_bytes()
     info = codeobject.kernels(code)[capsule.code_object.kernel_name]
-    expected = volta_adapter.launch_config(capsule, info, volta_adapter.changed_allocations(capsule))
+    # An allocation is an output when the launch changed its bytes, or when a
+    # run stopped writing it as an input and the entry point described it again.
+    written = entry.get("written_allocations") or []
+    if not isinstance(written, list) or not all(isinstance(item, str) for item in written):
+        return "the entry's written allocations are not a list of allocation ids"
+    expected = volta_adapter.launch_config(
+        capsule, info, {**volta_adapter.changed_allocations(capsule), **dict.fromkeys(written, True)})
     if json.loads((output / entry["launch_config"]).read_text(encoding="utf-8")) != expected:
         return "the analysed launch description is not the capsule's launch"
     return ""

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Sequence
 
 from .base import FINDING, INCONCLUSIVE, PASS, TOOL_ERROR, FindingRecord, ParseResult
 
@@ -108,12 +108,23 @@ _CURRENT_PC_RE = re.compile(r"Current access:[^\n]*? at PC 0x([0-9a-fA-F]+)")
 _CONFLICT_PC_RE = re.compile(r"Conflict:[^\n]*? at PC 0x([0-9a-fA-F]+)")
 
 
-def _race_site(fields: dict[str, str], raw: str) -> str:
+_LOADED_RE = re.compile(r"^AKA_REPLAY_LOADED base=0x([0-9a-fA-F]+) size=0x([0-9a-fA-F]+) delta=(-?\d+)\s*$", re.M)
+
+
+def _loaded_code_objects(text: str) -> tuple[tuple[int, int, int], ...]:
+    """(start, end, delta) of each code object the replay launcher found loaded."""
+    return tuple((int(base, 16), int(base, 16) + int(size, 16), int(delta))
+                 for base, size, delta in _LOADED_RE.findall(text))
+
+
+def _race_site(fields: dict[str, str], raw: str, loaded: Sequence[tuple[int, int, int]] = ()) -> str:
     """Where a report's two accesses are, stably across runs of the same code object.
 
-    PCs are absolute and move with the load address, so the site is the
-    current access's instruction, the conflicting one's, and the distance
-    between them, which all stay put for the same code.
+    PCs are absolute and move with the load address, so each access is named
+    by its instruction and its offset in the code object it was loaded from
+    (the replay launcher prints where each code object lies). Two copies of
+    one instruction sequence stay apart. Without that, the PCs stay absolute:
+    such a site matches a baseline's only at the same address.
     """
     def pc(name: str, pattern: re.Pattern[str]) -> Optional[int]:
         value = _int_field(fields, name)
@@ -125,9 +136,15 @@ def _race_site(fields: dict[str, str], raw: str) -> str:
     rows = {int(row.group(1), 16): " ".join(row.group(2).split()) for row in _TRACE_ROW_RE.finditer(raw)}
     if current is None:
         return "?"
-    site = rows.get(current, "?")
+    pcs = [current] if conflict is None else [current, conflict]
+    region = next((item for item in loaded if all(item[0] <= value < item[1] for value in pcs)), None)
+
+    def where(value: int) -> str:
+        return f"@{value - region[2]:#x}" if region is not None else f"@pc={value:#x}"
+
+    site = rows.get(current, "?") + where(current)
     if conflict is not None:
-        site += f"<-{rows.get(conflict, '?')}{current - conflict:+#x}"
+        site += f"<-{rows.get(conflict, '?')}{where(conflict)}"
     return site
 
 
@@ -149,6 +166,7 @@ def parse_rocjitsu(
 ) -> ParseResult:
     combined = "\n".join(part for part in (stdout, stderr, report_text) if part)
     kernel_matches = list(_KERNEL_RE.finditer(combined))
+    loaded = _loaded_code_objects(combined)
     findings = []
     seen_findings: set[tuple[object, ...]] = set()
     for match, fields, raw in _race_blocks(combined):
@@ -162,10 +180,10 @@ def parse_rocjitsu(
         memory = fields.get("type", "unknown")
         reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
         hazard = _RACE_KIND_RE.search(raw)
-        site = _race_site(fields, raw)
+        site = _race_site(fields, raw, loaded)
         # The identity the baseline comparison matches on: the lane, the byte or
         # register (and the wait counter of a register hazard), and the site of
-        # the two accesses, without the absolute PCs that move from run to run.
+        # the two accesses as offsets into their code object.
         location = (f"wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
                     f"{memory.lower()}={fields.get('reg', '?')}"
                     + (f",counter={fields['counter']}" if fields.get("counter") else "")

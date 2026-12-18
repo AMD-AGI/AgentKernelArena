@@ -110,12 +110,15 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   location (Waitcheck, rocJITsu, Volta, TileLens) must match a baseline
   finding in kind, kernel and location. A rocJITsu location is the wave and
   lane, the LDS byte or register (with the wait counter of a register
-  hazard), and the site: the two accesses' instructions and the distance
-  between them, without the absolute PCs that move with the load address. A
-  Volta location is its rule, VR1 to VR6, and its site: the instruction the
-  run stopped at, or the witness with its addresses masked, since global
-  addresses move with the allocation layout; each distinct conflict or
-  epoch witness is a finding of its own. One with neither (a page fault, an
+  hazard), and the site: the two accesses' instructions and their offsets in
+  the code object, which the replay launcher reads from where the runtime
+  loaded it. A report whose load address is unknown keeps its absolute PCs,
+  so it matches a baseline finding only at the same address. A Volta
+  location is its rule, VR1 to VR6, and its site: the instruction the run
+  stopped at with what it did there (the register and lane of a pending
+  read, the LDS offset), or the witness. Global addresses are masked in
+  both, since they move with the allocation layout; each distinct conflict
+  or epoch witness is a finding of its own. One with neither (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the
@@ -205,7 +208,12 @@ default per-tool deadline is 1200 seconds.
   model has only input and output arrays; an allocation the launch changed is
   an output whose elements can be read only after the workgroup wrote them,
   so an in-place update stops the run, which is then unverified, as is any
-  instruction Volta does not model. Lanes of one store writing one LDS word
+  instruction Volta does not model. Unchanged bytes do not prove a launch
+  did not write an allocation: a run that stops writing one described as an
+  input is repeated with it as an output, and the scoring process
+  recomputes the description with that allocation as an output. A code
+  object whose metadata names no target (the vendored asm kernels) is
+  disassembled for the processor its ELF header names. Lanes of one store writing one LDS word
   (a write/write conflict alone) is unverified, not a finding: Volta cannot
   compare the values written. A read of an LDS word no wave wrote (VR5) is
   never a finding. Input arrays of up to 64 Ki words carry their captured

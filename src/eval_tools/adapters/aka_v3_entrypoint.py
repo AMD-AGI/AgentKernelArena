@@ -267,7 +267,8 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
         try:
             data = capsule.resolve(capsule.code_object.path).read_bytes()
             info = codeobject.kernels(data)[capsule.code_object.kernel_name]
-            description = volta.launch_config(capsule, info, volta.changed_allocations(capsule))
+            changed = volta.changed_allocations(capsule)
+            description, keys = volta.describe_launch(capsule, info, changed)
         except Exception as error:
             entries.append({**entry, "error": f"volta input: {type(error).__name__}: {error}"[:2000]})
             continue
@@ -294,6 +295,15 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
             entries.append({**entry, "error": f"volta input: {type(error).__name__}: {error}"[:2000]})
             continue
         run = volta.run(str(args.volta), isa, config, cpu_seconds=args.cpu_seconds, deadline=deadline)
+        # A run that stopped writing an allocation described as an input (its
+        # bytes did not change) is repeated with it as an output, once each.
+        written: list[str] = []
+        while ((stored := volta.written_input(run.log, description, keys)) is not None and stored not in written
+               and len(written) < 4 and time.monotonic() < deadline - 10):
+            written.append(stored)
+            description, keys = volta.describe_launch(capsule, info, {**changed, **dict.fromkeys(written, True)})
+            isa, config = volta.write_inputs(assemblies[sha], description, directory)
+            run = volta.run(str(args.volta), isa, config, cpu_seconds=args.cpu_seconds, deadline=deadline)
         log = directory / "volta.log"
         log.write_text(run.log, encoding="utf-8")
         entries.append({**entry, "capsule": capsule_path.relative_to(output).as_posix(),
@@ -302,7 +312,7 @@ def _volta(args, output: Path, manifest: dict) -> list[dict]:
                         "seconds": round(run.seconds, 3), "log": log.relative_to(output).as_posix(),
                         "launch_config": config.relative_to(output).as_posix(),
                         "launch_config_sha256": _sha256(config), "isa": isa.relative_to(output).as_posix(),
-                        "isa_sha256": _sha256(isa)})
+                        "isa_sha256": _sha256(isa), "written_allocations": written})
     return entries
 
 
@@ -355,11 +365,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             index["skipped"] += list(manifest.get("replay_skipped") or [])
         analyse = {"waitcheck": _waitcheck, "rocjitsu": _rocjitsu, "volta": _volta}[args.tool]
         index["entries"] = analyse(args, output, manifest)
-        if args.tool == "volta":
-            from src.eval_tools.adapters.volta import describe
+    path = output / "index.json"
+    path.write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
+    if manifest is not None and args.tool == "volta":
+        # The verdicts are written first; the version query gets only the
+        # time that is left before the deadline.
+        from src.eval_tools.adapters.volta import describe
 
-            index["volta_version"] = describe(str(args.volta))
-    (output / "index.json").write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
+        remaining = min(60.0, (args.deadline - time.monotonic()) / 2)
+        index["volta_version"] = describe(str(args.volta), timeout=remaining) if remaining >= 1 else ""
+        path.write_text(json.dumps(index, indent=2, sort_keys=True), encoding="utf-8")
     print("AKA_V3_INDEX " + json.dumps({"entries": len(index["entries"]), "error": index.get("error")}), flush=True)
     return 0 if manifest is not None else 3
 

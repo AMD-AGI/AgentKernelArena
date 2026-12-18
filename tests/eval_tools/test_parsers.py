@@ -104,22 +104,29 @@ END_RACE
 """
 
 
+def _loaded(base: int, size: int = 0x20000) -> str:
+    """The line the replay launcher prints for a code object loaded at ``base``."""
+    return f"AKA_REPLAY_LOADED base={base:#x} size={size:#x} delta={base}\n"
+
+
 def test_rocjitsu_parses_the_current_lds_report_with_its_elf_symbol():
-    result = parse_rocjitsu("", "", 0, attested=True, report_text=_CURRENT_LDS_RACE)
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    result = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE)
     assert result.status == FINDING
     finding = result.findings[0]
     assert finding.kind == "lds-race"
     assert finding.kernel == "_Z13transpose_ldsPKiPi"
-    # The site names both instructions and their distance, never the absolute PCs.
-    assert finding.location == ("wave=0,lane=0,lds=508,site=ds_read_b32 v1, v1 offset:508"
-                                "<-ds_write_b32 v0, v1+0xc")
+    # The site names both instructions by their offsets in the code object
+    # that holds them, never by the absolute PCs.
+    assert finding.location == ("wave=0,lane=0,lds=508,site=ds_read_b32 v1, v1 offset:508@0x11728"
+                                "<-ds_write_b32 v0, v1@0x1171c")
     assert finding.metadata["access"] == "read" and finding.metadata["hazard"] == "RAW"
     assert finding.metadata["register_or_byte"] == 508 and finding.metadata["dispatch"] == "2"
     assert rocjitsu_dispatch_kernels(_CURRENT_LDS_RACE) == ("transpose_lds", "_Z13transpose_ldsPKiPi")
 
 
 def test_rocjitsu_parses_a_register_wait_hazard():
-    result = parse_rocjitsu("", "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE)
+    result = parse_rocjitsu(_loaded(0x7F00000000), "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE)
     assert result.status == FINDING
     finding = result.findings[0]
     # An unresolved symbol ("?") falls back to the display name.
@@ -128,24 +135,45 @@ def test_rocjitsu_parses_a_register_wait_hazard():
     assert "register 12" in finding.message
     # PCs move between runs; they stay out of the identity the baseline matches on.
     assert "0x7f" not in finding.location
-    assert finding.location == "wave=3,lane=0,vgpr=12,counter=vmcnt,site=?<-?+0x20"
+    assert finding.location == "wave=3,lane=0,vgpr=12,counter=vmcnt,site=?@0x1020<-?@0x1000"
 
 
 def test_rocjitsu_keeps_reports_of_one_register_at_different_sites_apart():
     moved = _CURRENT_REGISTER_RACE.replace("consumer_pc=0x7f00001020", "consumer_pc=0x7f00001040")
-    result = parse_rocjitsu("", _CURRENT_REGISTER_RACE, 0, attested=True, report_text=moved)
+    result = parse_rocjitsu(_loaded(0x7F00000000), _CURRENT_REGISTER_RACE, 0, attested=True, report_text=moved)
     assert len(result.findings) == 2 and len({item.location for item in result.findings}) == 2
 
 
 def test_rocjitsu_tells_hazards_at_different_instructions_apart():
     # Same wave, lane, register and counter; another consumer instruction is another defect.
     moved = _CURRENT_REGISTER_RACE.replace("consumer_pc=0x7f00001020", "consumer_pc=0x7f00001040")
-    first = parse_rocjitsu("", "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
-    second = parse_rocjitsu("", "", 0, attested=True, report_text=moved).findings[0]
+    stdout = _loaded(0x7F00000000)
+    first = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
+    second = parse_rocjitsu(stdout, "", 0, attested=True, report_text=moved).findings[0]
     assert first.location != second.location
     # The same code loaded at another address keeps its location.
     relocated = _CURRENT_REGISTER_RACE.replace("0x7f0000", "0x5a0000")
-    assert parse_rocjitsu("", "", 0, attested=True, report_text=relocated).findings[0].location == first.location
+    assert parse_rocjitsu(_loaded(0x5A00000000), "", 0, attested=True,
+                          report_text=relocated).findings[0].location == first.location
+
+
+def test_rocjitsu_tells_copies_of_one_instruction_sequence_apart():
+    # The same two instructions the same distance apart, at another offset
+    # in the kernel: another defect, which a baseline report of the first
+    # copy must not excuse.
+    copy = _CURRENT_REGISTER_RACE.replace("0x7f00001020", "0x7f00002020").replace("0x7f00001000", "0x7f00002000")
+    stdout = _loaded(0x7F00000000)
+    first = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
+    second = parse_rocjitsu(stdout, "", 0, attested=True, report_text=copy).findings[0]
+    assert first.location != second.location
+
+
+def test_rocjitsu_keeps_absolute_pcs_when_the_load_address_is_unknown():
+    # Without the launcher's load addresses, a site matches a baseline's only
+    # at the same address; a report outside every loaded code object too.
+    for stdout in ("", _loaded(0x5A00000000)):
+        finding = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE).findings[0]
+        assert finding.location.endswith("site=?@pc=0x7f00001020<-?@pc=0x7f00001000")
 
 
 def test_rocjitsu_keeps_reports_from_different_wait_counters_apart():

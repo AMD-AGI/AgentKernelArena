@@ -134,7 +134,25 @@ def test_a_defect_a_run_stopped_at_is_located_at_its_instruction():
     log, code = volta_log(abort="wave 1 aborted at instruction 6: 4-byte read at 0x10010 is not an element of an "
                                 "input array")
     (finding,) = judged_result(judge(read_log(log, code, ((0x10000, 0x10010),))), "k").findings
-    assert finding.kind == "volta-global_bounds" and finding.location == "VR6@instruction 6"
+    assert finding.kind == "volta-global_bounds"
+    assert finding.location == "VR6@instruction 6: 4-byte read at 0x? is not an element of an input array"
+
+
+def test_defects_at_one_instruction_number_on_different_resources_are_apart():
+    # A pending read of v1 and one of v9, both at instruction 7, are two
+    # defects: a baseline with the first must not excuse the second.
+    def location(abort: str) -> str:
+        log, code = volta_log(abort=abort)
+        (finding,) = judged_result(judge(read_log(log, code, ())), "k").findings
+        return finding.location
+
+    first = location("wave 0 aborted at instruction 7: vector register v1 in lane 0 has a pending load")
+    assert first == "VR3@instruction 7: vector register v1 in lane 0 has a pending load"
+    assert first != location("wave 0 aborted at instruction 7: vector register v9 in lane 0 has a pending load")
+    # LDS offsets are the kernel's own and stay in the location.
+    assert location("wave 1 aborted at instruction 8: LDS access at 0x100 is misaligned or outside the "
+                    "256-byte allocation").endswith("LDS access at 0x100 is misaligned or outside the "
+                                                    "256-byte allocation")
 
 
 def test_a_rejection_no_rule_reads_proves_nothing():
@@ -263,6 +281,40 @@ def test_a_launch_whose_arguments_disagree_with_the_kernel_is_not_described(tmp_
         volta_adapter.launch_config(capsule, info, {})
 
 
+_ASM_CODE_OBJECTS = sorted(Path(__file__).resolve().parents[2].glob("tasks/asm/**/baseline/*.co"))
+
+
+def test_the_vendored_asm_code_objects_name_their_target_only_in_the_elf_header():
+    assert _ASM_CODE_OBJECTS
+    for path in _ASM_CODE_OBJECTS:
+        data = path.read_bytes()
+        assert "amdhsa.target" not in codeobject.metadata(data), path
+        assert volta_adapter.elf_target(data) == "amdgcn-amd-amdhsa--gfx950", path
+
+
+def test_elf_target_spells_the_feature_settings():
+    header = bytearray(_ASM_CODE_OBJECTS[0].read_bytes()[:0x40])
+    header[0x30:0x34] = (0x04F | 0x300 | 0x800).to_bytes(4, "little")  # xnack on, sramecc off
+    assert volta_adapter.elf_target(bytes(header)) == "amdgcn-amd-amdhsa--gfx950:sramecc-:xnack+"
+    header[0x30:0x34] = (0x041).to_bytes(4, "little")
+    with pytest.raises(volta_adapter.VoltaInputError):
+        volta_adapter.elf_target(bytes(header))
+
+
+def test_volta_assembles_a_code_object_whose_metadata_names_no_target(monkeypatch):
+    calls = []
+
+    def run_tool(*argv, deadline=None):
+        calls.append(argv)
+        return "---\namdhsa.version: [ 1, 0 ]\n...\n" if "--notes" in argv else ""
+
+    monkeypatch.setattr(volta_adapter, "_tool", lambda name: name)
+    monkeypatch.setattr(volta_adapter, "_run_tool", run_tool)
+    source = volta_adapter.assembly(_ASM_CODE_OBJECTS[0].read_bytes())
+    assert source.startswith('\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"')
+    assert all("--mcpu=gfx950" in argv for argv in calls[1:])
+
+
 def _entrypoint_args(tmp_path: Path, monkeypatch, launches: int, *, budget: float = 900):
     from types import SimpleNamespace
 
@@ -331,7 +383,7 @@ def test_llvm_tools_get_only_the_time_that_remains(monkeypatch):
 
 
 def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failure: str = "",
-                     captured_sha: str | None = None, edit_config=None):
+                     captured_sha: str | None = None, edit_config=None, written=(), recorded_written=None):
     context = v3_context(tmp_path / "workspace", "hip", "hip")
     output = Path(context.artifact_dir) / "v3-volta"
     capsule_path = recorded_copy_capsule(output)
@@ -345,7 +397,8 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
     runs = output / "volta" / directory
     runs.mkdir(parents=True)
     (runs / "volta.log").write_text(log)
-    config = volta_adapter.launch_config(capsule, _info(capsule), volta_adapter.changed_allocations(capsule))
+    config = volta_adapter.launch_config(capsule, _info(capsule), {**volta_adapter.changed_allocations(capsule),
+                                                                    **dict.fromkeys(written, True)})
     if edit_config is not None:
         edit_config(config)
     (runs / "launch.json").write_text(json.dumps(config))
@@ -362,7 +415,8 @@ def _volta_artifacts(tmp_path: Path, log: str, returncode: int | None, *, failur
         "code_object_sha256": capsule.code_object.sha256, "returncode": returncode, "failure": failure,
         "seconds": 1.5, "log": f"volta/{directory}/volta.log", "launch_config": f"volta/{directory}/launch.json",
         "launch_config_sha256": digest("launch.json"), "isa": f"volta/{directory}/kernel.s",
-        "isa_sha256": digest("kernel.s")}]}))
+        "isa_sha256": digest("kernel.s"),
+        "written_allocations": list(written if recorded_written is None else recorded_written)}]}))
     return context
 
 
@@ -395,6 +449,55 @@ def test_volta_reads_a_verdict_only_for_the_capsules_own_launch(tmp_path):
     (next((Path(context.artifact_dir) / "v3-volta" / "volta").iterdir()) / "kernel.s").write_text("changed\n")
     changed = get_plugin("volta").parse(context, execution())
     assert changed.finding == FindingStatus.INCONCLUSIVE and "the analysed isa changed" in changed.summary
+
+
+def test_volta_reads_the_launch_as_the_entry_point_described_it_again(tmp_path):
+    log, code = volta_log()
+    capsule = ReplayCapsule.load(recorded_copy_capsule(tmp_path / "probe"), verify_files=True)
+    source = next(key for key, changed in volta_adapter.changed_allocations(capsule).items() if not changed)
+    # An allocation a run stopped writing is an output in the description the scoring side recomputes.
+    rewritten = get_plugin("volta").parse(_volta_artifacts(tmp_path / "rewritten", log, code, written=[source]),
+                                          execution())
+    assert rewritten.finding == FindingStatus.CLEAN
+    # The description must be the one the recorded evidence gives.
+    unrecorded = get_plugin("volta").parse(
+        _volta_artifacts(tmp_path / "unrecorded", log, code, written=[source], recorded_written=[]), execution())
+    assert unrecorded.finding == FindingStatus.INCONCLUSIVE and "not the capsule's launch" in unrecorded.summary
+
+
+def test_written_input_finds_the_input_array_a_run_stopped_writing():
+    config = {"arrays": [{"name": "a0", "kind": "in", "base": "0x10000", "shape": [4]},
+                         {"name": "a1", "kind": "out", "base": "0x20000", "shape": [4]}]}
+    keys = ["source", "destination"]
+
+    def stop(address: int) -> str:
+        return f"wave 0 aborted at instruction 6: 4-byte write at {address:#x} is not an element of an output array"
+
+    assert volta_adapter.written_input(stop(0x10008), config, keys) == "source"
+    assert volta_adapter.written_input(stop(0x10010), config, keys) is None  # past the input: a defect
+    assert volta_adapter.written_input(stop(0x10008).replace("write", "read"), config, keys) is None
+    assert volta_adapter.written_input("", config, keys) is None
+
+
+def test_volta_describes_an_unchanged_allocation_it_wrote_as_an_output_and_runs_again(tmp_path, monkeypatch):
+    entrypoint, args, manifest = _entrypoint_args(tmp_path, monkeypatch, 1)
+    monkeypatch.setattr(volta_adapter, "assembly", lambda data, *, deadline=None: "\t.text\n")
+    kinds = []
+
+    def run(binary, isa, config, **kwargs):
+        description = json.loads(Path(config).read_text())
+        kinds.append([array["kind"] for array in description["arrays"]])
+        source = description["arrays"][0]
+        log = (f"wave 0 aborted at instruction 6: 4-byte write at {source['base']} is not an element of an "
+               "output array") if source["kind"] == "in" else "verified"
+        return volta_adapter.VoltaRun(returncode=0, log=log, memory_bytes=0, seconds=0.1)
+
+    monkeypatch.setattr(volta_adapter, "run", run)
+    (entry,) = entrypoint._volta(args, tmp_path / "out", manifest)
+    assert kinds == [["in", "out"], ["out", "out"]]
+    assert len(entry["written_allocations"]) == 1
+    assert json.loads((tmp_path / "out" / entry["launch_config"]).read_text())["arrays"][0]["kind"] == "out"
+    assert (tmp_path / "out" / entry["log"]).read_text() == "verified"
 
 
 def test_volta_ignores_an_analysis_of_a_code_object_that_was_not_captured(tmp_path):

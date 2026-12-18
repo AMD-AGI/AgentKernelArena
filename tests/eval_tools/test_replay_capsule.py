@@ -116,6 +116,10 @@ def test_native_launcher_contract_contains_exact_launch_and_hidden_args(tmp_path
     assert "device_properties.sharedMemPerBlock" in source
     assert "int main(int argc, char** argv)" in source
     assert str(tmp_path) not in source
+    # Once the launch completed, the launcher prints where each code object is
+    # loaded, so race reports name offsets instead of absolute PCs.
+    assert "AKA_REPLAY_LOADED base=0x%llx size=0x%llx delta=%lld" in source
+    assert source.index("HIP_OK(hipDeviceSynchronize());") < source.index("  print_loaded_code_objects();")
 
 
 @pytest.mark.parametrize(

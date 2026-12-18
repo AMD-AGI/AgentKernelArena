@@ -801,10 +801,30 @@ def test_an_unrecorded_launch_leaves_only_the_replays_short(tmp_path, monkeypatc
     monkeypatch.setattr(aka_v3_entrypoint, "_capture", lambda args, output: (manifest, None))
     for name in ("_waitcheck", "_rocjitsu", "_volta"):
         monkeypatch.setattr(aka_v3_entrypoint, name, lambda args, output, manifest: [])
-    monkeypatch.setattr("src.eval_tools.adapters.volta.describe", lambda binary: "volta")
+    monkeypatch.setattr("src.eval_tools.adapters.volta.describe", lambda binary, **kwargs: "volta")
     assert aka_v3_entrypoint.main([tool, "--workspace", str(tmp_path), "--role", "candidate",
                                    "--output-dir", str(tmp_path / "out")]) == 0
     assert json.loads((tmp_path / "out" / "index.json").read_text())["skipped"] == expected
+
+
+def test_volta_verdicts_are_written_before_the_version_query(tmp_path, monkeypatch):
+    from src.eval_tools.adapters import aka_v3_entrypoint
+
+    manifest = {"language": "hip", "code_objects": [], "launches": [], "skipped": []}
+    monkeypatch.setattr(aka_v3_entrypoint, "_capture", lambda args, output: (manifest, None))
+    monkeypatch.setattr(aka_v3_entrypoint, "_volta", lambda args, output, manifest: [{"directory": "launch-00"}])
+    index = tmp_path / "out" / "index.json"
+    seen = {}
+
+    def describe(binary, *, timeout):
+        seen["entries"], seen["timeout"] = json.loads(index.read_text())["entries"], timeout
+        return "volta 0.1.0"
+
+    monkeypatch.setattr("src.eval_tools.adapters.volta.describe", describe)
+    aka_v3_entrypoint.main(["volta", "--workspace", str(tmp_path), "--role", "candidate",
+                            "--output-dir", str(tmp_path / "out"), "--tool-timeout", "60"])
+    assert seen["entries"] == [{"directory": "launch-00"}] and seen["timeout"] <= 30
+    assert json.loads(index.read_text())["volta_version"] == "volta 0.1.0"
 
 
 def test_a_short_tool_timeout_leaves_time_for_the_analysis(tmp_path, monkeypatch):

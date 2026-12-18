@@ -89,6 +89,31 @@ def _descriptors(code_object: bytes) -> dict[str, bytes]:
     return descriptors
 
 
+# EF_AMDGPU_MACH, the low byte of an AMDGPU ELF's e_flags, of the processors
+# the launch-replay tools run on.
+_ELF_MACH = {0x03F: "gfx90a", 0x04C: "gfx942", 0x04F: "gfx950"}
+
+
+def elf_target(code_object: bytes) -> str:
+    """The target ID an AMDGPU ELF's header names, as ``amdhsa.target`` spells it.
+
+    Code objects assembled without metadata naming a target (the vendored asm
+    kernels, for one) still name the processor and the xnack and sramecc
+    settings in ``e_flags`` (code object v4 and later).
+    """
+    if code_object[:4] != b"\x7fELF" or len(code_object) < 0x34:
+        raise VoltaInputError("the code object is not an ELF file")
+    flags = struct.unpack_from("<I", code_object, 0x30)[0]
+    processor = _ELF_MACH.get(flags & 0xFF)
+    if processor is None:
+        raise VoltaInputError(f"the code object's ELF header names an unsupported processor {flags & 0xFF:#x}")
+    features = ""
+    for name, shift in (("sramecc", 10), ("xnack", 8)):  # 1 any, 2 off, 3 on
+        setting = (flags >> shift) & 0x3
+        features += {2: f":{name}-", 3: f":{name}+"}.get(setting, "")
+    return f"amdgcn-amd-amdhsa--{processor}{features}"
+
+
 def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
     """An assembly source equivalent to ``code_object`` (one AMDHSA ELF), as Volta reads it.
 
@@ -102,9 +127,7 @@ def assembly(code_object: bytes, *, deadline: float | None = None) -> str:
             raise VoltaInputError("the code object has no readable AMDGPU metadata note")
         metadata = notes[notes.index("---\n"):notes.index("\n...\n") + 5]
         target_match = re.search(r"amdhsa\.target:\s+(\S+)", metadata)
-        if target_match is None:
-            raise VoltaInputError("the metadata names no amdhsa.target")
-        target = target_match[1].strip("'\"")
+        target = target_match[1].strip("'\"") if target_match is not None else elf_target(code_object)
         mcpu = f"--mcpu={target.rpartition('--')[2].partition(':')[0]}"
         # ``-z``: a run of zero bytes is code like any other (0x00000000 is an
         # instruction); without it objdump prints "..." and the words vanish.
@@ -206,7 +229,14 @@ def lay_out(arrays: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]) -> dict[str, Any]:
-    """Volta's launch description of ``capsule`` (``info``: the kernel's metadata from ``codeobject``).
+    """Volta's launch description of ``capsule``; see :func:`describe_launch`."""
+    return describe_launch(capsule, info, changed)[0]
+
+
+def describe_launch(capsule: ReplayCapsule, info: Any,
+                    changed: Mapping[str, bool]) -> tuple[dict[str, Any], list[str]]:
+    """Volta's launch description of ``capsule`` (``info``: the kernel's metadata from ``codeobject``),
+    and the allocation (or scratch) each of its arrays is, in order.
 
     Each allocation is one array, whole: arguments that point into the same
     allocation reach the same array, so aliasing and accesses before an
@@ -261,9 +291,32 @@ def launch_config(capsule: ReplayCapsule, info: Any, changed: Mapping[str, bool]
         else:
             pointers[offset] = laid_out[key]["name"]
     launch = capsule.launch
-    return {"kernel": capsule.code_object.kernel_name, "grid": list(launch.grid), "block": list(launch.block),
-            "dynamic_shared_bytes": launch.dynamic_smem_bytes, "arrays": list(laid_out.values()),
-            "params": kernel_arguments(info, launch.grid, launch.block, launch.dynamic_smem_bytes, pointers, values)}
+    return ({"kernel": capsule.code_object.kernel_name, "grid": list(launch.grid), "block": list(launch.block),
+             "dynamic_shared_bytes": launch.dynamic_smem_bytes, "arrays": list(laid_out.values()),
+             "params": kernel_arguments(info, launch.grid, launch.block, launch.dynamic_smem_bytes, pointers, values)},
+            list(laid_out))
+
+
+_STORE_TO_INPUT = re.compile(r"aborted at instruction \d+: 4-byte write at 0x([0-9a-f]+) is not an element of an "
+                             r"output array")
+
+
+def written_input(log: str, config: Mapping[str, Any], keys: Sequence[str]) -> str | None:
+    """The allocation a run stopped writing to although ``config`` described it as an input.
+
+    Equal bytes before and after a launch do not prove the launch did not
+    write them (it may write the values the buffer already held), so such an
+    allocation is described again as an output.
+    """
+    found = _STORE_TO_INPUT.search(log)
+    if found is None:
+        return None
+    address = int(found[1], 16)
+    for array, key in zip(config["arrays"], keys):
+        base = int(array["base"], 16)
+        if array["kind"] == "in" and base <= address < base + 4 * array["shape"][0]:
+            return key
+    return None
 
 
 def changed_allocations(capsule: ReplayCapsule) -> dict[str, bool]:
@@ -321,11 +374,14 @@ def run(binary: str, isa: Path, config: Path, *, cpu_seconds: int = CPU_SECONDS,
     return result
 
 
-def describe(binary: str) -> str:
-    """Volta's version line, or an empty string when ``binary`` is not the Volta prover."""
+def describe(binary: str, *, timeout: float = 60) -> str:
+    """Volta's version line, or an empty string when ``binary`` is not the Volta prover.
+
+    Each of its two queries waits at most ``timeout`` seconds.
+    """
     try:
-        banner = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=60, check=False)
-        version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=60, check=False)
+        banner = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=timeout, check=False)
+        version = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return ""
     if not banner.stdout.startswith("The Volta PTX analysis engine"):
@@ -343,5 +399,5 @@ def write_inputs(isa_text: str, config: Mapping[str, Any], directory: Path) -> t
     return isa, path
 
 
-__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "changed_allocations", "describe",
-           "kernel_arguments", "launch_config", "launch_key", "lay_out", "run", "write_inputs"]
+__all__ = ["ARRAY_ALIGNMENT", "CPU_SECONDS", "MEMORY_TIERS", "VoltaInputError", "VoltaRun", "assembly", "changed_allocations", "describe", "describe_launch", "elf_target",
+           "kernel_arguments", "launch_config", "launch_key", "lay_out", "run", "write_inputs", "written_input"]
