@@ -99,10 +99,12 @@ def test_codex_full_access_is_two_overrides_not_the_bypass_flag(budget_mode, res
     config = module._load_agent_config({"agent": {"budget_mode": budget_mode}})
     cmd = module._build_command("codex", "/workspace", None, config, resume_id)
     assert "--dangerously-bypass-approvals-and-sandbox" not in cmd
-    overrides = {}
+    overrides, position = {}, {}
     for index, arg in enumerate(cmd[:cmd.index("--")]):
         if arg == "-c":
-            overrides.update(tomllib.loads(cmd[index + 1]))
+            pair = tomllib.loads(cmd[index + 1])
+            overrides.update(pair)
+            position.update(dict.fromkeys(pair, index))
     assert overrides["sandbox_mode"] == "danger-full-access"
     assert overrides["approval_policy"] == "on-request"
     # A continued session keeps its thread id, and the overrides are options of `exec`, before `resume`.
@@ -111,8 +113,7 @@ def test_codex_full_access_is_two_overrides_not_the_bypass_flag(budget_mode, res
     else:
         resume_at = cmd.index("resume")
         assert cmd[resume_at + 1] == resume_id
-        for key in ("sandbox_mode=", "approval_policy="):
-            assert next(index for index, arg in enumerate(cmd) if arg.startswith(key)) < resume_at
+        assert max(position["sandbox_mode"], position["approval_policy"]) < resume_at
 
 
 @pytest.mark.parametrize("budget_mode", ["limits", "iterations"])
