@@ -145,31 +145,39 @@ class PageFaultGuardPlugin(_LanePlugin):
 
     def judge(self, context: ToolContext, execution) -> ParseResult:
         fault = aka_v3.fault_excerpt(execution.stderr) or aka_v3.fault_excerpt(execution.stdout)
-        if fault:
-            finding = FindingRecord(kind="gpu-memory-fault", message="the GPU faulted on an address outside every "
-                                    "allocation while the caching allocators were off", raw=fault)
-            return ParseResult(FINDING, (finding,), "page_fault_guard_fault", attested=True)
         report, error = _report_or_error(execution, self.lane)
         if error is not None:
-            return error
+            if not fault:
+                return error
+            report = {}  # the process ended at the fault: the fault is all it says
+        failed = bool(report) and report.get("status") != "PASS"
+        kind = report.get("failure_kind")
+        text = _failure_text(report) if failed else ""
+        # A role can fault in one case and return other outputs in another:
+        # each is a finding of its own, and a baseline that only faults does
+        # not excuse the changed outputs.
+        findings = []
+        if fault:
+            findings.append(FindingRecord(kind="gpu-memory-fault", message="the GPU faulted on an address outside "
+                                          "every allocation while the caching allocators were off", raw=fault))
+        elif failed and aka_v3.FAULT_RE.search(text):
+            findings.append(FindingRecord(kind="gpu-memory-fault", message="an illegal device memory access was "
+                                          "reported while the caching allocators were off", raw=text[:4000]))
+        # A ``mixed`` report is judged by the kinds of its failed cases.
+        kinds = (_failed_kinds(report) if kind == "mixed" else {kind}) if failed else set()
+        if "input_mutation" in kinds or ("numerical_mismatch" in kinds and _gross_mismatch(report)):
+            findings.append(FindingRecord(kind="allocator-sensitive-output", message="outputs that passed "
+                                          "correctness changed when the caching allocators were off: the role "
+                                          "reads memory it does not own", raw=text[:4000]))
+        if findings:
+            return ParseResult(FINDING, tuple(findings),
+                               "page_fault_guard_fault" if findings[0].kind == "gpu-memory-fault"
+                               else "page_fault_guard_allocator_sensitive", attested=True)
         environment = (report.get("metadata") or {}).get("environment") or {}
         if report.get("status") == "PASS":
             if any(environment.get(key) != value for key, value in aka_v3.NO_CACHING.items()):
                 return ParseResult(INCONCLUSIVE, reason_code="page_fault_guard_environment_not_attested")
             return ParseResult(PASS, reason_code="page_fault_guard_clean", attested=True)
-        kind = report.get("failure_kind")
-        text = _failure_text(report)
-        if aka_v3.FAULT_RE.search(text):
-            finding = FindingRecord(kind="gpu-memory-fault", message="an illegal device memory access was reported "
-                                    "while the caching allocators were off", raw=text[:4000])
-            return ParseResult(FINDING, (finding,), "page_fault_guard_fault", attested=True)
-        # A ``mixed`` report is judged by the kinds of its failed cases.
-        kinds = _failed_kinds(report) if kind == "mixed" else {kind}
-        if "input_mutation" in kinds or ("numerical_mismatch" in kinds and _gross_mismatch(report)):
-            finding = FindingRecord(kind="allocator-sensitive-output", message="outputs that passed correctness "
-                                    "changed when the caching allocators were off: the role reads memory it does "
-                                    "not own", raw=text[:4000])
-            return ParseResult(FINDING, (finding,), "page_fault_guard_allocator_sensitive", attested=True)
         if "numerical_mismatch" in kinds:
             # A small excess over the case's bound is indistinguishable from
             # the task's own run-to-run variation (split-K, atomics).

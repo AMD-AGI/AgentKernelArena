@@ -956,6 +956,93 @@ def test_page_fault_guard_judges_a_mixed_report_by_its_cases(tmp_path):
     assert errors.finding == FindingStatus.INCONCLUSIVE and errors.execution == ExecutionStatus.TOOL_ERROR
 
 
+def _guard_report(role: str, *cases) -> ExecutionRecord:
+    return execution(report("page_fault_guard", "FAIL", role=role, failure_kind="mixed",
+                            reason=f"{len(cases)} cases failed", cases=list(cases)), returncode=1)
+
+
+def test_page_fault_guard_keeps_both_findings_of_a_role_that_faults_and_changes_outputs(tmp_path):
+    faulted = {"test_case_id": "m2", "status": "FAIL", "failure_kind": "execution_error",
+               "metadata": {"error": "AcceleratorError: CUDA error: an illegal memory access was encountered"}}
+    gross = _mismatch_case(peak_bound_multiple=50.0)
+    both = _parse("page_fault_guard", tmp_path, _guard_report("candidate", gross, faulted))
+    assert [item.kind for item in both.findings] == ["gpu-memory-fault", "allocator-sensitive-output"]
+    # The same next to a fault the process itself printed.
+    printed = replace(_guard_report("candidate", gross), stderr="Memory access fault by GPU node-2 on address 0x7f")
+    assert [item.kind for item in _parse("page_fault_guard", tmp_path, printed).findings] == [
+        "gpu-memory-fault", "allocator-sensitive-output"]
+    # A marginal mismatch next to a fault is no second finding.
+    assert [item.kind for item in _parse("page_fault_guard", tmp_path, _guard_report(
+        "candidate", _mismatch_case(), faulted)).findings] == ["gpu-memory-fault"]
+
+    def decide(*candidate):
+        registry = ToolRegistry()
+        registry.register(get_plugin("page_fault_guard"))
+        runtime = LaneRuntime(candidate=_guard_report("candidate", *candidate),
+                              baseline=_guard_report("baseline", faulted))
+        config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated",
+                                                                    "enabled": ["page_fault_guard"]}})
+        outcome = EvalToolManager(registry, runtime).evaluate(
+            workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+            artifact_root=tmp_path / f"reports-{len(candidate)}")
+        return outcome.decision.allowed, outcome.evaluations[0].result.metadata["baseline_check"]
+
+    # A baseline that only faults excuses the candidate's fault, not its changed outputs.
+    allowed, check = decide(faulted)
+    assert allowed is True and check["excused"] == [{"kind": "gpu-memory-fault", "matched_by": "kind"}]
+    allowed, check = decide(gross, faulted)
+    assert allowed is False
+    assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "reason": "no_baseline_finding"}]
+
+
+class CutRuntime(EchoRuntime):
+    """Marks the output of each role in ``cut`` as cut at the worker's byte limit."""
+
+    def __init__(self, *cut):
+        super().__init__()
+        self.cut = cut
+
+    def execute(self, invocation, context):
+        record = super().execute(invocation, context)
+        if invocation.command[-1] not in self.cut:
+            return record
+        return replace(record, metadata={"execution": {"stdout": {"truncated": True}, "stderr": {"truncated": False}}})
+
+
+@pytest.mark.parametrize("cut,commands,reason", [
+    # The candidate's findings are those of the beginning of its output: the baseline is not asked.
+    (("candidate",), [("lane", "candidate")], "candidate_output_truncated"),
+    # Findings from the beginning of the baseline's output excuse nothing.
+    (("baseline",), [("lane", "candidate"), ("lane", "baseline")], None),
+])
+def test_a_run_whose_output_was_cut_short_is_not_compared(tmp_path, cut, commands, reason):
+    registry = ToolRegistry()
+    registry.register(RolePlugin(found_for=("candidate", "baseline")))
+    runtime = CutRuntime(*cut)
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = outcome.evaluations[0].result
+    assert runtime.commands == commands
+    assert outcome.decision.allowed is False and not result.metadata.get(BASELINE_ALSO_FOUND)
+    check = result.metadata["baseline_check"]
+    assert check["truncated_streams"] == ["stdout"] and check.get("reason") == reason
+    assert "excused" not in check and "unexcused" not in check
+
+
+def test_a_clean_baseline_verdict_from_a_cut_output_is_no_verdict(tmp_path):
+    registry = ToolRegistry()
+    registry.register(RolePlugin(found_for=("candidate",)))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    outcome = EvalToolManager(registry, CutRuntime("baseline")).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    check = outcome.evaluations[0].result.metadata["baseline_check"]
+    assert outcome.decision.allowed is False
+    assert check["finding"] == "inconclusive" and check["truncated_streams"] == ["stdout"]
+
+
 @pytest.mark.parametrize("stdout", [
     "",
     report("page_fault_guard") + "\nprinted after the report",

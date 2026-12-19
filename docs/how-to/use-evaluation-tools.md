@@ -170,7 +170,9 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     (a page fault, an allocator-sensitive output, a CSAN race) takes a
     baseline finding of its kind. Not the other way round: a baseline
     finding without a place does not excuse a candidate finding that has
-    one.
+    one. A role that faults in one case and returns changed outputs in
+    another has both findings of the page-fault guard, and a baseline that
+    only faults excuses the first alone.
   - **Never excused.** A finding its tool marks as not naming its defect: a
     rocJITsu report with no program counter, without the conflicting
     access (a baseline race on the same byte and lane may come from other
@@ -181,6 +183,11 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     its site in its own code object, and nothing in changed code. Reports
     of one site that name different instructions match nothing, on either
     side.
+  - **Not compared.** A run whose output the worker cut at its byte limit
+    says what the beginning of that output said. A candidate's findings
+    from such a run stand without a baseline rerun (`baseline_check`
+    records `reason: candidate_output_truncated`), and a baseline's excuse
+    nothing (`truncated_streams` in the record).
 
   What a site is depends on the tool:
 
@@ -242,7 +249,7 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     candidate that copies the baseline reports the same location. The
     concrete run lists its first 16 stray accesses and counts all of them
     (`violation_records`). A candidate whose list is not whole (more
-    counted than listed, a run that stopped at a stray atomic
+    counted than listed, a run that ended in an error or at a stray atomic
     compare-and-swap, or a report without the count) is not excused: an
     access at another place can be among those it does not list.
 

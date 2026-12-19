@@ -483,6 +483,20 @@ def _exception_result(
     )
 
 
+def _truncated_streams(record: Any) -> tuple[str, ...]:
+    """The output streams of a tool run that the worker cut at its byte limit."""
+
+    runtime_execution = record.metadata.get("execution") if record is not None else None
+    if not isinstance(runtime_execution, Mapping):
+        return ()
+    return tuple(
+        name
+        for name in ("stdout", "stderr")
+        if isinstance(runtime_execution.get(name), Mapping)
+        and runtime_execution[name].get("truncated") is True
+    )
+
+
 def _fail_closed_on_truncated_output(result: ToolRunResult) -> ToolRunResult:
     """Prevent a bounded log prefix from being accepted as clean evidence.
 
@@ -491,17 +505,9 @@ def _fail_closed_on_truncated_output(result: ToolRunResult) -> ToolRunResult:
     a sanitizer report may have appeared after the worker's byte limit.
     """
 
-    if result.finding != FindingStatus.CLEAN or result.execution_record is None:
+    if result.finding != FindingStatus.CLEAN:
         return result
-    runtime_execution = result.execution_record.metadata.get("execution")
-    if not isinstance(runtime_execution, Mapping):
-        return result
-    truncated_streams = tuple(
-        name
-        for name in ("stdout", "stderr")
-        if isinstance(runtime_execution.get(name), Mapping)
-        and runtime_execution[name].get("truncated") is True
-    )
+    truncated_streams = _truncated_streams(result.execution_record)
     if not truncated_streams:
         return result
     metadata = dict(result.metadata)
@@ -758,7 +764,16 @@ class EvalToolManager:
                 # it would find the candidate's own finding again.
                 and is_v3_task(context.task_config)
             ):
-                result = self._baseline_check(plugin, tool_plan, context, root, plan.fingerprint, result)
+                cut = _truncated_streams(result.execution_record)
+                if cut:
+                    # The findings are those of the beginning of its output:
+                    # what the rest said is unknown, so they are not compared
+                    # with a baseline's and stand.
+                    result = replace(result, metadata={**dict(result.metadata), "baseline_check": {
+                        "execution": "not_run", "reason": "candidate_output_truncated",
+                        "truncated_streams": list(cut)}})
+                else:
+                    result = self._baseline_check(plugin, tool_plan, context, root, plan.fingerprint, result)
             evaluations.append(ToolEvaluation(capability=capability, result=result))
 
         frozen_evaluations = tuple(evaluations)
@@ -798,6 +813,7 @@ class EvalToolManager:
             artifact_dir=str(artifact_dir),
             options={**dict(context.options), "aka_role": "baseline"},
         )
+        cut: tuple[str, ...] = ()
         try:
             invocation = replace(
                 plugin.build_invocation(baseline_context),
@@ -806,6 +822,12 @@ class EvalToolManager:
             )
             execution = self.runtime_client.execute(invocation, baseline_context)
             baseline = plugin.parse(baseline_context, execution)
+            if baseline.execution_record is None:
+                baseline = replace(baseline, execution_record=execution)
+            # As for the candidate, a clean verdict from the beginning of an
+            # output is no verdict.
+            baseline = _fail_closed_on_truncated_output(baseline)
+            cut = _truncated_streams(baseline.execution_record)
             check = {
                 "execution": baseline.execution.value,
                 "finding": baseline.finding.value,
@@ -816,6 +838,10 @@ class EvalToolManager:
         except Exception as exc:  # an unrunnable baseline check leaves the finding blocking
             baseline = None
             check = {"execution": "tool_error", "error": f"{type(exc).__name__}: {exc}"[:2000]}
+        if cut:
+            # Findings from the beginning of the baseline's output do not say
+            # what the baseline has: they excuse nothing.
+            check["truncated_streams"] = list(cut)
         metadata = {**dict(result.metadata), "baseline_check": check}
         # Shared means every candidate finding has a baseline finding of its
         # own: in the same kernel at the same site, or, where the candidate's
@@ -825,7 +851,7 @@ class EvalToolManager:
         # A baseline run that gave a verdict is compared, found or clean: a
         # clean one excuses nothing, and the record still names each
         # candidate finding it leaves.
-        if baseline is not None and baseline.finding in (FindingStatus.FOUND, FindingStatus.CLEAN):
+        if baseline is not None and not cut and baseline.finding in (FindingStatus.FOUND, FindingStatus.CLEAN):
             found = baseline.finding == FindingStatus.FOUND
             if found:
                 theirs = _units(baseline.findings)

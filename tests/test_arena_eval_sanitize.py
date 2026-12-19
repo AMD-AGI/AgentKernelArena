@@ -346,6 +346,48 @@ def test_a_tilelens_finding_is_confirmed_only_by_a_concrete_violation(monkeypatc
     assert confirmation["status"] == status and confirmation["violation_count"] == count
 
 
+@pytest.mark.parametrize("ending,stopped,status", [
+    (None, False, "FAIL"),
+    (sanitize._BoundsStop("atomic_cas"), True, "FAIL"),
+    # A stop the interpreter wrapped in an error of its own, or any other error after a stray access.
+    (RuntimeError("interpreter: _BoundsStop('atomic_cas')"), True, "FAIL"),
+])
+def test_a_bounds_run_that_did_not_finish_says_so(monkeypatch, ending, stopped, status):
+    class Implementation:
+        language, root = "triton", "solution"
+
+    class Case:
+        case_id = "small"
+
+        def identity(self):
+            return {"test_case_id": self.case_id}
+
+    class Contract:
+        def implementation(self, role):
+            return Implementation()
+
+    held = {}
+    monkeypatch.setattr(sanitize, "_require_env", lambda required: dict(required))
+    monkeypatch.setattr(evaluate, "_device", lambda: "cpu")
+    monkeypatch.setattr(sanitize, "_bounds_patch", lambda state: held.update(state=state) or (lambda: None))
+    monkeypatch.setattr(sanitize, "_load_role", lambda contract, role, enforce: (object(), None, None))
+    monkeypatch.setattr(sanitize, "smallest_case", lambda contract: Case())
+
+    def run_once(contract, call, case, device):
+        state = held["state"]
+        state["launches"] += 1
+        state["violation_count"] += 1
+        state["violation_records"] += 1
+        state["violations"].append({"op": "store"})
+        if ending is not None:
+            raise ending
+
+    monkeypatch.setattr(sanitize, "_run_once", run_once)
+    report = sanitize.bounds(Contract(), "candidate")
+    assert report["status"] == status and report["failure_kind"] == "out_of_bounds"
+    assert report["metadata"]["violation_records"] == 1 and report["metadata"]["stopped_early"] is stopped
+
+
 def test_a_confirmation_says_whether_its_list_is_whole(monkeypatch):
     # The concrete run lists its first stray accesses only. Its count of all of them, and whether it stopped
     # at one, travel with the list: the gate excuses a finding only from a whole list.

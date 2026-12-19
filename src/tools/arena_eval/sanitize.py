@@ -483,6 +483,10 @@ def bounds(contract, role: str) -> dict:
         # The run ended at this access: what the kernel does after it was not seen.
         state["stopped_early"] = True
     except Exception as exc:
+        # Nor after any other error (a stop the interpreter wrapped in an
+        # error of its own, a failure in a later launch): the stray accesses
+        # listed so far are those of a run that did not finish.
+        state["stopped_early"] = True
         error = f"{type(exc).__name__}: {exc}"[:2000]
     finally:
         unpatch()
