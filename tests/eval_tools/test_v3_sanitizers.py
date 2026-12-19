@@ -246,17 +246,17 @@ class EchoRuntime:
 
 
 def _race(site: str, pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read", *, where: str = "wg=(0,0,0)",
-          kernel: str = "k", kind: str = "vgpr-race", code_object: str = "", unplaced: bool = False) -> Finding:
+          kernel: str = "k", kind: str = "vgpr-race", code_object: str = "", excusable: bool = True) -> Finding:
     """A race finding as the rocJITsu parser builds it: ``where`` is the part of the location a run decides."""
-    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, BASELINE_UNPLACED
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
 
     metadata = {"kernel": kernel, BASELINE_SITE: f"vgpr,counter=lgkmcnt,site={site}"}
     if pattern:
         metadata[BASELINE_PATTERN] = pattern
     if code_object:
         metadata[BASELINE_OBJECT] = code_object
-    if unplaced:
-        metadata[BASELINE_UNPLACED] = True
+    if not excusable:
+        metadata[BASELINE_EXCUSABLE] = False
     return Finding(kind=kind, severity=FindingSeverity.ERROR, message="race", locations=(f"{where},site={site}",),
                    metadata=metadata)
 
@@ -395,22 +395,24 @@ def test_a_finding_in_code_the_baseline_ran_does_not_borrow_from_another_code_ob
     assert _baseline_reports_every((_race(x, code_object=c),), only, (a, b))
 
 
-def test_a_report_that_could_not_be_placed_is_compared_by_pattern_in_its_code_object():
-    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+def test_a_report_that_could_not_be_placed_is_not_compared():
+    from src.eval_tools.manager import _baseline_reports_every
 
     b = "b" * 64
     placed = (_race("mfma@0x100<-read@0x80", code_object=b),)
-    # The runtime did not say where the code object was loaded: the report's PCs are absolute, and differ
-    # from the offsets of the other run of the same code object (and from another run's absolute PCs).
-    absolute = _race("mfma@pc=0x7f0000000100<-read@pc=0x7f0000000080", code_object=b, unplaced=True)
-    assert _moved_findings((absolute,), placed) == (absolute,)
-    assert _moved_findings(placed, (absolute,)) == placed
-    again = _race("mfma@pc=0x7e0000000100<-read@pc=0x7e0000000080", code_object=b, unplaced=True)
-    assert _moved_findings((again,), (absolute,)) == (again,)
-    # One baseline finding still excuses one.
-    assert not _baseline_reports_every((absolute, again), placed)
-    # And only its own code object's: another retained object's finding is not this one.
-    assert not _baseline_reports_every((absolute,), (_race("mfma@0x100<-read@0x80", code_object="a" * 64),), (b,))
+    # The runtime did not say where the code object was loaded: the report's PCs are absolute and differ from
+    # run to run. The parser marks such a report as not naming its defect. Any pair of the same instructions
+    # in the code object would have its pattern, so it is not the baseline's by pattern either.
+    absolute = _race("mfma@pc=0x7f0000000100<-read@pc=0x7f0000000080", code_object=b, excusable=False)
+    assert not _baseline_reports_every((absolute,), placed)
+    # Nor does it excuse anything in a baseline: not the placed report of its own code object, not one in
+    # changed code, not a report at the same absolute address.
+    assert not _baseline_reports_every(placed, (absolute,))
+    assert not _baseline_reports_every((_race("mfma@0x140<-read@0xc0", code_object="c" * 64),), (absolute,))
+    assert not _baseline_reports_every((absolute,), (absolute,))
+    # Two reports of one race, one placed and one not, do not make two baseline findings to spend.
+    two = (_race("mfma@0x140<-read@0xc0", code_object="c" * 64), _race("mfma@0x180<-read@0x100", code_object="c" * 64))
+    assert not _baseline_reports_every(two, placed + (absolute,))
 
 
 def test_a_bare_site_says_nothing_about_another_code_object():
@@ -470,18 +472,20 @@ def test_the_matching_moves_an_earlier_match_to_cover_every_finding():
         best = max(sum(order[c] in every[c] for c in range(3)) for order in permutations(range(3)))
         owner = _matching(every, _matching(here, {}))
         assert len(owner) == best and all(b in every[c] for b, c in owner.items()), kinds
+        # One baseline finding each: no candidate finding holds two.
+        assert len(set(owner.values())) == len(owner), kinds
 
-    # In the rule itself: the candidate's first finding (by order) is at the site of the baseline's first and
-    # could also be its second, moved; the candidate's second is a report that could not be placed in the
-    # baseline's first code object, which only that object's finding excuses.
-    a, c = "a" * 64, "c" * 64
-    baseline = (_race("mfma@0x100<-read@0x80", code_object=a), _race("mfma@0x200<-read@0x180", code_object="e" * 64))
-    candidate = (_race("mfma@0x100<-read@0x80", code_object=c),
-                 _race("mfma@pc=0x7f0000000100<-read@pc=0x7f0000000080", code_object=a, unplaced=True))
+    # In the rule itself. The candidate's first finding (by order) is in changed code at the site of the
+    # baseline's first, and could also be its second, moved. The candidate's second is in the baseline's own
+    # first code object, where only that object's finding at the site excuses it: the first has to give way.
+    a, c, e = "a" * 64, "c" * 64, "e" * 64
+    baseline = (_race("mfma@0x100<-read@0x80", code_object=c), _race("mfma@0x200<-read@0x180", code_object=e))
+    candidate = (_race("mfma@0x100<-read@0x80", code_object=a), _race("mfma@0x100<-read@0x80", code_object=c))
     for ours in permutations(candidate):
         for theirs in permutations(baseline):
             assigned = _assignment(ours, theirs)
-            assert assigned is not None and sorted(how for _, how in assigned) == ["pattern", "pattern"]
+            assert assigned is not None
+            assert {unit.code_object: how for unit, how in assigned} == {a: "pattern", c: "site"}
     assert not _baseline_reports_every(candidate, baseline[:1])
 
 
@@ -539,6 +543,14 @@ def test_an_incomplete_baseline_list_excuses_only_what_it_lists():
     other = _witness("lines 400 and 404", "0x200")
     assert _moved_findings((complete, _witness("lines 420 and 424", "0x200")), (listed, other)) == (
         _witness("lines 420 and 424", "0x200"),)
+    # Where it is means in its own code object: the same lines and instructions of a changed code object are
+    # that object's, and what the baseline's list left out is unknown.
+    b, c = "b" * 64, "c" * 64
+    kept = _witness("lines 348 and 352", "0x100", complete=False, code_object=b)
+    assert _moved_findings((_witness("lines 348 and 352", "0x100", code_object=b),), (kept,)) == ()
+    assert not _baseline_reports_every((_witness("lines 348 and 352", "0x100", code_object=c),), (kept,))
+    assert _baseline_reports_every((_witness("lines 348 and 352", "0x100", code_object=c),),
+                                   (_witness("lines 348 and 352", "0x100", code_object=b),))
 
 
 def test_the_assignment_does_not_depend_on_the_order_of_the_reports():
@@ -566,7 +578,7 @@ def test_the_assignment_does_not_depend_on_the_order_of_the_reports():
 
 def test_a_finding_without_a_place_takes_a_baseline_finding_of_its_kind():
     from src.eval_tools.contracts import BASELINE_PATTERN
-    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.manager import _assignment, _baseline_reports_every
 
     def unlocated(pattern=None):
         return Finding(kind="vgpr-race", severity=FindingSeverity.ERROR, message="race",
@@ -575,6 +587,9 @@ def test_a_finding_without_a_place_takes_a_baseline_finding_of_its_kind():
     baseline = (_race("mfma@0x2db0<-read@0x2b6c"),)
     # A finding with no kernel, location or pattern (a page fault) matches a baseline finding of its kind.
     assert _baseline_reports_every((unlocated(),), baseline)
+    # It is recorded as matched by kind, also when the baseline's finding has no place either.
+    assert [how for _, how in _assignment((unlocated(),), baseline)] == ["kind"]
+    assert [how for _, how in _assignment((unlocated(),), (unlocated(),))] == ["kind"]
     # It takes that finding: the baseline's one finding does not also cover a copy of itself.
     assert not _baseline_reports_every((baseline[0], unlocated()), baseline)
     assert _baseline_reports_every((baseline[0], unlocated()), baseline + (unlocated(),))
@@ -622,6 +637,17 @@ def test_the_baseline_check_records_findings_excused_by_pattern(tmp_path, patter
         assert check["excused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
 
 
+def test_a_tool_lists_the_code_objects_it_analysed():
+    from src.eval_tools.plugins import v3_tools
+
+    a, b = "a" * 64, "b" * 64
+    # Waitcheck reads every captured code object; rocJITsu and Volta replay launches, several of which can
+    # be of one code object. What the tool was not given is not in its list.
+    assert v3_tools._metadata({}, [], {"k.hsaco": b, "m.hsaco": a})["code_objects"] == [a, b]
+    assert v3_tools._metadata({}, [], {"launch-00": a, "launch-01": a, "launch-02": ""})["code_objects"] == [a]
+    assert "code_objects" not in v3_tools._metadata({}, [])
+
+
 @pytest.mark.parametrize("captured,allowed", [(("b" * 64,), False), (("a" * 64,), True), ((), True)])
 def test_the_baseline_check_reads_the_code_objects_the_baseline_ran(tmp_path, captured, allowed):
     # The candidate's finding is in code object b at another site than the baseline's. When the baseline run
@@ -659,8 +685,9 @@ def test_a_gate_finding_is_rechecked_on_the_baseline(tmp_path, found_for, baseli
         assert check["finding"] == ("found" if "baseline" in found_for else "clean")
         if "baseline" in found_for:
             assert check["findings"] == [{"kind": baseline_kind}]
-        # The excused candidate findings are listed only when they are excused.
-        assert check.get("excused") == ([{"kind": "fault"}] if shared else None)
+        # The excused candidate findings are listed only when they are excused. One with no place says
+        # that only its kind was matched.
+        assert check.get("excused") == ([{"kind": "fault", "matched_by": "kind"}] if shared else None)
     else:
         assert runtime.commands == [("lane", "candidate")]
 
@@ -1193,7 +1220,8 @@ def _rocjitsu_artifacts(tmp_path: Path, *, replay: str):
     loaded = ReplayCapsule.load(capsule, verify_files=True)
     capsule_sha = hashlib.sha256(capsule.read_bytes()).hexdigest()
     (capture / "capture.json").write_text(json.dumps({
-        "schema_version": 1, "code_objects": [],
+        # A module the run loaded and never launched, next to the launched one.
+        "schema_version": 1, "code_objects": [{"code_object": "unused.hsaco", "sha256": "f" * 64, "kernels": ["unused"]}],
         "launches": [{"directory": "launch-00", "kernel_name": "copy_kernel",
                       "hsaco_sha256": loaded.code_object.sha256}], "skipped": []}))
     log_lines = ['[rocjitsu] Kernel dispatch: "copy_kernel"',
@@ -1216,6 +1244,8 @@ def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(t
     assert exact.finding == FindingStatus.FOUND and exact.findings[0].kind == "lds-race"
     assert exact.metadata["replay_outputs"] == {"exact": 1, "differs": 0, "incomplete": 0}
     assert exact.metadata["unattested_races"] == []
+    # The code objects this run replayed: the launched one, not a module that was only loaded.
+    assert exact.metadata["code_objects"] == [exact.findings[0].metadata["baseline_object"]] != ["f" * 64]
     # A replay whose outputs differ from the GPU's took another path somewhere;
     # its race is kept as a signal, not reported as a finding.
     differs = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "differs", replay="differs"), execution())

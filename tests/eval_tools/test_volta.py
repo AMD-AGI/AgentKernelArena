@@ -114,7 +114,7 @@ def test_a_witness_pattern_names_the_conflict_and_its_instructions_without_posit
         "VR1@WriteRead conflict at Shared # between `buffer_load_dwordx4 lds` and `ds_read_b128`")
     assert finding_pattern("VR2@generation 0 of barrier 0 is not separated from generation 1: `line 18: s_barrier`"
                            " (generation 0), `line 20: ds_write_b32 v1, v2` (t1)") == (
-        "VR2@generation # of barrier # is not separated from generation #: `s_barrier`, `ds_write_b32`")
+        "VR2@generation # of barrier 0 is not separated from generation #: `s_barrier`, `ds_write_b32`")
     # The position a run stopped at names no instruction: only the same position matches it.
     assert finding_pattern("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
     # A location cut inside an instruction names it only in part.
@@ -139,7 +139,8 @@ def test_a_witness_site_is_its_instructions_without_the_byte_and_the_threads():
     assert finding_site(first.replace("line 352", "line 372")) != finding_site(first)
     assert finding_site("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
     # A generation violation says which barrier of the kernel it is about: two barriers between the same
-    # instructions are two sites. The generations are instances of it, and the pattern leaves both out.
+    # instructions are two sites. The generations are instances of it, and are left out. The pattern keeps
+    # the barrier too: a violation at one barrier is not the baseline's at another, wherever the code lies.
     from src.eval_tools.plugins.volta import finding_pattern
     epoch = ("VR2@generation 3 of barrier 0 is not separated from generation 4: `line 40: ds_write_b32 v1, v2` "
              "(generation 3), `line 44: ds_read_b32 v0, v0` (generation 4)")
@@ -147,8 +148,33 @@ def test_a_witness_site_is_its_instructions_without_the_byte_and_the_threads():
         "VR2@generation # of barrier 0 is not separated from generation #: `line 40: ds_write_b32 v1, v2`, "
         "`line 44: ds_read_b32 v0, v0`")
     assert finding_site(epoch.replace("barrier 0", "barrier 1")) != finding_site(epoch)
-    assert finding_pattern(epoch.replace("barrier 0", "barrier 1")) == finding_pattern(epoch) == (
-        "VR2@generation # of barrier # is not separated from generation #: `ds_write_b32`, `ds_read_b32`")
+    assert finding_pattern(epoch) == (
+        "VR2@generation # of barrier 0 is not separated from generation #: `ds_write_b32`, `ds_read_b32`")
+    assert finding_pattern(epoch.replace("barrier 0", "barrier 1")) != finding_pattern(epoch)
+    assert finding_pattern(epoch.replace("generation 3", "generation 5")) == finding_pattern(epoch)
+
+
+def test_violations_at_two_barriers_do_not_excuse_two_at_one_barrier():
+    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, Finding, FindingSeverity
+    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.plugins.volta import finding_pattern, finding_site
+
+    def violation(barrier: int, lines: tuple[int, int], code_object: str) -> Finding:
+        location = (f"VR2@generation 0 of barrier {barrier} is not separated from generation 1: "
+                    f"`line {lines[0]}: ds_write_b32 v1, v2` (generation 0), `line {lines[1]}: ds_read_b32 v0, v0` (t1)")
+        return Finding(kind="volta-barrier_epoch", severity=FindingSeverity.ERROR, message="epoch",
+                       locations=(location,),
+                       metadata={"kernel": "k", BASELINE_SITE: finding_site(location),
+                                 BASELINE_PATTERN: finding_pattern(location), BASELINE_OBJECT: code_object})
+
+    b, c = "b" * 64, "c" * 64
+    baseline = (violation(0, (40, 44), b), violation(1, (40, 44), b))
+    # The candidate's code changed. It has the baseline's two violations, one at each barrier, at other lines.
+    assert _baseline_reports_every((violation(0, (50, 54), c), violation(1, (50, 54), c)), baseline)
+    # Two pairs of instructions at one barrier are not those two: the second barrier's violation is gone and
+    # the first barrier has one the baseline lacks.
+    assert not _baseline_reports_every((violation(0, (50, 54), c), violation(0, (60, 64), c)), baseline)
+    assert not _baseline_reports_every((violation(0, (40, 44), c), violation(0, (60, 64), c)), baseline)
 
 
 def test_a_conflict_in_a_kernel_that_moved_matches_the_baseline_by_pattern():

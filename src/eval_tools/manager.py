@@ -15,7 +15,6 @@ from .contracts import (
     BASELINE_OBJECT,
     BASELINE_PATTERN,
     BASELINE_SITE,
-    BASELINE_UNPLACED,
     CapabilityCheck,
     CapabilityState,
     EvaluationPlan,
@@ -71,7 +70,6 @@ class _Unit:
       finding matches nothing.
     - ``bare``: the site is a ``BASELINE_SITE`` (a place in the code object).
       Without a pattern it says nothing about the code there.
-    - ``unplaced``: a report is marked ``BASELINE_UNPLACED``.
     - ``complete``: no report is marked ``BASELINE_EXCUSABLE: False``.
     - ``finding``: one of the reports, the same whatever their order.
     """
@@ -83,7 +81,6 @@ class _Unit:
     pattern: str | None
     conflicted: bool
     bare: bool
-    unplaced: bool
     complete: bool
     finding: Any
 
@@ -103,7 +100,6 @@ def _units(findings: tuple) -> list[_Unit]:
             pattern=next(iter(patterns)) if len(patterns) == 1 else None,
             conflicted=len(patterns) > 1,
             bare=any(metadata.get(BASELINE_SITE) for metadata in described),
-            unplaced=any(metadata.get(BASELINE_UNPLACED) for metadata in described),
             complete=all(metadata.get(BASELINE_EXCUSABLE) is not False for metadata in described),
             finding=min(reports, key=lambda item: (tuple(item.locations), str(item.message))),
         ))
@@ -119,7 +115,8 @@ def _at_its_site(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) ->
 
     In the same code object the instructions at a site are the same, whether
     or not both reports name them. A finding in a code object the baseline
-    ran too (``retained``) is the baseline's only in that code object. In
+    ran too (``retained``) is the baseline's only in that code object, and a
+    baseline finding from an incomplete list stands only in its own. In
     code the baseline did not run, other instructions can lie at the same
     offsets: both findings then name their instructions and the names agree,
     or neither does and the site is not a bare place in a code object but
@@ -134,6 +131,8 @@ def _at_its_site(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) ->
         return candidate.pattern is None or baseline.pattern is None or candidate.pattern == baseline.pattern
     if candidate.code_object in retained:
         return False
+    if not baseline.complete and candidate.code_object != baseline.code_object:
+        return False
     if candidate.pattern is not None and baseline.pattern is not None:
         return candidate.pattern == baseline.pattern
     return candidate.pattern is None and baseline.pattern is None and not (candidate.bare or baseline.bare)
@@ -144,23 +143,23 @@ def _moved(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) -> bool:
 
     A baseline finding from an incomplete list stands only where it is. In a
     code object the baseline ran too (``retained``) nothing moved, so a
-    finding there is the baseline's only at its site; a finding of that code
-    object matches by pattern only when one of the two reports could not be
-    placed in it.
+    finding there is the baseline's only at its site.
     """
     if candidate.conflicted or baseline.conflicted or candidate.pattern is None or not baseline.complete:
         return False
     if (candidate.kind, candidate.pattern) != (baseline.kind, baseline.pattern):
         return False
-    if candidate.code_object is None or candidate.code_object not in retained:
-        return True
-    return _same_code(candidate, baseline) and (candidate.unplaced or baseline.unplaced)
+    return candidate.code_object is None or candidate.code_object not in retained
+
+
+def _placeless(unit: _Unit) -> bool:
+    """A finding with neither kernel, site nor pattern (a page fault): only its kind says what it is."""
+    return unit.kernel is None and not unit.site and unit.pattern is None
 
 
 def _of_its_kind(candidate: _Unit, baseline: _Unit) -> bool:
     """For a finding with neither kernel, site nor pattern (a page fault): a baseline finding of the same kind."""
-    return candidate.kernel is None and not candidate.site and candidate.pattern is None \
-        and not candidate.conflicted and candidate.kind == baseline.kind
+    return _placeless(candidate) and not candidate.conflicted and candidate.kind == baseline.kind
 
 
 def _matching(edges: list[list[int]], owner: dict[int, int]) -> dict[int, int]:
@@ -211,14 +210,15 @@ def _assignment(candidate: tuple, baseline: tuple, baseline_objects: tuple = ())
 
     A finding in a code object the baseline ran too is the baseline's only
     in that code object, where nothing moved: ``baseline_objects`` are the
-    code objects the baseline run captured, with or without a finding, next
-    to those of its findings.
+    code objects the tool analysed in the baseline run, with or without a
+    finding, next to those of its findings.
 
     Whether every finding can have one is decided by a maximum matching, so
     it does not depend on the order of the reports. The search tries the
     same site first; which of several possible baseline findings a finding
     is recorded with (and so ``site`` or ``pattern``) is that search's
-    choice, not part of the verdict. A candidate finding its tool marks
+    choice, not part of the verdict; a finding with neither kernel, site
+    nor pattern is recorded as ``kind``. A candidate finding its tool marks
     ``BASELINE_EXCUSABLE: False`` (its location does not name the defect, or
     its list is incomplete) is never excused.
     """
@@ -235,7 +235,7 @@ def _assignment(candidate: tuple, baseline: tuple, baseline_objects: tuple = ())
     if len(owner) < len(ours):
         return None
     taken = {position: index for index, position in owner.items()}
-    return [(unit, "site" if taken[position] in here[position] else "pattern" if unit.pattern is not None else "kind")
+    return [(unit, "kind" if _placeless(unit) else "site" if taken[position] in here[position] else "pattern")
             for position, unit in enumerate(ours)]
 
 
@@ -263,9 +263,8 @@ def _unit_identity(unit: _Unit) -> dict[str, Any]:
         identity["pattern"] = unit.pattern
     if unit.code_object:
         identity["code_object"] = unit.code_object
-    for name in ("conflicted", "unplaced"):
-        if getattr(unit, name):
-            identity[name] = True
+    if unit.conflicted:
+        identity["conflicted"] = True
     if not unit.complete:
         identity["complete"] = False
     return identity

@@ -434,22 +434,22 @@ def _with_kernel_lines(verdicts: tuple[Verdict, ...], start: int) -> tuple[Verdi
 _WITNESS_QUOTED = re.compile(r"`([^`]*)`")
 _WITNESS_LINE = re.compile(r"^line [+-]?\d+: ")
 _WITNESS_THREAD = re.compile(r" \((?:t\d+|async op \d+|generation \d+)\)")
-# An address, an offset or a count: 0x100, a masked global (0x?), an array offset (a0+0x10), a barrier number.
+# An address, an offset or a count: 0x100, a masked global (0x?), an array offset (a0+0x10), a generation.
 _WITNESS_NUMBER = re.compile(r"(?<![\w?])(?:a\d+\+)?(?:0x[0-9a-fA-F?]+|\d+)(?![\w?])")
 
 
 _WITNESS_BARRIER = re.compile(r"(\bbarrier \d+\b)")
 
 
-def _witness(location: str, barriers: bool = False) -> tuple[str, list[str], list[str]] | None:
+def _witness(location: str) -> tuple[str, list[str], list[str]] | None:
     """A witness location as its rule, the text around its instructions and the instructions.
 
     The text is without the byte and the threads behind the accesses (numbers
-    masked, thread tags removed). With ``barriers``, the number of a barrier
-    stays: it says which barrier of the kernel a generation violation is
-    about, where the generations are instances of it. ``None`` for a location
-    that names no instruction (the position a run stopped at), or one cut
-    inside an instruction, which names it only in part.
+    masked, thread tags removed). The number of a barrier stays: it says
+    which barrier of the kernel a generation violation is about, where the
+    generations are instances of it. ``None`` for a location that names no
+    instruction (the position a run stopped at), or one cut inside an
+    instruction, which names it only in part.
     """
     rule, at, witness = location.partition("@")
     pieces = _WITNESS_QUOTED.split(witness)   # text, instruction, text, instruction, ..., text
@@ -457,11 +457,8 @@ def _witness(location: str, barriers: bool = False) -> tuple[str, list[str], lis
         return None
 
     def masked(piece: str) -> str:
-        piece = _WITNESS_THREAD.sub("", piece)
-        if not barriers:
-            return _WITNESS_NUMBER.sub("#", piece)
         return "".join(part if index % 2 else _WITNESS_NUMBER.sub("#", part)
-                       for index, part in enumerate(_WITNESS_BARRIER.split(piece)))
+                       for index, part in enumerate(_WITNESS_BARRIER.split(_WITNESS_THREAD.sub("", piece))))
 
     return rule + at, [masked(piece) for piece in pieces[::2]], pieces[1::2]
 
@@ -480,7 +477,7 @@ def finding_site(location: str) -> str:
     the kernel are two, also between the same instructions. ``""`` for a
     location that names no instruction.
     """
-    parts = _witness(location, barriers=True)
+    parts = _witness(location)
     return "" if parts is None else _joined(*parts)
 
 
@@ -491,7 +488,8 @@ def finding_pattern(location: str) -> str:
     stopped at): only the same position matches it. Line numbers, operands,
     addresses, offsets and the threads behind the accesses are left out, so a
     candidate whose kernel was laid out differently has the same pattern for
-    the same conflict between the same instructions.
+    the same conflict between the same instructions. The number of a barrier
+    stays: a violation at one barrier is not the baseline's at another.
     """
     parts = _witness(location)
     if parts is None:
@@ -850,7 +848,7 @@ class VoltaPlugin:
                 unverified.append(f"{entry.get('directory')}: {problem}"[:600])
             else:
                 repeats += 1
-        metadata = {**v3_tools._metadata(index, parsed, manifest), "volta_version": index.get("volta_version"),
+        metadata = {**v3_tools._metadata(index, parsed, captured), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1), "repeated_launches": repeats}
         # When time limits left no launch with a verdict (in both layouts), the
         # tool timed out: that blocks a baseline promotion.

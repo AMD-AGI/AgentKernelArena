@@ -39,7 +39,9 @@ This topic summarizes the features available in each AgentKernelArena release. F
   one instruction, a Volta conflict between another pair of instructions. A
   Waitcheck diagnostic without an offset is no longer placed at offset 0:
   alone it leaves its kernel unverified, and next to placed hazards those
-  are findings no baseline excuses. A result whose candidate was excused
+  are findings no baseline excuses. Nor is a rocJITsu report whose program
+  counters could not be read as offsets in its code object (a runtime
+  without the loader extension). A result whose candidate was excused
   through the baseline should be evaluated again; a result without a gate
   finding is not affected.
   `baseline_check` records the findings on both sides with what they were

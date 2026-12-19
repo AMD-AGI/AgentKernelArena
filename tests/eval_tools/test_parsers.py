@@ -231,9 +231,9 @@ def test_rocjitsu_site_is_the_same_with_and_without_the_trace_rows():
     assert _baseline_reports_every(findings(half, "c" * 64), findings(half, "c" * 64))
 
 
-def test_rocjitsu_report_without_a_load_address_is_unplaced():
-    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, BASELINE_UNPLACED, ExecutionRecord
-    from src.eval_tools.manager import _moved_findings
+def test_rocjitsu_report_without_a_load_address_is_not_compared():
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_PATTERN, BASELINE_SITE, ExecutionRecord
+    from src.eval_tools.manager import _baseline_reports_every
     from src.eval_tools.plugins.base import parsed_to_run_result
     from src.eval_tools.plugins.parsers import in_code_object
 
@@ -242,17 +242,20 @@ def test_rocjitsu_report_without_a_load_address_is_unplaced():
         return parsed_to_run_result("rocjitsu", parsed, ExecutionRecord(command=("rocjitsu",), returncode=0)).findings
 
     placed = findings(_loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000))
+    assert BASELINE_EXCUSABLE not in placed[0].metadata and BASELINE_SITE in placed[0].metadata
     # A runtime without the loader extension: the launcher prints no load record and the PCs stay absolute.
+    # They differ from run to run, so the report is not a place in its code object: still a finding, with
+    # nothing to compare it on.
     absolute = findings("")
-    assert BASELINE_UNPLACED not in placed[0].metadata and absolute[0].metadata[BASELINE_UNPLACED] is True
-    assert absolute[0].metadata[BASELINE_SITE] == "lds,RAW,site=@pc=0x73aee4951728<-@pc=0x73aee495171c"
-    assert absolute[0].metadata[BASELINE_PATTERN] == placed[0].metadata[BASELINE_PATTERN]
-    assert absolute[0].metadata[BASELINE_OBJECT] == placed[0].metadata[BASELINE_OBJECT]
-    # Another run of the same code object loads it elsewhere: the same race, matched by pattern.
+    assert "@pc=0x73aee4951728<-" in absolute[0].locations[0] and absolute[0].locations[0].endswith("@pc=0x73aee495171c")
+    assert absolute[0].metadata[BASELINE_EXCUSABLE] is False
+    assert BASELINE_SITE not in absolute[0].metadata and BASELINE_PATTERN not in absolute[0].metadata
+    # Neither the placed report of the same race nor the same absolute report excuses it, and it excuses
+    # neither: another pair of the same instructions in the code object would look the same.
+    assert not _baseline_reports_every(absolute, placed) and not _baseline_reports_every(placed, absolute)
+    assert not _baseline_reports_every(absolute, absolute)
     elsewhere = findings("", _CURRENT_LDS_RACE.replace("0x73aee495", "0x71aee495"))
-    assert elsewhere[0].metadata[BASELINE_SITE] != absolute[0].metadata[BASELINE_SITE]
-    assert _moved_findings(elsewhere, absolute) == elsewhere
-    assert _moved_findings(placed, absolute) == placed and _moved_findings(absolute, placed) == absolute
+    assert not _baseline_reports_every(elsewhere, absolute)
 
 
 def test_rocjitsu_keeps_two_hazards_between_the_same_accesses_apart():
@@ -496,17 +499,23 @@ def test_waitcheck_returns_structured_hazard():
     absent = parse_waitcheck_fixture(waitcheck_line(diagnostics=[unplaced], passed=False))
     assert (absent.status, absent.reason_code) == (TOOL_ERROR, "waitcheck_diagnostic_invalid")
     # Next to a hazard that says where it is, that hazard stays a finding. The list is then not all of the
-    # kernel's hazards, so no baseline excuses it.
-    for extra in (unplaced, "not a record"):
-        both = parse_waitcheck_fixture(waitcheck_line(diagnostics=[extra, diagnostic], passed=False))
-        assert both.status == FINDING and [item.location for item in both.findings] == [".text+0x50"]
-        assert both.findings[0].metadata["baseline_excusable"] is False
-        assert both.details == "1 other diagnostic(s) did not say where they are"
+    # kernel's hazards, so no baseline excuses it. A record that says nothing at all is one of these, not a
+    # diagnostic of another kernel.
+    for extra in (unplaced, "not a record", {}, {"section_offset": "80"}):
+        for diagnostics in ([extra, diagnostic], [diagnostic, extra]):
+            both = parse_waitcheck_fixture(waitcheck_line(diagnostics=diagnostics, passed=False))
+            assert both.status == FINDING and [item.location for item in both.findings] == [".text+0x50"]
+            assert both.findings[0].metadata["baseline_excusable"] is False
+            assert both.details == "1 other diagnostic(s) did not say where they are"
     assert "baseline_excusable" not in result.findings[0].metadata
+    # A diagnostic that says where it is and names another kernel still leaves the record unattributed.
+    foreign = parse_waitcheck_fixture(waitcheck_line(
+        diagnostics=[diagnostic, {**diagnostic, "kernel_name": "other"}], passed=False))
+    assert (foreign.status, foreign.reason_code) == (INCONCLUSIVE, "waitcheck_diagnostic_kernel_mismatch")
     # The tool's record does not set the comparison's own keys.
     marked = parse_waitcheck_fixture(waitcheck_line(
-        diagnostics=[{**diagnostic, "baseline_unplaced": True, "baseline_object": "f" * 64}], passed=False))
-    assert "baseline_unplaced" not in marked.findings[0].metadata
+        diagnostics=[{**diagnostic, "baseline_excusable": False, "baseline_object": "f" * 64}], passed=False))
+    assert "baseline_excusable" not in marked.findings[0].metadata
     assert marked.findings[0].metadata["baseline_object"] == "a" * 64
 
 

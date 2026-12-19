@@ -152,20 +152,25 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     candidate that keeps one of the baseline's code objects and reports the
     hazard between another pair of the same instructions in it has a
     finding the baseline's run lacks, and is blocked. The schema-v3 tools
-    list the code objects a run captured (`code_objects` in the tool's
-    result), with or without a finding in them.
+    list the code objects a run analysed (`code_objects` in the tool's
+    result), with or without a finding in them: the code objects Waitcheck
+    read, and the ones whose launches rocJITsu and Volta replayed. A module
+    the baseline run loaded and never launched is not code those two ran.
   - **Without a place.** A finding with neither kernel, location nor pattern
     (a page fault, an allocator-sensitive output, a CSAN race) takes a
     baseline finding of its kind. Not the other way round: a baseline
     finding without a place does not excuse a candidate finding that has
     one.
   - **Never excused.** A finding its tool marks as not naming its defect: a
-    rocJITsu report with no program counter or without the conflicting
+    rocJITsu report with no program counter, without the conflicting
     access (a baseline race on the same byte and lane may come from other
-    instructions), the witnesses of a Volta list that was cut short, and
-    the Waitcheck hazards of a kernel one of whose diagnostics does not say
-    where it is. Reports of one site that name different instructions
-    match nothing, on either side.
+    instructions) or whose program counters could not be read as offsets
+    in its code object, the witnesses of a Volta list that was cut short,
+    and the Waitcheck hazards of a kernel one of whose diagnostics does not
+    say where it is. In a baseline such a finding excuses only a finding at
+    its site in its own code object, and nothing in changed code. Reports
+    of one site that name different instructions match nothing, on either
+    side.
 
   What a site is depends on the tool:
 
@@ -179,9 +184,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     differs between two runs of one code object: three runs of an unchanged
     FlyDSL baseline named workgroups 10, 46 and 2 for the same hazard. On a
     runtime that does not say where a code object was loaded, a report
-    keeps its absolute PCs, which differ from run to run. Such a report is
-    marked `baseline_unplaced`: within its code object it is compared by
-    pattern, one for one, with the findings of that code object.
+    keeps its absolute PCs, which differ from run to run. Such a report
+    cannot be compared: it is a finding no baseline excuses, and in a
+    baseline it excuses nothing (any pair of the same instructions in the
+    code object would have its pattern).
   - **Waitcheck**: the wait counter and the offsets of both instructions,
     the one that uses a result and the one that produced it. The location
     is the using instruction alone, which several missing waits share when
@@ -194,15 +200,18 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     Alone it leaves the kernel without a verdict, which the gate records as
     unverified. Next to hazards that say where they are, those stay
     findings; the list is then not all of the kernel's hazards, so no
-    baseline excuses them.
+    baseline excuses them, and in a baseline they excuse only the same
+    hazards of the same code object.
   - **Volta**: for a witness, its rule (VR1 to VR6) and the two instructions
     with their lines, counted from the kernel's label so code added before
     the kernel does not move them. The byte and the threads or asynchronous
     operations are not part of the site: Volta lists a witness per byte and
     pair of threads, and the witnesses between one pair of instructions are
     one missing synchronization. A generation violation keeps the number of
-    its barrier, so violations at two barriers of the kernel are two
-    findings. A global address is named by its array and
+    its barrier, in the site and in the pattern: violations at two barriers
+    of the kernel are two findings, and one at a barrier is not the
+    baseline's at another, also in changed code. A global address is named
+    by its array and
     the offset into it, since absolute addresses move with the allocation
     layout (one outside every array is masked). For a run that stopped, the
     site is the instruction it stopped at (by its position in the kernel),
@@ -211,8 +220,8 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     where the threads are blocked; one reported only as a count of blocked
     threads leaves VR2 unverified, since any two such deadlocks would
     match. A baseline list that Volta cut short excuses its listed
-    witnesses where they are, and nothing that moved, since what was cut
-    off is unknown.
+    witnesses where they are, in its own code object, and nothing that
+    moved, since what was cut off is unknown.
   - **TileLens**: the location, relative to the role's directory, so a
     candidate that copies the baseline reports the same location.
 
@@ -225,8 +234,13 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   a candidate instruction at the position a baseline Volta run stopped at,
   doing the same thing to the same register or offset, matches the
   baseline's abort. A tool that does not list the code objects its
-  baseline run captured (anything but the schema-v3 lanes) lets a finding
-  move into a code object the baseline ran without a finding in it.
+  baseline run analysed (anything but the schema-v3 lanes and the rocJITsu
+  replay of one capsule) lets a finding move into a code object the
+  baseline ran without a finding in it. A candidate that adds or removes a
+  barrier renumbers the ones after it, and is blocked on a generation
+  violation the baseline has at one of those. On a runtime without the
+  loader extension no rocJITsu report can be placed, so a candidate with a
+  race is blocked on a task whose baseline has the same race.
   On a task whose baseline has a finding without a place (it faults with
   the caching allocators off), that tool cannot block a candidate's finding
   of the same kind; the other gates still apply.
@@ -234,13 +248,13 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   The record's `baseline_check` lists the baseline's findings (`findings`,
   with their number in `distinct_findings`) and the candidate findings this
   excused (`excused`, `excused_distinct`), each with its kind, kernel,
-  locations, site, pattern and code object, and with `unplaced`,
-  `conflicted` or `complete: false` where that applies. An excused finding
-  that was not matched at its site says how (`matched_by: pattern` or
-  `kind`), and
-  `excused_by_pattern` counts those matched by pattern. Each list holds at
-  most 16 entries; the counts are of all findings. The run log names the
-  excused kinds.
+  locations, site, pattern and code object, and with `conflicted` or
+  `complete: false` where that applies. An excused finding that was not
+  matched at its site says how: `matched_by: pattern`, or `kind` for a
+  finding without a place. Which baseline finding it was matched with is
+  not recorded. `excused_by_pattern` counts those matched by pattern. Each
+  list holds at most 16 entries; the counts are of all findings. The run
+  log names the excused kinds.
 - Anything that is not a definite finding — an unsupported construct, a
   kernel TileLens cannot interpret, a tool error, a timeout, a capture that
   recorded nothing — is recorded as unverified (`policy_satisfied: false`) and

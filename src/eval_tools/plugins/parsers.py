@@ -12,7 +12,7 @@ import re
 from dataclasses import replace
 from typing import Iterable, Optional, Sequence
 
-from ..contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, BASELINE_UNPLACED
+from ..contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
 from .base import FINDING, INCONCLUSIVE, PASS, TOOL_ERROR, FindingRecord, ParseResult
 
 
@@ -173,12 +173,12 @@ def _race_site(fields: dict[str, str], raw: str,
     PCs are absolute and move with the load address, so each access is named
     by its instruction and its offset in the code object it was loaded from
     (the replay launcher prints where each code object lies). Two copies of
-    one instruction sequence stay apart. Without that, the PCs stay absolute:
-    such a site matches a baseline's only at the same address. ``offsets`` is
-    the site without the instructions' text, which a report without its
-    trace rows lacks: the two offsets alone say which accesses these are.
-    ``placed`` is whether the PCs were read as offsets; absolute ones differ
-    from run to run.
+    one instruction sequence stay apart. ``offsets`` is the site without the
+    instructions' text, which a report without its trace rows lacks: the two
+    offsets alone say which accesses these are. ``placed`` is whether the
+    PCs were read as offsets. Without the launcher's record they stay
+    absolute and differ from run to run: such a report is not compared with
+    a baseline's.
     """
     def pc(name: str, pattern: re.Pattern[str]) -> Optional[int]:
         value = _int_field(fields, name)
@@ -309,8 +309,11 @@ def parse_rocjitsu(
                     "against_wave": against,
                     # Without both accesses' sites, a baseline race on the same
                     # byte and lane could come from other instructions (another
-                    # write racing with the same read): it excuses nothing.
-                    **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site else {
+                    # write racing with the same read): it excuses nothing. Nor
+                    # does a report whose PCs stayed absolute (the runtime did
+                    # not say where the code object was loaded): they differ
+                    # from run to run, so they are not a place in it.
+                    **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site or not placed else {
                         # The baseline comparison matches on the hazard and
                         # the two accesses' offsets (and the kind of memory
                         # and wait counter). rocJITsu reports a race once, in
@@ -323,9 +326,6 @@ def parse_rocjitsu(
                             memory.lower(), hazard_name,
                             f"counter={fields['counter']}" if fields.get("counter") else "",
                             f"site={offsets}") if part),
-                        # Absolute PCs (the runtime did not say where the code
-                        # object was loaded) are not a place in it.
-                        **({} if placed else {BASELINE_UNPLACED: True}),
                         # The same hazard between the same instructions, for a
                         # candidate whose code lies at other offsets.
                         **({BASELINE_PATTERN: " ".join(part for part in (
@@ -638,7 +638,11 @@ def parse_waitcheck(
     # with a baseline's, but they do not erase the ones that do.
     unplaced = 0
     for item in diagnostics:
-        if not isinstance(item, dict):
+        # Where the diagnostic is: without it, it names no place in the code.
+        # Asked before anything else of it: a record that says nothing at all
+        # is one of these, not a diagnostic of another kernel.
+        offset = item.get("section_offset") if isinstance(item, dict) else None
+        if isinstance(offset, bool) or not isinstance(offset, int):
             unplaced += 1
             continue
         kernel = item.get("kernel_name")
@@ -651,11 +655,6 @@ def parse_waitcheck(
                 attested=True,
             )
         code = str(item.get("code") or "unknown")
-        # Where the diagnostic is: without it, it names no place in the code.
-        offset = item.get("section_offset")
-        if isinstance(offset, bool) or not isinstance(offset, int):
-            unplaced += 1
-            continue
         findings.append(
             FindingRecord(
                 kind=f"wait-hazard-{code}",
@@ -667,7 +666,7 @@ def parse_waitcheck(
                     # The tool's own record sets no key of the baseline comparison.
                     **{key: value for key, value in item.items()
                        if key not in {"message", "kernel_name", BASELINE_PATTERN, BASELINE_SITE, BASELINE_OBJECT,
-                                      BASELINE_EXCUSABLE, BASELINE_UNPLACED}},
+                                      BASELINE_EXCUSABLE}},
                     # Which missing wait this is (both instructions), and the
                     # same one between the same instructions for a candidate
                     # whose code lies at other offsets.
@@ -694,8 +693,8 @@ def parse_waitcheck(
         if unplaced:
             # The hazards that say where they are stand as findings. The list
             # is not all of them, so no baseline excuses these (in a
-            # candidate), and they excuse only what is at their site (in a
-            # baseline).
+            # candidate), and they excuse only what is at their site in
+            # their own code object (in a baseline).
             findings = [replace(item, metadata={**dict(item.metadata), BASELINE_EXCUSABLE: False})
                         for item in findings]
         return ParseResult(

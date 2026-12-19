@@ -542,14 +542,9 @@ BASELINE_EXCUSABLE = "baseline_excusable"
 # two candidate code objects do not share one baseline finding; and within a
 # code object the baseline ran too nothing moved, so only the same site
 # matches.
-# ``BASELINE_UNPLACED``: ``True`` when the report's addresses could not be
-# read as places in its code object (the runtime did not say where it was
-# loaded), so its site differs from run to run: within its code object it is
-# compared by pattern.
 BASELINE_SITE = "baseline_site"
 BASELINE_PATTERN = "baseline_pattern"
 BASELINE_OBJECT = "baseline_object"
-BASELINE_UNPLACED = "baseline_unplaced"
 
 
 @dataclass(frozen=True)
@@ -861,7 +856,6 @@ __all__ = [
     "BASELINE_OBJECT",
     "BASELINE_PATTERN",
     "BASELINE_SITE",
-    "BASELINE_UNPLACED",
     "CapabilityCheck",
     "CapabilityState",
     "EvaluationPlan",
