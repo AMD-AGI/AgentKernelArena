@@ -970,6 +970,8 @@ def test_page_fault_guard_keeps_both_findings_of_a_role_that_faults_and_changes_
     gross = _mismatch_case(peak_bound_multiple=50.0)
     both = _parse("page_fault_guard", tmp_path, _guard_report("candidate", gross, faulted))
     assert [item.kind for item in both.findings] == ["gpu-memory-fault", "allocator-sensitive-output"]
+    # Next to the fault the changed outputs are no whole picture of the run: only they are marked.
+    assert [item.metadata.get(BASELINE_EXCUSABLE) for item in both.findings] == [None, False]
     # The same next to a fault the process itself printed.
     printed = replace(_guard_report("candidate", gross), stderr="Memory access fault by GPU node-2 on address 0x7f")
     assert [item.kind for item in _parse("page_fault_guard", tmp_path, printed).findings] == [
@@ -978,24 +980,40 @@ def test_page_fault_guard_keeps_both_findings_of_a_role_that_faults_and_changes_
     assert [item.kind for item in _parse("page_fault_guard", tmp_path, _guard_report(
         "candidate", _mismatch_case(), faulted)).findings] == ["gpu-memory-fault"]
 
-    def decide(*candidate):
+    runs = iter(range(100))
+
+    def decide(candidate, baseline=(faulted,)):
         registry = ToolRegistry()
         registry.register(get_plugin("page_fault_guard"))
         runtime = LaneRuntime(candidate=_guard_report("candidate", *candidate),
-                              baseline=_guard_report("baseline", faulted))
+                              baseline=_guard_report("baseline", *baseline))
         config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated",
                                                                     "enabled": ["page_fault_guard"]}})
         outcome = EvalToolManager(registry, runtime).evaluate(
             workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
-            artifact_root=tmp_path / f"reports-{len(candidate)}")
+            artifact_root=tmp_path / f"reports-{next(runs)}")
         return outcome.decision.allowed, outcome.evaluations[0].result.metadata["baseline_check"]
 
     # A baseline that only faults excuses the candidate's fault, not its changed outputs.
-    allowed, check = decide(faulted)
+    allowed, check = decide([faulted])
     assert allowed is True and check["excused"] == [{"kind": "gpu-memory-fault", "matched_by": "kind"}]
-    allowed, check = decide(gross, faulted)
+    allowed, check = decide([gross, faulted])
+    assert allowed is False
+    assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "complete": False,
+                                   "reason": "not_excusable"}]
+    # A baseline that faults and changes outputs excuses a fault and nothing else: its changed outputs
+    # stand next to a fault, so a candidate that only changes outputs has no baseline finding to take.
+    allowed, check = decide([faulted], baseline=[gross, faulted])
+    assert allowed is True and check["excused"] == [{"kind": "gpu-memory-fault", "matched_by": "kind"}]
+    allowed, check = decide([gross], baseline=[gross, faulted])
     assert allowed is False
     assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "reason": "no_baseline_finding"}]
+    allowed, check = decide([gross, faulted], baseline=[gross, faulted])
+    assert allowed is False
+    assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "complete": False,
+                                   "reason": "not_excusable"}]
+    # Without a fault on either side the changed outputs are the baseline's.
+    assert decide([gross], baseline=[gross])[0] is True
 
 
 FAULT_LINE = "Memory access fault by GPU node-2 on address 0x7f"
@@ -1089,6 +1107,11 @@ def test_page_fault_guard_keeps_a_fault_that_only_the_decoded_report_names(tmp_p
 @pytest.mark.parametrize("tool,fields,kind", [
     ("csan", {"failure_kind": "data_race", "metadata": {"races": [None, {"a": 1}]}}, "stream-data-race"),
     ("csan", {"failure_kind": "data_race", "metadata": {"races": "x"}}, "stream-data-race"),
+    # The races are as CSAN prints them; a case row next to them is no mapping.
+    ("csan", {"failure_kind": "data_race", "metadata": {"races": ["race"]}, "cases": [None]}, "stream-data-race"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "cases": [None], "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "stopped_early": False,
+        "violations": [{"op": "store", "kernel": "k", "location": ["kernel.py:27"]}]}}}, "out-of-bounds"),
     ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
         "status": "confirmed", "violation_records": 2, "violations": [None, {"op": "store", "location": 7}]}}},
      "out-of-bounds"),
@@ -1135,21 +1158,29 @@ def test_a_baseline_report_of_another_shape_excuses_nothing(tmp_path):
     assert _decide(tmp_path, "tilelens", bounds("candidate", [access]), bounds("baseline", [access, None]),
                    "t2") is False
 
-    def race(role, races):
-        return execution(report("csan", "FAIL", role=role, failure_kind="data_race", metadata={"races": races}),
-                         returncode=1)
+    def race(role, races, cases=()):
+        return execution(report("csan", "FAIL", role=role, failure_kind="data_race", metadata={"races": races},
+                                cases=list(cases)), returncode=1)
 
     assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race"]), "c1") is True
     assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race", None]), "c2") is False
+    assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race"], cases=[None]),
+                   "c3") is False
 
-    def mismatch(role, multiple):
+    def mismatch(role, *multiples):
         return execution(report("page_fault_guard", "FAIL", role=role, failure_kind="numerical_mismatch",
-                                cases=[_mismatch_case(peak_bound_multiple=multiple)]), returncode=1)
+                                cases=[_mismatch_case(peak_bound_multiple=multiple) for multiple in multiples]),
+                         returncode=1)
 
     assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 50.0),
                    "p1") is True
     assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 10 ** 350),
                    "p2") is False
+    # A metric that cannot be read counts also behind a case that is gross by itself.
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0),
+                   mismatch("baseline", 50.0, 10 ** 350), "p3") is False
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 50.0, 60.0),
+                   "p4") is True
 
 
 def test_a_tilelens_location_of_another_shape_is_kept_and_not_excused(tmp_path):

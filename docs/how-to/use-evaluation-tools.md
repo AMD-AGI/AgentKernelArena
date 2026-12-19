@@ -172,11 +172,14 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     finding without a place does not excuse a candidate finding that has
     one. A role that faults in one case and returns changed outputs in
     another has both findings of the page-fault guard, and a baseline that
-    only faults excuses the first alone. A fault the process printed is a
-    finding whatever its report holds. Next to a report that cannot be
-    used (a second report, a line that is no report, another lane's) it
-    is not excused: a process that ended at the fault leaves no report at
-    all.
+    only faults excuses the first alone. A run that faulted is no whole
+    run, so the changed outputs next to a fault are not excused, and in a
+    baseline they excuse nothing: a baseline that faults and changes
+    outputs excuses a candidate's fault and not its changed outputs. A
+    fault the process printed is a finding whatever its report holds. Next
+    to a report that cannot be used (a second report, a line that is no
+    report, another lane's) it is not excused: a process that ended at the
+    fault leaves no report at all.
   - **Never excused.** A finding its tool marks as not naming its defect: a
     rocJITsu report with no program counter, without the conflicting
     access (a baseline race on the same byte and lane may come from other
@@ -194,8 +197,8 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     no mapping, a location that is no list of strings) still gives its
     findings, and none of them is excused: what was skipped may say more
     than what was read. The same holds for a metric that cannot be read as
-    a number and for a report that names another lane. Such findings in a
-    baseline excuse nothing either.
+    a number, wherever in the report it stands, and for a report that
+    names another lane. Such findings in a baseline excuse nothing either.
   - **Not compared.** A run whose output the worker cut at its byte limit
     says what the beginning of that output said. A candidate's findings
     from such a run stand without a baseline rerun (`baseline_check`

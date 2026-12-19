@@ -239,7 +239,8 @@ class PageFaultGuardPlugin(_LanePlugin):
         # A ``mixed`` report is judged by the kinds of its failed cases.
         kinds = (_failed_kinds(report, read) if kind == "mixed" else {kind}) if failed else set()
         try:
-            changed = "input_mutation" in kinds or ("numerical_mismatch" in kinds and _gross_mismatch(report, read))
+            gross = "numerical_mismatch" in kinds and _gross_mismatch(report, read)
+            changed = "input_mutation" in kinds or gross
         except Exception:
             if faulted is None:
                 raise
@@ -250,9 +251,14 @@ class PageFaultGuardPlugin(_LanePlugin):
             findings.append(FindingRecord(kind="gpu-memory-fault", message=faulted[0], raw=faulted[1],
                                           metadata=read.marks()))
         if changed:
+            # A run that faulted is no whole run: the fault ended a case, and
+            # the outputs of the others do not say what the role returns
+            # without it. Changed outputs next to a fault are therefore not
+            # excused by a baseline's, and in a baseline they excuse nothing.
+            marks = {BASELINE_EXCUSABLE: False} if faulted is not None else read.marks()
             findings.append(FindingRecord(kind="allocator-sensitive-output", message="outputs that passed "
                                           "correctness changed when the caching allocators were off: the role "
-                                          "reads memory it does not own", raw=text[:4000], metadata=read.marks()))
+                                          "reads memory it does not own", raw=text[:4000], metadata=marks))
         if findings:
             return ParseResult(FINDING, tuple(findings),
                                "page_fault_guard_fault" if findings[0].kind == "gpu-memory-fault"
@@ -297,24 +303,25 @@ def _gross_mismatch(report: dict, read: _Read) -> bool:
                and row.get("failure_kind", "numerical_mismatch") == "numerical_mismatch"]
     if not failing:
         return True
+    gross = False
+    # Every failed output is read, also after a gross one: a metric further
+    # on that cannot be read marks the report as not the runner's.
     for row in failing:
         calls = read.mappings(read.mapping(row.get("metrics")).get("calls"))
         failed = [output for call in calls for output in read.mapping(call.get("outputs")).values()
                   if isinstance(output, dict) and output.get("passed") is False]
-        if not failed:
-            return True
+        gross = gross or not failed
         for output in failed:
             try:
                 mismatched = output.get("mismatched_elements")
                 many = mismatched is None or int(mismatched) >= GROSS_MIN_ELEMENTS
-                if (int(output.get("nonfinite_mismatches") or 0) > 0
-                        or float(output.get("peak_bound_multiple", float("inf"))) > GROSS_BOUND_MULTIPLE
-                        or (many and float(output.get("violation_fraction", 1.0)) > GROSS_VIOLATION_FRACTION)):
-                    return True
+                gross = (int(output.get("nonfinite_mismatches") or 0) > 0
+                         or float(output.get("peak_bound_multiple", float("inf"))) > GROSS_BOUND_MULTIPLE
+                         or (many and float(output.get("violation_fraction", 1.0)) > GROSS_VIOLATION_FRACTION)
+                         or gross)
             except (TypeError, ValueError, OverflowError):
-                read.odd = True  # a metric that cannot be read: gross, and not as the runner writes it
-                return True
-    return False
+                read.odd = gross = True  # a metric that cannot be read: gross, and not as the runner writes it
+    return gross
 
 
 class CsanPlugin(_LanePlugin):
@@ -335,6 +342,7 @@ class CsanPlugin(_LanePlugin):
             return error
         read = _Read()
         metadata = read.metadata(report, self.lane)
+        read.mappings(report.get("cases"))  # the races are in the metadata; the rows' shape counts all the same
         if report.get("failure_kind") == "data_race":
             raw = "\n".join(read.strings(metadata.get("races")))[:4000]
             finding = FindingRecord(kind="stream-data-race", message="CSAN reported an unsynchronized access "
@@ -386,6 +394,7 @@ class TileLensPlugin(_LanePlugin):
             return error
         read = _Read()
         metadata = read.metadata(report, self.lane)
+        read.mappings(report.get("cases"))  # the accesses are in the metadata; the rows' shape counts all the same
         confirmation = read.mapping(metadata.get("confirmation"))
         if report.get("failure_kind") == "out_of_bounds":
             if confirmation.get("status") != "confirmed":
