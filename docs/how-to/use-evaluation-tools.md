@@ -107,93 +107,113 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   finding: a fault, a sanitizer report, a race or hazard record, or an output
   far outside its bound with the allocator changed.
 - After a candidate finding the manager reruns the same tool on the task's
-  baseline. When the baseline reports every candidate finding, the finding is
-  recorded with `baseline_also_found: true` and does not block: the reference
-  implementation does the same thing. A finding that names a kernel or a
-  location (Waitcheck, rocJITsu, Volta, TileLens) needs a baseline finding
-  of its own with the same kind, kernel and site: a baseline finding excuses
-  one candidate finding. Each side's findings are counted once per site and
-  code object. A report repeated by another launch of one code object is the
-  same finding; the same site in two code objects that export the kernel is
-  two, so two such candidate code objects need the finding in two baseline
-  code objects.
-  A rocJITsu finding's site is the kind of
-  memory (with the wait counter of a register hazard) and the two accesses'
-  instructions with their offsets in the code object, which the replay
-  launcher reads from where the runtime loaded it. Its location also names
-  the workgroup, wave and lane and the LDS byte or register, and the wave on
-  the other side of the race when the report names it; these are not part
-  of the site. rocJITsu reports a race from whichever workgroup reached it
-  first, and that differs between two runs of one code object: three runs
-  of an unchanged FlyDSL baseline named workgroups 10, 46 and 2 for the
-  same hazard. The gate therefore identifies a race by its two
-  instructions, not by where or how often a run saw it: another report of
-  the same two instructions (another byte, lane or opposing wave) is the
-  same finding, also when only the candidate's run has it.
-  A report whose load address is unknown keeps its
-  absolute PCs, so its site matches a baseline finding only at the same
-  address; one with no program counter at all names no site and excuses nothing,
-  since a baseline race on the same byte and lane may come from other
-  instructions; nor does one that names the current access but not the
-  conflicting one.
-  A Waitcheck finding's site is the wait counter and the offsets of both
-  instructions, the one that uses a result and the one that produced it.
-  Its location is the using instruction alone, which several missing waits
-  share when one instruction uses several results. A diagnostic without the
-  producer's offset matches only at its location.
-  A candidate that changes a kernel moves its code: the baseline's own
-  hazards then lie at other offsets, use other registers, and may be in a
-  renamed kernel. A finding that names its instructions therefore also
-  matches by pattern: the hazard and the instructions involved, by name,
-  without operands, offsets or line numbers (`RAW vgpr lgkmcnt
-  v_mfma_scale_f32_32x32x64_f8f6f4<-ds_read_b64_tr_b8` for rocJITsu, the
-  wait counter and the two instructions for Waitcheck, the conflict and its
-  instructions for a Volta witness). A finding with no baseline finding at
-  its site is excused by a baseline finding of the same kind and pattern
-  that no candidate finding matched at its site, one for one: a candidate
-  with more findings of a pattern than the baseline added one. Volta lists
-  a witness per byte and pair of threads, so the candidate may also not have
-  more places of the pattern (pairs of instructions) than the baseline: two
-  witnesses between one pair of baseline instructions do not excuse a
-  conflict between another pair. Where the findings at one site both name
-  their instructions, the patterns must agree. A finding of another
-  pattern, or one that names no instruction (a rocJITsu report without its
-  trace rows, the position a Volta run stopped at), matches only at the
-  same site. A baseline list that Volta cut short excuses its listed
-  witnesses where they are, and nothing by pattern. This is a known limit
-  in both directions. A candidate that removes one of the baseline's
-  hazards and adds another between the same instructions is excused. One
-  that repeats the baseline's code (an unrolled loop, a second variant or
-  copy of the kernel) has more findings of the pattern than the baseline
-  and is blocked.
-  A Volta
-  location is its rule, VR1 to VR6, and its site: the instruction the run
-  stopped at (by its position in the kernel, not its text: a candidate
-  instruction at the same position that does the same thing to the same
-  register or offset matches a baseline abort there, a known limit), in
-  which wave, with what it did there (the register and lane of a pending
-  read, the LDS offset), or the witness, whose lines are counted from the
-  kernel's label so code added before the kernel does not move them. A
-  global address in either is named by its array and the offset into it,
-  since absolute addresses move with the allocation layout (one outside
-  every array is masked); each distinct conflict (its byte, both
-  instructions and the thread or asynchronous operation behind each access)
-  or epoch witness is a finding of its own, and so is a deadlock the run stopped at when Volta names
-  where the threads are blocked (a deadlock reported only as a count of
-  blocked threads leaves VR2 unverified, since any two such deadlocks would
-  match). A finding with neither kernel, location nor pattern (a page fault, an
-  allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
-  are relative to the role's directory, so a candidate that copies the
-  baseline reports the same location. The record's `baseline_check` lists the
-  baseline's findings (`findings`) and the candidate findings this excused
-  (`excused`), each with its kind, kernel, locations and pattern, and how
-  many of the excused findings matched by pattern (`excused_by_pattern`);
-  the run log names the excused kinds. Any other finding blocks, including
-  a race or out-of-bounds access of another kind or between other
-  instructions in a kernel whose baseline already has one.
-  On a task whose baseline has an unlocated finding (it faults with the
-  caching allocators off), that tool cannot block a candidate's finding of
-  the same kind; the other gates still apply.
+  baseline. When every candidate finding is also one of the baseline's, the
+  finding is recorded with `baseline_also_found: true` and does not block:
+  the reference implementation does the same thing. Any other finding
+  blocks, including a race or out-of-bounds access of another kind or
+  between other instructions in a kernel whose baseline already has one.
+  The comparison works on findings, not on report lines:
+
+  - **One finding per site.** A tool repeats a report: for another launch of
+    one code object, from another workgroup or lane, for another byte between
+    the same two instructions. Each side's reports are merged into one
+    finding per kind, kernel, site and code object. The same site in two
+    code objects that export the kernel is two findings.
+  - **One baseline finding excuses one candidate finding.** The manager
+    assigns baseline findings to candidate findings so that as many as
+    possible have one (a maximum matching, so the result does not depend on
+    the order of the reports). The candidate is excused only when every
+    finding has a baseline finding of its own. A candidate with more
+    findings than the baseline added one.
+  - **At the same site.** A candidate finding takes the baseline finding of
+    the same kind, kernel and site. Where both name their instructions, the
+    names must agree, since other code can lie at the same offsets of a
+    changed code object. Where only one does (a rocJITsu report without its
+    trace rows), the two must be in the same code object.
+  - **Where the code moved.** A candidate that changes a kernel moves its
+    code: the baseline's own hazards then lie at other offsets, use other
+    registers, and may be in a renamed kernel. A finding that names its
+    instructions therefore also takes a baseline finding of the same kind
+    and pattern in another code object. The pattern is the hazard and the
+    instructions involved, by name, without operands, offsets or line
+    numbers (`RAW vgpr lgkmcnt
+    v_mfma_scale_f32_32x32x64_f8f6f4<-ds_read_b64_tr_b8` for rocJITsu, the
+    wait counter and the two instructions for Waitcheck, the conflict and
+    its instructions for a Volta witness). Within one code object nothing
+    moved: a candidate that runs the baseline's own code object and reports
+    the hazard between another pair of the same instructions has a finding
+    the baseline's run lacks, and is blocked.
+  - **Without a place.** A finding with neither kernel, location nor pattern
+    (a page fault, an allocator-sensitive output, a CSAN race) takes a
+    baseline finding of its kind. Not the other way round: a baseline
+    finding without a place does not excuse a candidate finding that has
+    one.
+  - **Never excused.** A finding its tool marks as not naming its defect: a
+    rocJITsu report with no program counter or without the conflicting
+    access (a baseline race on the same byte and lane may come from other
+    instructions), and the witnesses of a Volta list that was cut short.
+
+  What a site is depends on the tool:
+
+  - **rocJITsu**: the kind of memory, the wait counter of a register hazard,
+    and the offsets of the two accesses in their code object, which the
+    replay launcher reads from where the runtime loaded it. The location
+    also names the workgroup, wave and lane, the LDS byte or register, the
+    wave on the other side of the race and the instructions' text; these
+    are not part of the site. rocJITsu reports a race from whichever
+    workgroup reached it first, and that differs between two runs of one
+    code object: three runs of an unchanged FlyDSL baseline named
+    workgroups 10, 46 and 2 for the same hazard. A report whose load
+    address is unknown keeps its absolute PCs, so it matches a baseline
+    finding only at the same address.
+  - **Waitcheck**: the wait counter and the offsets of both instructions,
+    the one that uses a result and the one that produced it. The location
+    is the using instruction alone, which several missing waits share when
+    one instruction uses several results. A diagnostic without the
+    producer's offset says `?` for it: at its site it matches only a
+    baseline diagnostic that lacks it too, for the same counter and using
+    instruction. A
+    diagnostic without its own offset is invalid: that kernel has no
+    verdict, and the gate records it as unverified.
+  - **Volta**: for a witness, its rule (VR1 to VR6) and the two instructions
+    with their lines, counted from the kernel's label so code added before
+    the kernel does not move them. The byte and the threads or asynchronous
+    operations are not part of the site: Volta lists a witness per byte and
+    pair of threads, and the witnesses between one pair of instructions are
+    one missing synchronization. A global address is named by its array and
+    the offset into it, since absolute addresses move with the allocation
+    layout (one outside every array is masked). For a run that stopped, the
+    site is the instruction it stopped at (by its position in the kernel),
+    in which wave, with what it did there (the register and lane of a
+    pending read, the LDS offset). A deadlock is a finding when Volta names
+    where the threads are blocked; one reported only as a count of blocked
+    threads leaves VR2 unverified, since any two such deadlocks would
+    match. A baseline list that Volta cut short excuses its listed
+    witnesses where they are, and nothing that moved, since what was cut
+    off is unknown.
+  - **TileLens**: the location, relative to the role's directory, so a
+    candidate that copies the baseline reports the same location.
+
+  Known limits, in both directions. A candidate that removes one of the
+  baseline's hazards and adds another between the same instructions in
+  changed code is excused. One that repeats the baseline's code (an unrolled
+  loop, a second variant or copy of the kernel) has more findings of the
+  pattern than the baseline and is blocked. Two findings that name no
+  instructions match at the same site also across code objects: a candidate
+  instruction at the position a baseline Volta run stopped at, doing the
+  same thing to the same register or offset, matches the baseline's abort.
+  On a task whose baseline has a finding without a place (it faults with
+  the caching allocators off), that tool cannot block a candidate's finding
+  of the same kind; the other gates still apply.
+
+  The record's `baseline_check` lists the baseline's findings (`findings`,
+  with their number in `distinct_findings`) and the candidate findings this
+  excused (`excused`, `excused_distinct`), each with its kind, kernel,
+  locations, site, pattern and code object. An excused finding that was not
+  matched at its site says how (`matched_by: pattern` or `kind`), and
+  `excused_by_pattern` counts those matched by pattern. Each list holds at
+  most 16 entries; the counts are of all findings. The run log names the
+  excused kinds.
 - Anything that is not a definite finding — an unsupported construct, a
   kernel TileLens cannot interpret, a tool error, a timeout, a capture that
   recorded nothing — is recorded as unverified (`policy_satisfied: false`) and

@@ -171,9 +171,8 @@ def test_rocjitsu_baseline_site_leaves_out_where_a_run_first_saw_the_race():
     second = parse_rocjitsu(stdout, "", 0, attested=True, report_text=again).findings[0]
     assert second.location.startswith("wg=(37,0,0),wave=2,lane=5,lds=636,against_wave=3,site=")
     assert first.location != second.location
-    # What the baseline comparison matches on is the two instructions and their offsets.
-    assert first.metadata[BASELINE_SITE] == second.metadata[BASELINE_SITE] == (
-        "lds,site=ds_read_b32 v1, v1 offset:508@0x11728<-ds_write_b32 v0, v1@0x1171c")
+    # What the baseline comparison matches on is the two accesses' offsets in their code object.
+    assert first.metadata[BASELINE_SITE] == second.metadata[BASELINE_SITE] == "lds,site=@0x11728<-@0x1171c"
     # And, for code that moved, the hazard between the two instructions by name.
     assert first.metadata[BASELINE_PATTERN] == second.metadata[BASELINE_PATTERN] == "RAW lds ds_read_b32<-ds_write_b32"
     assert second.metadata["workgroup"] == "37,0,0" and second.metadata["against_wave"] == "3"
@@ -193,8 +192,35 @@ def test_rocjitsu_pattern_names_a_load_into_lds_and_needs_both_instructions():
     # offsets) but no pattern: only the same offsets match it.
     register = parse_rocjitsu(_loaded(0x7F00000000), "", 0, attested=True,
                               report_text=_CURRENT_REGISTER_RACE).findings[0]
-    assert register.metadata[BASELINE_SITE] == "vgpr,counter=vmcnt,site=?@0x1020<-?@0x1000"
+    assert register.metadata[BASELINE_SITE] == "vgpr,counter=vmcnt,site=@0x1020<-@0x1000"
     assert BASELINE_PATTERN not in register.metadata
+    assert register.location.endswith(",site=?@0x1020<-?@0x1000")
+
+
+def test_rocjitsu_site_is_the_same_with_and_without_the_trace_rows():
+    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, ExecutionRecord
+    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.plugins.base import parsed_to_run_result
+    from src.eval_tools.plugins.parsers import in_code_object
+
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    # The same report with the disassembly rows of its two accesses cut off (a truncated trace).
+    bare = "\n".join(line for line in _CURRENT_LDS_RACE.splitlines()
+                     if "ds_read_b32" not in line and "ds_write_b32" not in line) + "\n"
+    assert bare != _CURRENT_LDS_RACE and "Current access" in bare
+
+    def findings(report: str, code_object: str):
+        parsed = in_code_object(parse_rocjitsu(stdout, "", 0, attested=True, report_text=report), code_object)
+        return parsed_to_run_result("rocjitsu", parsed, ExecutionRecord(command=("rocjitsu",), returncode=0)).findings
+
+    full, cut = findings(_CURRENT_LDS_RACE, "c" * 64), findings(bare, "c" * 64)
+    assert full[0].metadata[BASELINE_SITE] == cut[0].metadata[BASELINE_SITE]
+    assert BASELINE_PATTERN in full[0].metadata and BASELINE_PATTERN not in cut[0].metadata
+    assert full[0].metadata[BASELINE_OBJECT] == cut[0].metadata[BASELINE_OBJECT] == "c" * 64
+    # In one code object the two offsets say which accesses these are: the same race, either way round.
+    assert _baseline_reports_every(cut, full) and _baseline_reports_every(full, cut)
+    # In another code object other instructions can lie at these offsets.
+    assert not _baseline_reports_every(findings(bare, "d" * 64), full)
 
 
 def test_findings_are_marked_with_their_code_object():
@@ -402,9 +428,9 @@ def test_waitcheck_returns_structured_hazard():
     assert result.findings[0].kind == "wait-hazard-wait-counter"
     assert result.findings[0].kernel == "kernel"
     # A diagnostic that names neither the producer's offset nor its
-    # instructions has no site and no pattern: its location is its identity.
+    # instructions has no pattern, and a site that says so.
     assert "baseline_pattern" not in result.findings[0].metadata
-    assert "baseline_site" not in result.findings[0].metadata
+    assert result.findings[0].metadata["baseline_site"] == ".text+0x50<-?"
     assert result.findings[0].location == ".text+0x50"
     # The code object it was found in.
     assert result.findings[0].metadata["baseline_object"] == "a" * 64
@@ -412,6 +438,10 @@ def test_waitcheck_returns_structured_hazard():
     broken = parse_waitcheck_fixture(waitcheck_line(diagnostics=[{**diagnostic, "section_offset": None}],
                                                     passed=False))
     assert (broken.status, broken.reason_code) == (TOOL_ERROR, "waitcheck_diagnostic_invalid")
+    # Nor is one without an offset a hazard at the start of the section.
+    absent = {key: value for key, value in diagnostic.items() if key != "section_offset"}
+    absent = parse_waitcheck_fixture(waitcheck_line(diagnostics=[absent], passed=False))
+    assert (absent.status, absent.reason_code) == (TOOL_ERROR, "waitcheck_diagnostic_invalid")
 
 
 def test_waitcheck_hazard_pattern_names_the_two_instructions_without_operands():
@@ -440,12 +470,19 @@ def test_waitcheck_hazard_pattern_names_the_two_instructions_without_operands():
     assert both[0].location == both[1].location
     assert [item.metadata[BASELINE_SITE] for item in both] == [
         "counter 2 .text+0x12b0<-.text+0x106c", "counter 2 .text+0x12b0<-.text+0x1074"]
-    # Without the producer's offset the diagnostic names half of the missing wait: no site, and no pattern
-    # that would match it elsewhere.
+    # Without the producer's offset the diagnostic still says which counter and which instruction: it is not
+    # the finding of another counter at this offset, nor one whose producer is known.
     half = diagnostic(0x12B0, 122)
     del half["producer_section_offset"]
     half = parse_waitcheck_fixture(waitcheck_line(diagnostics=[half], passed=False)).findings[0]
-    assert BASELINE_SITE not in half.metadata and BASELINE_PATTERN not in half.metadata
+    assert half.metadata[BASELINE_SITE] == "counter 2 .text+0x12b0<-?"
+    assert half.metadata[BASELINE_PATTERN] == here.metadata[BASELINE_PATTERN]
+    other_counter = diagnostic(0x12B0, 122, counter=1)
+    del other_counter["producer_section_offset"]
+    other_counter = parse_waitcheck_fixture(waitcheck_line(diagnostics=[other_counter], passed=False)).findings[0]
+    assert other_counter.metadata[BASELINE_SITE] == "counter 1 .text+0x12b0<-?"
+    assert other_counter.location == half.location
+    assert len({item.metadata[BASELINE_SITE] for item in (here, half, other_counter)}) == 3
     # The tool's own record cannot set the pattern.
     forged = parse_waitcheck_fixture(waitcheck_line(
         diagnostics=[diagnostic(0x1200, 124, baseline_pattern="anything", producer_instruction="")],

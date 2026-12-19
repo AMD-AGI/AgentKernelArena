@@ -12,7 +12,7 @@ This topic summarizes the features available in each AgentKernelArena release. F
 ## Unreleased
 
 - The sanitizer gate no longer blocks a candidate for a hazard its task's
-  baseline has
+  baseline has, and compares findings one for one
   ([Gate and signal roles](../how-to/use-evaluation-tools.md#gate-and-signal-roles)).
   The comparison "does the baseline report the same finding" matched a
   rocJITsu finding on its whole location, which names the workgroup the race
@@ -20,18 +20,28 @@ This topic summarizes the features available in each AgentKernelArena release. F
   task whose baseline has a rocJITsu finding in a kernel of several
   workgroups, every candidate was blocked, the unchanged baseline included
   (found on `flydsl/attention/flash_attention_fwd/fp8_causal_gqa_h64_kv8_d128`).
-  The comparison now matches a rocJITsu finding on its two instructions and
-  their offsets, and a Waitcheck finding on both of its instructions, where
-  it used the one that reads the result alone. A candidate that changed the
-  kernel, so that the baseline's hazards lie at other offsets, is matched by
-  the hazard and the names of the instructions involved. Each baseline
-  finding excuses one candidate finding, counted per site and code object,
-  so a candidate with more findings of a pattern than the baseline, or with
-  a Volta conflict between another pair of instructions, is blocked. A
-  finding of another kind or between other instructions blocks as before.
-  The default tool images are rebuilt on first use (their label covers
-  `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>` is
-  used as it is, with a warning. The tools themselves are unchanged.
+  The new comparison:
+
+  - identifies a rocJITsu finding by the offsets of its two accesses, a
+    Waitcheck finding by both of its instructions (it used the one that
+    reads the result alone), and the Volta witnesses between one pair of
+    instructions as one finding;
+  - matches a candidate that changed the kernel, so that the baseline's
+    hazards lie at other offsets, by the hazard and the names of the
+    instructions involved;
+  - lets each baseline finding excuse one candidate finding, counted per
+    site and code object.
+
+  This is stricter than before in places. A candidate with more findings
+  than the baseline is blocked where the old rule compared sets of
+  locations: the same site in a second code object, a second missing wait at
+  one instruction, a Volta conflict between another pair of instructions. A
+  result whose candidate was excused through the baseline should be
+  evaluated again; a result without a gate finding is not affected.
+  `baseline_check` records the findings on both sides with what they were
+  matched on. The default tool images are rebuilt on first use (their label
+  covers `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>`
+  is used as it is, with a warning. The tools themselves are unchanged.
 
 - The Codex launcher asks for full access with two configuration overrides
   (`sandbox_mode="danger-full-access"`, `approval_policy="on-request"`) in place

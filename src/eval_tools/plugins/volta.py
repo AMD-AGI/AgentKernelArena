@@ -44,7 +44,7 @@ from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from ..contracts import (
     BASELINE_EXCUSABLE,
     BASELINE_PATTERN,
-    BASELINE_PLACE,
+    BASELINE_SITE,
     CapabilityCheck,
     CapabilityState,
     ToolCapability,
@@ -458,12 +458,13 @@ def _joined(prefix: str, texts: list[str], instructions: list[str]) -> str:
                             for index, text in enumerate(texts))
 
 
-def finding_place(location: str) -> str:
+def finding_site(location: str) -> str:
     """The instructions a witness lies between: its location without the byte and the threads.
 
     Volta lists a witness per byte and per pair of threads, so one pair of
-    instructions can have several. ``""`` for a location that names no
-    instruction.
+    instructions can have several: they are one defect in the code, the
+    missing synchronization between the two. ``""`` for a location that names
+    no instruction.
     """
     parts = _witness(location)
     return "" if parts is None else _joined(*parts)
@@ -486,23 +487,26 @@ def finding_pattern(location: str) -> str:
 
 
 def _comparison_keys(item: Verdict) -> dict[str, str]:
-    """``BASELINE_PATTERN`` and ``BASELINE_PLACE`` of a rejection whose witness names its instructions.
+    """``BASELINE_SITE`` and ``BASELINE_PATTERN`` of a rejection whose witness names its instructions.
 
-    One from a list Volta cut short has neither: the witnesses it left out
-    are not known, so it stands for no complete set of defects.
+    The site is the pair of instructions with their lines, so the witnesses
+    between one pair are one finding in the baseline comparison. A rejection
+    that names no instruction has neither and matches only at its location.
     """
     location = finding_location(item)
-    pattern = finding_pattern(location) if item.excusable else ""
-    return {BASELINE_PATTERN: pattern, BASELINE_PLACE: finding_place(location)} if pattern else {}
+    site, pattern = finding_site(location), finding_pattern(location)
+    return {**({BASELINE_SITE: site} if site else {}), **({BASELINE_PATTERN: pattern} if pattern else {})}
 
 
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
-    # The baseline comparison matches on kind, kernel and location, so the
-    # location names the defect, not just its rule: a baseline defect must not
-    # excuse a different one of the same rule in the candidate. Where the
+    # The baseline comparison matches on kind, kernel and site (the pair of
+    # instructions a witness lies between, or the location), so the location
+    # names the defect, not just its rule: a baseline defect must not excuse
+    # a different one of the same rule in the candidate. Where the
     # candidate's code moved it matches on the pattern (the same conflict
-    # between the same instructions), with no more witnesses and no more
-    # pairs of instructions (places) than the baseline has.
+    # between the same instructions), one baseline pair for each of its own.
+    # A witness from a list Volta cut short is marked: in a candidate it is
+    # never excused, and in a baseline it stands only where it is.
     rejected = [item for item in verdicts if item.status == "rejected"]
     if rejected:
         findings = tuple(
@@ -848,6 +852,6 @@ class VoltaPlugin:
 
 
 __all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "finding_pattern",
-           "finding_place", "judge", "judged_result",
+           "finding_site", "judge", "judged_result",
            "kernel_line", "read_log",
            "volta_engine"]

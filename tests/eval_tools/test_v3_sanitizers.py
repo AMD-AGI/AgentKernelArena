@@ -259,15 +259,16 @@ def _race(site: str, pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read", *
                    metadata=metadata)
 
 
-def _witness(place: str, byte: str, pattern: str = "VR1@conflict between `ds_write_b32` and `ds_read_b32`", *,
-             complete: bool = True) -> Finding:
-    """A Volta witness: its location is the pair of instructions (``place``) and the byte; it has no site of its own."""
-    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_PATTERN, BASELINE_PLACE
+def _witness(pair: str, byte: str, pattern: str = "VR1@conflict between `ds_write_b32` and `ds_read_b32`", *,
+             complete: bool = True, code_object: str = "") -> Finding:
+    """A Volta witness: its site is the pair of instructions, its location also names the byte."""
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
 
-    metadata = {"kernel": "k", **({BASELINE_PATTERN: pattern, BASELINE_PLACE: place} if complete
-                                  else {BASELINE_EXCUSABLE: False})}
+    metadata = {"kernel": "k", BASELINE_SITE: pair, BASELINE_PATTERN: pattern,
+                **({} if complete else {BASELINE_EXCUSABLE: False}),
+                **({BASELINE_OBJECT: code_object} if code_object else {})}
     return Finding(kind="volta-lds_race", severity=FindingSeverity.ERROR, message="conflict",
-                   locations=(f"{place} at {byte}",), metadata=metadata)
+                   locations=(f"{pair} at {byte}",), metadata=metadata)
 
 
 def test_a_baseline_race_first_seen_in_another_workgroup_is_the_same_race():
@@ -284,7 +285,7 @@ def test_a_baseline_race_first_seen_in_another_workgroup_is_the_same_race():
     assert not _baseline_reports_every(candidate + (_race("mfma@0x3000<-read@0x2c00", None),), baseline)
 
 
-def test_a_candidate_whose_code_moved_is_matched_by_pattern_and_count():
+def test_a_candidate_whose_code_moved_is_matched_by_pattern_one_for_one():
     from src.eval_tools.manager import _baseline_reports_every, _moved_findings
 
     baseline = (_race("mfma@0x2db0<-read@0x2b6c"), _race("mfma@0x2ef0<-read@0x2bd4"))
@@ -318,18 +319,24 @@ def test_a_candidate_whose_code_moved_is_matched_by_pattern_and_count():
 def test_a_baseline_finding_excuses_one_candidate_finding():
     from src.eval_tools.manager import _baseline_reports_every, _moved_findings
 
-    baseline = (_race("mfma@0x80<-read@0x60"),)
+    baseline = (_race("mfma@0x80<-read@0x60", code_object="b" * 64),)
     # Two results used by one instruction are two missing waits: one baseline finding does not cover both.
     assert not _baseline_reports_every((_race("mfma@0x90<-read@0x70"), _race("mfma@0x90<-read@0x78")), baseline)
     # The baseline's finding matched at its site is not there again for a moved one.
     assert not _baseline_reports_every((baseline[0], _race("mfma@0x90<-read@0x70")), baseline)
-    # At the baseline's site, but between other instructions: the site match needs the same pattern, and the
-    # baseline has no finding of this one.
+    # At the baseline's site, but between other instructions (other code lies there in a changed code
+    # object): the site match needs the same pattern, and the baseline has no finding of this one.
     other = _race("mfma@0x80<-read@0x60", "RAW vgpr lgkmcnt v_mfma<-buffer_load")
     assert not _baseline_reports_every((other,), baseline)
     assert not _baseline_reports_every((other, _race("mfma@0x90<-read@0x70")), baseline)
-    # A finding that names no instructions matches at its site whatever the baseline's pattern.
-    assert _moved_findings((_race("mfma@0x80<-read@0x60", None),), baseline) == ()
+    # A report that names no instructions (its trace rows are missing) is the baseline's finding at the same
+    # site of the same code object, and no one's in another code object: other code can lie there.
+    assert _moved_findings((_race("mfma@0x80<-read@0x60", None, code_object="b" * 64),), baseline) == ()
+    assert not _baseline_reports_every((_race("mfma@0x80<-read@0x60", None, code_object="c" * 64),), baseline)
+    assert not _baseline_reports_every((_race("mfma@0x80<-read@0x60", None),), baseline)
+    # The other way round: the baseline's report lacks them.
+    bare = (_race("mfma@0x80<-read@0x60", None, code_object="b" * 64),)
+    assert _baseline_reports_every(baseline, bare) and not _baseline_reports_every((other,), bare)
 
 
 def test_the_same_site_in_two_code_objects_is_two_findings():
@@ -348,6 +355,20 @@ def test_the_same_site_in_two_code_objects_is_two_findings():
     assert _baseline_reports_every(one, two)
 
 
+def test_within_one_code_object_nothing_moved():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_race("mfma@0x11728<-read@0x1171c", code_object="b" * 64),)
+    elsewhere = "mfma@0x11748<-read@0x1173c"
+    # The candidate runs the baseline's own code object and reports the hazard between another pair of the same
+    # instructions: that is not the baseline's finding at another offset, it is one the baseline's run lacks.
+    assert not _baseline_reports_every((_race(elsewhere, code_object="b" * 64),), baseline)
+    # In a changed code object the offsets differ because the code moved.
+    assert _moved_findings((_race(elsewhere, code_object="c" * 64),), baseline) == (_race(elsewhere, code_object="c" * 64),)
+    # Another workgroup at the baseline's own pair stays the baseline's.
+    assert _moved_findings((_race("mfma@0x11728<-read@0x1171c", code_object="b" * 64, where="wg=(7,0,0)"),), baseline) == ()
+
+
 def test_another_report_of_one_instruction_pair_is_the_same_race():
     from src.eval_tools.manager import _moved_findings
 
@@ -359,18 +380,28 @@ def test_another_report_of_one_instruction_pair_is_the_same_race():
     assert _moved_findings((baseline[0], again), baseline) == ()
 
 
-def test_witnesses_between_one_pair_of_instructions_do_not_pay_for_another_pair():
+def test_the_witnesses_between_one_pair_of_instructions_are_one_finding():
     from src.eval_tools.manager import _baseline_reports_every, _moved_findings
 
     baseline = (_witness("lines 348 and 352", "0x100"), _witness("lines 348 and 352", "0x101"))
-    # The kernel moved: the same two witnesses between the same instructions at other lines.
+    # The kernel moved: the same conflict between the same instructions at other lines.
     moved = (_witness("lines 360 and 364", "0x100"), _witness("lines 360 and 364", "0x101"))
-    assert _moved_findings(moved, baseline) == moved
-    # One witness kept, and a conflict between another pair of instructions of the same names: as many
-    # witnesses as the baseline, but two places where it has one.
+    assert _moved_findings(moved, baseline) == moved[:1]
+    # One pair kept, and a conflict between another pair of instructions of the same names: the baseline has
+    # one pair, however many bytes it lists for it.
     assert not _baseline_reports_every((baseline[0], _witness("lines 368 and 372", "0x100")), baseline)
-    # A third byte between the baseline's instructions is a witness the baseline does not have.
-    assert not _baseline_reports_every(baseline + (_witness("lines 348 and 352", "0x102"),), baseline)
+    assert not _baseline_reports_every(moved + (_witness("lines 368 and 372", "0x100"),), baseline)
+    # Another byte between the baseline's own instructions is the same missing synchronization.
+    assert _moved_findings(baseline + (_witness("lines 348 and 352", "0x102"),), baseline) == ()
+    # The pair in two candidate code objects, a byte each, where the baseline has it in one.
+    two = (_witness("lines 348 and 352", "0x100", code_object="c" * 64),
+           _witness("lines 348 and 352", "0x101", code_object="d" * 64))
+    assert not _baseline_reports_every(two, tuple(replace(item, metadata={**item.metadata, "baseline_object": "b" * 64})
+                                                  for item in baseline))
+    # Two baseline pairs of a pattern cover two candidate pairs, whatever each lists.
+    pairs = baseline + (_witness("lines 400 and 404", "0x200"),)
+    assert _baseline_reports_every((baseline[0], _witness("lines 420 and 424", "0x300"),
+                                    _witness("lines 420 and 424", "0x301")), pairs)
 
 
 def test_an_incomplete_baseline_list_excuses_only_what_it_lists():
@@ -378,15 +409,46 @@ def test_an_incomplete_baseline_list_excuses_only_what_it_lists():
 
     listed = _witness("lines 348 and 352", "0x100", complete=False)
     complete = _witness("lines 348 and 352", "0x100")
-    # The witness the baseline lists, at its location.
+    # The witness the baseline lists, at its site.
     assert _moved_findings((complete,), (listed,)) == ()
-    # The same conflict at other lines: the baseline's list was cut short, so it stands for no pattern.
-    assert not _baseline_reports_every((_witness("lines 360 and 364", "0x100"),), (listed,))
+    # The same conflict at other lines: the baseline's list was cut short, so it stands only where it is.
+    elsewhere = _witness("lines 360 and 364", "0x100")
+    assert not _baseline_reports_every((elsewhere,), (listed,))
+    # Whichever report of the pair comes first, a complete one next to an incomplete one adds nothing.
+    assert not _baseline_reports_every((elsewhere,), (complete, listed))
+    assert not _baseline_reports_every((elsewhere,), (listed, complete))
     # And the candidate's own incomplete list is never excused.
     assert not _baseline_reports_every((listed,), (complete,))
+    # A listed witness matched where it is leaves a complete finding of the pattern for a moved one.
+    other = _witness("lines 400 and 404", "0x200")
+    assert _moved_findings((complete, _witness("lines 420 and 424", "0x200")), (listed, other)) == (
+        _witness("lines 420 and 424", "0x200"),)
 
 
-def test_a_pattern_without_a_place_is_not_matched_by_kind_alone():
+def test_the_assignment_does_not_depend_on_the_order_of_the_reports():
+    from itertools import permutations
+
+    from src.eval_tools.manager import _baseline_reports_every
+
+    site = "mfma@0x80<-read@0x60"
+    # The report without instruction text can only be the baseline's finding in its own code object; the named
+    # one can be either. Tried in the wrong order, the first takes what the second needs.
+    baseline = (_race(site, code_object="b" * 64), _race(site, code_object="c" * 64))
+    candidate = (_race(site, code_object="d" * 64), _race(site, None, code_object="b" * 64))
+    assert all(_baseline_reports_every(ours, theirs)
+               for ours in permutations(candidate) for theirs in permutations(baseline))
+    # A finding at its own site and a moved one that could take the same baseline finding.
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64), _race("mfma@0x2ef0<-read@0x2bd4",
+                                                                                 code_object="b" * 64))
+    candidate = (_race("mfma@0x2d00<-read@0x2abc", code_object="c" * 64),
+                 _race("mfma@0x2db0<-read@0x2b6c", code_object="c" * 64))
+    assert all(_baseline_reports_every(ours, theirs)
+               for ours in permutations(candidate) for theirs in permutations(baseline))
+    assert not any(_baseline_reports_every(ours + (_race("mfma@0x2e00<-read@0x2b00", code_object="c" * 64),), theirs)
+                   for ours in permutations(candidate) for theirs in permutations(baseline))
+
+
+def test_a_finding_without_a_place_takes_a_baseline_finding_of_its_kind():
     from src.eval_tools.contracts import BASELINE_PATTERN
     from src.eval_tools.manager import _baseline_reports_every
 
@@ -397,6 +459,11 @@ def test_a_pattern_without_a_place_is_not_matched_by_kind_alone():
     baseline = (_race("mfma@0x2db0<-read@0x2b6c"),)
     # A finding with no kernel, location or pattern (a page fault) matches a baseline finding of its kind.
     assert _baseline_reports_every((unlocated(),), baseline)
+    # It takes that finding: the baseline's one finding does not also cover a copy of itself.
+    assert not _baseline_reports_every((baseline[0], unlocated()), baseline)
+    assert _baseline_reports_every((baseline[0], unlocated()), baseline + (unlocated(),))
+    # Not the other way round: a finding with a place needs one at its place.
+    assert not _baseline_reports_every(baseline, (unlocated(),))
     # One that names its instructions is matched on them.
     assert _baseline_reports_every((unlocated("RAW vgpr lgkmcnt v_mfma<-ds_read"),), baseline)
     assert not _baseline_reports_every((unlocated("RAW vgpr lgkmcnt v_mfma<-buffer_load"),), baseline)
@@ -426,8 +493,11 @@ def test_the_baseline_check_records_findings_excused_by_pattern(tmp_path, patter
     check = result.metadata["baseline_check"]
     assert report.decision.allowed is allowed and bool(result.metadata.get(BASELINE_ALSO_FOUND)) is allowed
     assert check.get("excused_by_pattern") == (1 if allowed else None)
-    assert check["findings"][0].get("pattern") == pattern
+    # The record names what the comparison matched on, once per finding.
+    assert check["distinct_findings"] == 1 and check["findings"][0].get("pattern") == pattern
+    assert check["findings"][0]["site"] == "vgpr,counter=lgkmcnt,site=mfma@0x2db0<-read@0x2b6c"
     if allowed:
+        assert check["excused_distinct"] == 1 and check["excused"][0]["matched_by"] == "pattern"
         assert check["excused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
 
 
@@ -809,6 +879,19 @@ def test_waitcheck_v3_aggregates_one_parse_per_kernel(tmp_path):
     assert found.finding == FindingStatus.FOUND and found.findings[0].kind == "wait-hazard-missing_wait"
     nothing = get_plugin("rocjitsu_waitcheck").parse(_waitcheck_artifacts(tmp_path / "none", []), execution())
     assert nothing.finding == FindingStatus.INCONCLUSIVE
+    # A diagnostic that does not say where it is cannot be compared with a baseline's: the kernel has no
+    # verdict (neither clean nor a finding at an invented offset), which the gate records as unverified.
+    unplaced = {key: value for key, value in hazard.items() if key != "section_offset"}
+    invalid = get_plugin("rocjitsu_waitcheck").parse(
+        _waitcheck_artifacts(tmp_path / "invalid", [_waitcheck_payload(sha, "k", [unplaced])]), execution())
+    assert invalid.finding == FindingStatus.INCONCLUSIVE and not invalid.findings
+    assert invalid.metadata["reason_code"] == "waitcheck_v3_partial"
+    assert "waitcheck_diagnostic_invalid" in invalid.summary
+    # Next to a kernel with a placed hazard, the finding stands.
+    mixed = get_plugin("rocjitsu_waitcheck").parse(
+        _waitcheck_artifacts(tmp_path / "mixed", [_waitcheck_payload(sha, "k", [unplaced]),
+                                                  _waitcheck_payload(sha, "k", [hazard])]), execution())
+    assert mixed.finding == FindingStatus.FOUND and len(mixed.findings) == 1
 
 
 def test_waitcheck_v3_accepts_one_analyzed_kernel_of_a_multi_kernel_code_object(tmp_path):

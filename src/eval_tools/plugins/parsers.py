@@ -166,14 +166,16 @@ def _loaded_code_objects(text: str) -> tuple[tuple[int, int, int], ...]:
                  for base, size, delta in _LOADED_RE.findall(text))
 
 
-def _race_site(fields: dict[str, str], raw: str, loaded: Sequence[tuple[int, int, int]] = ()) -> str:
-    """Where a report's two accesses are, stably across runs of the same code object.
+def _race_site(fields: dict[str, str], raw: str, loaded: Sequence[tuple[int, int, int]] = ()) -> tuple[str, str]:
+    """Where a report's two accesses are, stably across runs of the same code object: (site, offsets).
 
     PCs are absolute and move with the load address, so each access is named
     by its instruction and its offset in the code object it was loaded from
     (the replay launcher prints where each code object lies). Two copies of
     one instruction sequence stay apart. Without that, the PCs stay absolute:
-    such a site matches a baseline's only at the same address.
+    such a site matches a baseline's only at the same address. ``offsets`` is
+    the site without the instructions' text, which a report without its
+    trace rows lacks: the two offsets alone say which accesses these are.
     """
     def pc(name: str, pattern: re.Pattern[str]) -> Optional[int]:
         value = _int_field(fields, name)
@@ -184,17 +186,18 @@ def _race_site(fields: dict[str, str], raw: str, loaded: Sequence[tuple[int, int
     current, conflict = pc("consumer_pc", _CURRENT_PC_RE), pc("producer_pc", _CONFLICT_PC_RE)
     rows = {int(row.group(1), 16): " ".join(row.group(2).split()) for row in _TRACE_ROW_RE.finditer(raw)}
     if current is None:
-        return "?"
+        return "?", "?"
     pcs = [current] if conflict is None else [current, conflict]
     region = next((item for item in loaded if all(item[0] <= value < item[1] for value in pcs)), None)
 
     def where(value: int) -> str:
         return f"@{value - region[2]:#x}" if region is not None else f"@pc={value:#x}"
 
-    site = rows.get(current, "?") + where(current)
+    site, offsets = rows.get(current, "?") + where(current), where(current)
     if conflict is not None:
         site += f"<-{rows.get(conflict, '?')}{where(conflict)}"
-    return site
+        offsets += f"<-{where(conflict)}"
+    return site, offsets
 
 
 def _int_field(fields: dict[str, str], name: str) -> Optional[int]:
@@ -257,7 +260,7 @@ def parse_rocjitsu(
         memory = fields.get("type", "unknown")
         reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
         hazard = _RACE_KIND_RE.search(raw)
-        site = _race_site(fields, raw, loaded)
+        site, offsets = _race_site(fields, raw, loaded)
         # The wave on the other side of the race, when the report names it.
         against = (found.group(1) if (found := _CONFLICT_WAVE_RE.search(raw)) is not None else None)
         # Where the report saw the race: the workgroup, wave and lane, the byte
@@ -303,13 +306,14 @@ def parse_rocjitsu(
                     # write racing with the same read): it excuses nothing.
                     **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site else {
                         # The baseline comparison matches on the two accesses'
-                        # instructions and offsets (and the kind of memory and
-                        # wait counter). rocJITsu reports a race once, in the
-                        # workgroup, wave and lane that reached it first, and
-                        # which one that is differs from run to run of one
-                        # code object: they are not part of the defect.
+                        # offsets (and the kind of memory and wait counter).
+                        # rocJITsu reports a race once, in the workgroup, wave
+                        # and lane that reached it first, and which one that
+                        # is differs from run to run of one code object: they
+                        # are not part of the defect. Nor is the instructions'
+                        # text, which a report without its trace rows lacks.
                         BASELINE_SITE: memory.lower() + (f",counter={fields['counter']}" if fields.get("counter")
-                                                         else "") + f",site={site}",
+                                                         else "") + f",site={offsets}",
                         # The same hazard between the same instructions, for a
                         # candidate whose code lies at other offsets.
                         **({BASELINE_PATTERN: " ".join(part for part in (
@@ -485,21 +489,22 @@ def _json_payloads(text: str, prefix: str) -> list[object]:
 
 
 def _waitcheck_site(item: dict) -> dict[str, str]:
-    """``BASELINE_SITE`` and ``BASELINE_PATTERN`` of a diagnostic that names both ends of its missing wait.
+    """``BASELINE_SITE`` and ``BASELINE_PATTERN`` of a diagnostic (its ``section_offset`` is an integer).
 
     The site is the wait counter and the offsets of the instruction and of
     the one whose result it uses: two results used by one instruction are two
     missing waits, which the location (the using instruction alone) does not
-    tell apart. The pattern is the counter and the two instructions by name.
-    A diagnostic without the producer's offset has neither: it matches a
-    baseline finding only at its location.
+    tell apart. A diagnostic without the producer's offset says ``?`` for it,
+    and so matches only another that lacks it, for the same counter. The
+    pattern is the counter and the two instructions by name, for a diagnostic
+    that names both.
     """
-    offsets = [item.get("section_offset"), item.get("producer_section_offset")]
-    if any(isinstance(value, bool) or not isinstance(value, int) for value in offsets):
-        return {}
     section = item.get("section_name", ".text")
     counter = f"counter {item['counter']} " if item.get("counter") is not None else ""
-    found = {BASELINE_SITE: f"{counter}{section}+0x{offsets[0]:x}<-{section}+0x{offsets[1]:x}"}
+    producer = item.get("producer_section_offset")
+    known = isinstance(producer, int) and not isinstance(producer, bool)
+    found = {BASELINE_SITE: f"{counter}{section}+0x{item['section_offset']:x}<-"
+                            + (f"{section}+0x{producer:x}" if known else "?")}
     names = [instruction_name(item.get(key)) for key in ("instruction", "producer_instruction")]
     if all(names):
         found[BASELINE_PATTERN] = f"{counter}{names[0]}<-{names[1]}"
@@ -635,7 +640,8 @@ def parse_waitcheck(
                 attested=True,
             )
         code = str(item.get("code") or "unknown")
-        offset = item.get("section_offset", 0)
+        # Where the diagnostic is: without it, it names no place in the code.
+        offset = item.get("section_offset")
         if isinstance(offset, bool) or not isinstance(offset, int):
             return ParseResult(
                 TOOL_ERROR,

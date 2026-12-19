@@ -127,22 +127,22 @@ def test_a_witness_pattern_names_the_conflict_and_its_instructions_without_posit
         "VR1@WriteRead conflict at Global # between `global_store_dword` and `global_load_dword`")
 
 
-def test_a_witness_place_is_its_instructions_without_the_byte_and_the_threads():
-    from src.eval_tools.plugins.volta import finding_place
+def test_a_witness_site_is_its_instructions_without_the_byte_and_the_threads():
+    from src.eval_tools.plugins.volta import finding_site
 
     first = ("VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2` (async op 1) and "
              "`line 352: ds_read_b32 v0, v0` (async op 2)")
     # Another byte, other threads: the same pair of instructions.
-    assert finding_place(first) == finding_place(first.replace("0x100", "0x101").replace("async op 2", "t7")) == (
+    assert finding_site(first) == finding_site(first.replace("0x100", "0x101").replace("async op 2", "t7")) == (
         "VR1@WriteRead conflict at Shared # between `line 348: ds_write_b32 v1, v2` and `line 352: ds_read_b32 v0, v0`")
-    # Another line is another place.
-    assert finding_place(first.replace("line 352", "line 372")) != finding_place(first)
-    assert finding_place("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
+    # Another line is another site.
+    assert finding_site(first.replace("line 352", "line 372")) != finding_site(first)
+    assert finding_site("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
 
 
 def test_a_conflict_in_a_kernel_that_moved_matches_the_baseline_by_pattern():
-    from src.eval_tools.contracts import BASELINE_PATTERN
-    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings, _units
     from src.eval_tools.plugins.base import parsed_to_run_result
 
     def findings(conflicts: str):
@@ -152,32 +152,45 @@ def test_a_conflict_in_a_kernel_that_moved_matches_the_baseline_by_pattern():
     baseline = findings(_READ_AFTER_WRITE)
     assert baseline[0].metadata[BASELINE_PATTERN] == (
         "VR1@WriteRead conflict at Shared # between `ds_write_b32` and `ds_read_b32`")
+    assert baseline[0].metadata[BASELINE_SITE] == (
+        "VR1@WriteRead conflict at Shared # between `line 348: ds_write_b32 v1, v2` and "
+        "`line 352: ds_read_b32 v0, v0`")
     # The same conflict after the candidate changed the code before it: other
     # lines and registers, another LDS offset.
     moved = _READ_AFTER_WRITE.replace("line 348: ds_write_b32 v1, v2", "line 361: ds_write_b32 v7, v6").replace(
         "line 352: ds_read_b32 v0, v0", "line 367: ds_read_b32 v6, v6").replace("addr: 256", "addr: 512")
     assert findings(moved)[0].locations != baseline[0].locations
-    assert _baseline_reports_every(findings(moved), baseline)
-    # A second conflict of the pattern, which the baseline has once, is the candidate's own.
+    assert _moved_findings(findings(moved), baseline) == findings(moved)
+    # A second pair of instructions of the pattern, which the baseline has once, is the candidate's own.
     second = moved.replace("addr: 512", "addr: 768").replace("line 367", "line 380")
     assert len(findings(moved + second)) == 2 and not _baseline_reports_every(findings(moved + second), baseline)
     # So is a conflict between other instructions.
     other = moved.replace("ds_read_b32 v6, v6", "ds_read_b64 v6, v6")
     assert not _baseline_reports_every(findings(other), baseline)
-    # Two witnesses between the baseline's instructions (two bytes) do not pay for a conflict between another
-    # pair: the candidate keeps one of them and adds the other pair.
+    # Two witnesses between the baseline's instructions (two bytes) are one finding: they do not pay for a
+    # conflict between another pair, which the candidate adds next to the one it keeps.
     two_bytes = findings(_READ_AFTER_WRITE + _READ_AFTER_WRITE.replace("addr: 256", "addr: 257"))
+    assert len(two_bytes) == 2 and len(_units(two_bytes)) == 1
     added = _READ_AFTER_WRITE + _READ_AFTER_WRITE.replace("line 348", "line 368").replace("line 352", "line 372")
-    assert len(two_bytes) == len(findings(added)) == 2 and not _baseline_reports_every(findings(added), two_bytes)
-    # Both witnesses, moved together, are the baseline's.
+    assert len(findings(added)) == 2 and not _baseline_reports_every(findings(added), two_bytes)
+    # Nor do they pay for the pair moved twice.
+    twice = moved + moved.replace("line 361", "line 381").replace("line 367", "line 387")
+    assert not _baseline_reports_every(findings(twice), two_bytes)
+    # Both witnesses, moved together, are the baseline's; so is a third byte between its own instructions.
     both_moved = (moved + moved.replace("addr: 512", "addr: 513"))
     assert _baseline_reports_every(findings(both_moved), two_bytes)
+    third = _READ_AFTER_WRITE + _READ_AFTER_WRITE.replace("addr: 256", "addr: 258")
+    assert _moved_findings(findings(third), two_bytes) == ()
 
 
 def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_unexcusable():
-    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_PATTERN, BASELINE_SITE
     from src.eval_tools.manager import _baseline_reports_every
     from src.eval_tools.plugins.base import parsed_to_run_result
+
+    def findings(conflicts: str):
+        log, code = volta_log({"memory-conflict freedom": conflicts})
+        return parsed_to_run_result("volta", judged_result(judge(read_log(log, code, ())), "k"), execution()).findings
 
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (125 more)\n"})
     verdicts = judge(read_log(log, code, ()))
@@ -185,22 +198,28 @@ def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_u
     assert [item.status for item in verdicts if item.rule == "lds_race"] == ["rejected", "unchecked"]
     parsed = judged_result(verdicts, "k")
     assert [item.metadata.get(BASELINE_EXCUSABLE) for item in parsed.findings] == [False]
-    findings = parsed_to_run_result("volta", parsed, execution()).findings
+    cut = parsed_to_run_result("volta", parsed, execution()).findings
     # With the list incomplete, even a baseline listing the same conflict does not excuse it.
-    assert not _baseline_reports_every(findings, findings)
-    listed, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
-    listed = parsed_to_run_result("volta", judged_result(judge(read_log(listed, code, ())), "k"), execution()).findings
-    assert _baseline_reports_every(listed, findings) and not listed[0].metadata.get(BASELINE_EXCUSABLE) is False
-    # The incomplete list names no pattern or place: it excuses the listed conflict where it is, not one
-    # that moved.
-    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_PLACE
-    assert BASELINE_PATTERN not in findings[0].metadata and BASELINE_PLACE not in findings[0].metadata
-    assert BASELINE_PATTERN in listed[0].metadata and BASELINE_PLACE in listed[0].metadata
-    elsewhere, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE.replace("line 348", "line 361").replace(
-        "line 352", "line 367")})
-    elsewhere = parsed_to_run_result("volta", judged_result(judge(read_log(elsewhere, code, ())), "k"),
-                                     execution()).findings
-    assert not _baseline_reports_every(elsewhere, findings) and _baseline_reports_every(elsewhere, listed)
+    assert not _baseline_reports_every(cut, cut)
+    listed = findings(_READ_AFTER_WRITE)
+    assert BASELINE_EXCUSABLE not in listed[0].metadata and _baseline_reports_every(listed, cut)
+    # The listed witness says where it is and between which instructions, like a complete one: the incomplete
+    # list excuses that conflict where it is, not one that moved (what was cut off could be the moved one's).
+    assert cut[0].metadata[BASELINE_SITE] == listed[0].metadata[BASELINE_SITE]
+    assert cut[0].metadata[BASELINE_PATTERN] == listed[0].metadata[BASELINE_PATTERN]
+    elsewhere = findings(_READ_AFTER_WRITE.replace("line 348", "line 361").replace("line 352", "line 367"))
+    assert not _baseline_reports_every(elsewhere, cut) and _baseline_reports_every(elsewhere, listed)
+    # A conflict the cut list names stays matched where it is while another, between other instructions of a
+    # rule whose list is complete, moves.
+    other = ("VR1@WriteRead conflict at Shared 0x200 between `line 400: ds_write_b64 v1, v2` (async op 1) and "
+             "`line 404: ds_read_b64 v0, v0` (async op 2)")
+    from tests.eval_tools.test_v3_sanitizers import _witness
+    kept = _witness(listed[0].metadata[BASELINE_SITE], "0x100", listed[0].metadata[BASELINE_PATTERN])
+    partial = _witness(listed[0].metadata[BASELINE_SITE], "0x100", listed[0].metadata[BASELINE_PATTERN],
+                       complete=False)
+    whole = _witness("pair 400/404", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`")
+    moved = _witness("pair 420/424", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`")
+    assert other and _baseline_reports_every((kept, moved), (partial, whole))
     # A failure that names no witness would match any other one: unverified.
     bare, code = volta_log({"memory-conflict freedom": ""})
     assert statuses(bare, code)["lds_race"] == "unchecked"
