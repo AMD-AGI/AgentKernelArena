@@ -110,22 +110,37 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   baseline. When the baseline reports every candidate finding, the finding is
   recorded with `baseline_also_found: true` and does not block: the reference
   implementation does the same thing. A finding that names a kernel or a
-  location (Waitcheck, rocJITsu, Volta, TileLens) must match a baseline
-  finding in kind, kernel and site. A rocJITsu finding's site is the kind of
+  location (Waitcheck, rocJITsu, Volta, TileLens) needs a baseline finding
+  of its own with the same kind, kernel and site: a baseline finding excuses
+  one candidate finding. Each side's findings are counted once per site and
+  code object. A report repeated by another launch of one code object is the
+  same finding; the same site in two code objects that export the kernel is
+  two, so two such candidate code objects need the finding in two baseline
+  code objects.
+  A rocJITsu finding's site is the kind of
   memory (with the wait counter of a register hazard) and the two accesses'
   instructions with their offsets in the code object, which the replay
   launcher reads from where the runtime loaded it. Its location also names
   the workgroup, wave and lane and the LDS byte or register, and the wave on
   the other side of the race when the report names it; these are not part
-  of the site. rocJITsu reports a race once, from whichever workgroup
-  reached it first, and that differs between two runs of one code object:
-  three runs of an unchanged FlyDSL baseline named workgroups 10, 46 and 2
-  for the same hazard. A report whose load address is unknown keeps its
+  of the site. rocJITsu reports a race from whichever workgroup reached it
+  first, and that differs between two runs of one code object: three runs
+  of an unchanged FlyDSL baseline named workgroups 10, 46 and 2 for the
+  same hazard. The gate therefore identifies a race by its two
+  instructions, not by where or how often a run saw it: another report of
+  the same two instructions (another byte, lane or opposing wave) is the
+  same finding, also when only the candidate's run has it.
+  A report whose load address is unknown keeps its
   absolute PCs, so its site matches a baseline finding only at the same
   address; one with no program counter at all names no site and excuses nothing,
   since a baseline race on the same byte and lane may come from other
   instructions; nor does one that names the current access but not the
   conflicting one.
+  A Waitcheck finding's site is the wait counter and the offsets of both
+  instructions, the one that uses a result and the one that produced it.
+  Its location is the using instruction alone, which several missing waits
+  share when one instruction uses several results. A diagnostic without the
+  producer's offset matches only at its location.
   A candidate that changes a kernel moves its code: the baseline's own
   hazards then lie at other offsets, use other registers, and may be in a
   renamed kernel. A finding that names its instructions therefore also
@@ -133,16 +148,24 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   without operands, offsets or line numbers (`RAW vgpr lgkmcnt
   v_mfma_scale_f32_32x32x64_f8f6f4<-ds_read_b64_tr_b8` for rocJITsu, the
   wait counter and the two instructions for Waitcheck, the conflict and its
-  instructions for a Volta witness). It is excused when the baseline has
-  findings of the same kind and pattern, and at least as many distinct ones
-  as the candidate: a candidate with more of them added one. A finding of
-  another pattern, or one that names no instruction (a rocJITsu report
-  without its trace rows, the position a Volta run stopped at), matches
-  only at the same site. This is a known limit in both directions. A
-  candidate that removes one of the baseline's hazards and adds another
-  between the same instructions is excused. One that repeats the baseline's
-  code (an unrolled loop, a second variant of the kernel) has more findings
-  of the pattern than the baseline and is blocked.
+  instructions for a Volta witness). A finding with no baseline finding at
+  its site is excused by a baseline finding of the same kind and pattern
+  that no candidate finding matched at its site, one for one: a candidate
+  with more findings of a pattern than the baseline added one. Volta lists
+  a witness per byte and pair of threads, so the candidate may also not have
+  more places of the pattern (pairs of instructions) than the baseline: two
+  witnesses between one pair of baseline instructions do not excuse a
+  conflict between another pair. Where the findings at one site both name
+  their instructions, the patterns must agree. A finding of another
+  pattern, or one that names no instruction (a rocJITsu report without its
+  trace rows, the position a Volta run stopped at), matches only at the
+  same site. A baseline list that Volta cut short excuses its listed
+  witnesses where they are, and nothing by pattern. This is a known limit
+  in both directions. A candidate that removes one of the baseline's
+  hazards and adds another between the same instructions is excused. One
+  that repeats the baseline's code (an unrolled loop, a second variant or
+  copy of the kernel) has more findings of the pattern than the baseline
+  and is blocked.
   A Volta
   location is its rule, VR1 to VR6, and its site: the instruction the run
   stopped at (by its position in the kernel, not its text: a candidate
@@ -158,7 +181,7 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   or epoch witness is a finding of its own, and so is a deadlock the run stopped at when Volta names
   where the threads are blocked (a deadlock reported only as a count of
   blocked threads leaves VR2 unverified, since any two such deadlocks would
-  match). One with neither (a page fault, an
+  match). A finding with neither kernel, location nor pattern (a page fault, an
   allocator-sensitive output, a CSAN race) matches by kind. TileLens locations
   are relative to the role's directory, so a candidate that copies the
   baseline reports the same location. The record's `baseline_check` lists the

@@ -44,6 +44,7 @@ from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from ..contracts import (
     BASELINE_EXCUSABLE,
     BASELINE_PATTERN,
+    BASELINE_PLACE,
     CapabilityCheck,
     CapabilityState,
     ToolCapability,
@@ -65,7 +66,7 @@ from .base import (
     ready_check,
     sidecar_path,
 )
-from .parsers import instruction_name
+from .parsers import in_code_object, instruction_name
 
 ARRAY_ALIGNMENT = 1 << 32
 _CHECK = re.compile(r"^  (\S.*?) \([^()\n]*\)\s+(PASS|FAIL|UNKNOWN)\n((?: {6}.*\n)*)", re.MULTILINE)
@@ -430,9 +431,42 @@ def _with_kernel_lines(verdicts: tuple[Verdict, ...], start: int) -> tuple[Verdi
                  if item.site else item for item in verdicts)
 
 
-_WITNESS_INSTRUCTION = re.compile(r"`(?:line [+-]?\d+: )?([^`]*)`")
+_WITNESS_QUOTED = re.compile(r"`([^`]*)`")
+_WITNESS_LINE = re.compile(r"^line [+-]?\d+: ")
 _WITNESS_THREAD = re.compile(r" \((?:t\d+|async op \d+|generation \d+)\)")
-_WITNESS_NUMBER = re.compile(r"\b(?:a\d+\+)?(?:0x[0-9a-fA-F?]+|\d+)\b")
+# An address, an offset or a count: 0x100, a masked global (0x?), an array offset (a0+0x10), a barrier number.
+_WITNESS_NUMBER = re.compile(r"(?<![\w?])(?:a\d+\+)?(?:0x[0-9a-fA-F?]+|\d+)(?![\w?])")
+
+
+def _witness(location: str) -> tuple[str, list[str], list[str]] | None:
+    """A witness location as its rule, the text around its instructions and the instructions.
+
+    The text is without the byte and the threads behind the accesses (numbers
+    masked, thread tags removed). ``None`` for a location that names no
+    instruction (the position a run stopped at), or one cut inside an
+    instruction, which names it only in part.
+    """
+    rule, at, witness = location.partition("@")
+    pieces = _WITNESS_QUOTED.split(witness)   # text, instruction, text, instruction, ..., text
+    if not at or len(pieces) < 3 or location.count("`") % 2:
+        return None
+    return rule + at, [_WITNESS_NUMBER.sub("#", _WITNESS_THREAD.sub("", piece)) for piece in pieces[::2]], pieces[1::2]
+
+
+def _joined(prefix: str, texts: list[str], instructions: list[str]) -> str:
+    return prefix + "".join(text + (f"`{instructions[index]}`" if index < len(instructions) else "")
+                            for index, text in enumerate(texts))
+
+
+def finding_place(location: str) -> str:
+    """The instructions a witness lies between: its location without the byte and the threads.
+
+    Volta lists a witness per byte and per pair of threads, so one pair of
+    instructions can have several. ``""`` for a location that names no
+    instruction.
+    """
+    parts = _witness(location)
+    return "" if parts is None else _joined(*parts)
 
 
 def finding_pattern(location: str) -> str:
@@ -444,23 +478,31 @@ def finding_pattern(location: str) -> str:
     candidate whose kernel was laid out differently has the same pattern for
     the same conflict between the same instructions.
     """
-    rule, at, witness = location.partition("@")
-    pieces = _WITNESS_INSTRUCTION.split(witness)   # text, instruction, text, instruction, ..., text
-    names = [instruction_name(piece) for piece in pieces[1::2]]
-    # A location cut inside an instruction names it only in part.
-    if not at or not names or not all(names) or location.count("`") % 2:
+    parts = _witness(location)
+    if parts is None:
         return ""
-    texts = [_WITNESS_NUMBER.sub("#", _WITNESS_THREAD.sub("", piece)) for piece in pieces[::2]]
-    return rule + at + "".join(text + (f"`{names[index]}`" if index < len(names) else "")
-                               for index, text in enumerate(texts))
+    names = [instruction_name(_WITNESS_LINE.sub("", item)) for item in parts[2]]
+    return _joined(parts[0], parts[1], names) if all(names) else ""
+
+
+def _comparison_keys(item: Verdict) -> dict[str, str]:
+    """``BASELINE_PATTERN`` and ``BASELINE_PLACE`` of a rejection whose witness names its instructions.
+
+    One from a list Volta cut short has neither: the witnesses it left out
+    are not known, so it stands for no complete set of defects.
+    """
+    location = finding_location(item)
+    pattern = finding_pattern(location) if item.excusable else ""
+    return {BASELINE_PATTERN: pattern, BASELINE_PLACE: finding_place(location)} if pattern else {}
 
 
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
     # The baseline comparison matches on kind, kernel and location, so the
     # location names the defect, not just its rule: a baseline defect must not
     # excuse a different one of the same rule in the candidate. Where the
-    # candidate's code moved it matches on the pattern: the same conflict
-    # between the same instructions.
+    # candidate's code moved it matches on the pattern (the same conflict
+    # between the same instructions), with no more witnesses and no more
+    # pairs of instructions (places) than the baseline has.
     rejected = [item for item in verdicts if item.status == "rejected"]
     if rejected:
         findings = tuple(
@@ -468,8 +510,7 @@ def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
                           kernel=kernel, location=finding_location(item),
                           metadata={"rule": f"VR{item.number}", "detail": item.detail[:2000],
                                     **({} if item.excusable else {BASELINE_EXCUSABLE: False}),
-                                    **({BASELINE_PATTERN: pattern}
-                                       if (pattern := finding_pattern(finding_location(item))) else {})})
+                                    **_comparison_keys(item)})
             for item in rejected)
         return ParseResult(FINDING, findings, "volta_rejected", attested=True)
     unchecked = [item for item in verdicts if item.status == "unchecked"]
@@ -780,7 +821,7 @@ class VoltaPlugin:
             if result is None:
                 unverified.append(f"{entry['directory']} {problem}"[:600])
                 continue
-            parsed.append(result)
+            parsed.append(in_code_object(result, capsule.code_object.sha256))
             verified[entry["directory"]] = (key, extents)
         # A launch identical to an analysed one, at the same addresses, has
         # its verdict: it is covered, and its findings are not counted twice.
@@ -806,7 +847,7 @@ class VoltaPlugin:
         return parsed_to_run_result(self.name, result, execution, metadata=metadata)
 
 
-__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "finding_pattern", "judge",
-           "judged_result",
+__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "finding_pattern",
+           "finding_place", "judge", "judged_result",
            "kernel_line", "read_log",
            "volta_engine"]

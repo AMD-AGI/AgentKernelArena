@@ -20,14 +20,18 @@ This topic summarizes the features available in each AgentKernelArena release. F
   task whose baseline has a rocJITsu finding in a kernel of several
   workgroups, every candidate was blocked, the unchanged baseline included
   (found on `flydsl/attention/flash_attention_fwd/fp8_causal_gqa_h64_kv8_d128`).
-  The comparison now matches on the two instructions and their offsets. A
-  candidate that changed the kernel, so that the baseline's hazards lie at
-  other offsets, is matched by the hazard and the names of the instructions
-  involved, and may not have more findings of that pattern than the
-  baseline. This holds for rocJITsu, Waitcheck and Volta witnesses. A
+  The comparison now matches a rocJITsu finding on its two instructions and
+  their offsets, and a Waitcheck finding on both of its instructions, where
+  it used the one that reads the result alone. A candidate that changed the
+  kernel, so that the baseline's hazards lie at other offsets, is matched by
+  the hazard and the names of the instructions involved. Each baseline
+  finding excuses one candidate finding, counted per site and code object,
+  so a candidate with more findings of a pattern than the baseline, or with
+  a Volta conflict between another pair of instructions, is blocked. A
   finding of another kind or between other instructions blocks as before.
-  The tool images are rebuilt on first use (their label covers
-  `src/eval_tools`); the tools themselves are unchanged.
+  The default tool images are rebuilt on first use (their label covers
+  `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>` is
+  used as it is, with a warning. The tools themselves are unchanged.
 
 - The Codex launcher asks for full access with two configuration overrides
   (`sandbox_mode="danger-full-access"`, `approval_policy="on-request"`) in place

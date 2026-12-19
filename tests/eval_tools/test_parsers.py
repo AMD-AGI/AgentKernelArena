@@ -184,6 +184,9 @@ def test_rocjitsu_pattern_names_a_load_into_lds_and_needs_both_instructions():
     from src.eval_tools.plugins.parsers import instruction_name
 
     assert instruction_name("buffer_load_dwordx4 v178, s[16:19], s22 offen lds") == "buffer_load_dwordx4 lds"
+    # Wherever the modifier stands among the operands.
+    assert instruction_name("buffer_load_dwordx4 v178, s[16:19], s22 offen lds glc") == "buffer_load_dwordx4 lds"
+    assert instruction_name("buffer_load_dwordx4 v178, s[16:19], s22 offen") == "buffer_load_dwordx4"
     assert instruction_name("ds_read_b64_tr_b8 v[122:123], v102 offset:2048") == "ds_read_b64_tr_b8"
     assert instruction_name("?") == instruction_name("") == instruction_name(None) == ""
     # A register hazard whose trace rows are missing has a site (the two
@@ -194,14 +197,29 @@ def test_rocjitsu_pattern_names_a_load_into_lds_and_needs_both_instructions():
     assert BASELINE_PATTERN not in register.metadata
 
 
+def test_findings_are_marked_with_their_code_object():
+    from src.eval_tools.contracts import BASELINE_OBJECT
+    from src.eval_tools.plugins.parsers import in_code_object
+
+    result = parse_rocjitsu(_loaded(0x7F00000000), "", 0, attested=True, report_text=_CURRENT_REGISTER_RACE)
+    marked = in_code_object(result, "c" * 64)
+    assert [item.metadata[BASELINE_OBJECT] for item in marked.findings] == ["c" * 64]
+    assert marked.findings[0].location == result.findings[0].location
+    assert BASELINE_OBJECT not in result.findings[0].metadata and in_code_object(result, "") is result
+
+
 def test_rocjitsu_races_with_different_opposing_waves_are_apart():
     stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
     race = _CURRENT_LDS_RACE.partition("RACE ")[2]
     other = "RACE " + race.replace("wave 1.", "wave 2.")
     result = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE + other)
-    # The same instructions and byte racing with another wave is another race.
+    # The same instructions and byte racing with another wave is another report, with a location of its own.
     assert [item.location.split(",site=")[0] for item in result.findings] == [
         "wg=(0,0,0),wave=0,lane=0,lds=508,against_wave=1", "wg=(0,0,0),wave=0,lane=0,lds=508,against_wave=2"]
+    # For the baseline comparison both are the race between these two instructions: which wave, lane and
+    # byte a report names is what a run saw first, not another defect in the code.
+    from src.eval_tools.contracts import BASELINE_SITE
+    assert len({item.metadata[BASELINE_SITE] for item in result.findings}) == 1
 
 
 def test_rocjitsu_parses_a_register_wait_hazard():
@@ -383,12 +401,21 @@ def test_waitcheck_returns_structured_hazard():
     assert result.status == FINDING
     assert result.findings[0].kind == "wait-hazard-wait-counter"
     assert result.findings[0].kernel == "kernel"
-    # A diagnostic that does not name its instructions has no pattern.
+    # A diagnostic that names neither the producer's offset nor its
+    # instructions has no site and no pattern: its location is its identity.
     assert "baseline_pattern" not in result.findings[0].metadata
+    assert "baseline_site" not in result.findings[0].metadata
+    assert result.findings[0].location == ".text+0x50"
+    # The code object it was found in.
+    assert result.findings[0].metadata["baseline_object"] == "a" * 64
+    # An offset that is not a number is an invalid diagnostic, not a crash.
+    broken = parse_waitcheck_fixture(waitcheck_line(diagnostics=[{**diagnostic, "section_offset": None}],
+                                                    passed=False))
+    assert (broken.status, broken.reason_code) == (TOOL_ERROR, "waitcheck_diagnostic_invalid")
 
 
 def test_waitcheck_hazard_pattern_names_the_two_instructions_without_operands():
-    from src.eval_tools.contracts import BASELINE_PATTERN
+    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE
 
     def diagnostic(offset: int, register: int, **extra) -> dict:
         return {"code": "wait-counter", "kernel_name": "kernel", "kernel_entry": 64, "section_name": ".text",
@@ -404,6 +431,21 @@ def test_waitcheck_hazard_pattern_names_the_two_instructions_without_operands():
     assert here.location == ".text+0x12b0" and moved.location == ".text+0x1200"
     assert here.metadata[BASELINE_PATTERN] == moved.metadata[BASELINE_PATTERN] == (
         "counter 2 v_mfma_scale_f32_32x32x64_f8f6f4<-ds_read_b64_tr_b8")
+    # The site is both instructions: the one that uses the result and the one that produced it.
+    assert here.metadata[BASELINE_SITE] == "counter 2 .text+0x12b0<-.text+0x106c"
+    # Two results used by one instruction are two missing waits, at one location.
+    second = diagnostic(0x12B0, 124)
+    second["producer_section_offset"] += 8
+    both = parse_waitcheck_fixture(waitcheck_line(diagnostics=[diagnostic(0x12B0, 122), second], passed=False)).findings
+    assert both[0].location == both[1].location
+    assert [item.metadata[BASELINE_SITE] for item in both] == [
+        "counter 2 .text+0x12b0<-.text+0x106c", "counter 2 .text+0x12b0<-.text+0x1074"]
+    # Without the producer's offset the diagnostic names half of the missing wait: no site, and no pattern
+    # that would match it elsewhere.
+    half = diagnostic(0x12B0, 122)
+    del half["producer_section_offset"]
+    half = parse_waitcheck_fixture(waitcheck_line(diagnostics=[half], passed=False)).findings[0]
+    assert BASELINE_SITE not in half.metadata and BASELINE_PATTERN not in half.metadata
     # The tool's own record cannot set the pattern.
     forged = parse_waitcheck_fixture(waitcheck_line(
         diagnostics=[diagnostic(0x1200, 124, baseline_pattern="anything", producer_instruction="")],

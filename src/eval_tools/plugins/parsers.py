@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from typing import Iterable, Optional, Sequence
 
-from ..contracts import BASELINE_EXCUSABLE, BASELINE_PATTERN, BASELINE_SITE
+from ..contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
 from .base import FINDING, INCONCLUSIVE, PASS, TOOL_ERROR, FindingRecord, ParseResult
 
 
@@ -137,7 +138,19 @@ def instruction_name(text: object) -> str:
     words = str(text or "").replace(",", " ").split()
     if not words or words[0] == "?":
         return ""
-    return words[0] + (" lds" if len(words) > 1 and words[-1] == "lds" else "")
+    return words[0] + (" lds" if "lds" in words[1:] else "")
+
+
+def in_code_object(result: ParseResult, sha256: str) -> ParseResult:
+    """``result`` with each finding marked as found in the code object ``sha256`` (``BASELINE_OBJECT``).
+
+    Several code objects of one role can export a kernel of the same name; a
+    finding at the same site in each is a finding of its own.
+    """
+    if not sha256 or not result.findings:
+        return result
+    return replace(result, findings=tuple(replace(item, metadata={**dict(item.metadata), BASELINE_OBJECT: sha256})
+                                          for item in result.findings))
 
 
 def _race_pattern(site: str) -> str:
@@ -471,13 +484,26 @@ def _json_payloads(text: str, prefix: str) -> list[object]:
     return payloads
 
 
-def _waitcheck_pattern(item: dict) -> dict[str, str]:
-    """``BASELINE_PATTERN`` of a diagnostic that names the instruction and the one whose result it uses."""
-    names = [instruction_name(item.get(key)) for key in ("instruction", "producer_instruction")]
-    if not all(names):
+def _waitcheck_site(item: dict) -> dict[str, str]:
+    """``BASELINE_SITE`` and ``BASELINE_PATTERN`` of a diagnostic that names both ends of its missing wait.
+
+    The site is the wait counter and the offsets of the instruction and of
+    the one whose result it uses: two results used by one instruction are two
+    missing waits, which the location (the using instruction alone) does not
+    tell apart. The pattern is the counter and the two instructions by name.
+    A diagnostic without the producer's offset has neither: it matches a
+    baseline finding only at its location.
+    """
+    offsets = [item.get("section_offset"), item.get("producer_section_offset")]
+    if any(isinstance(value, bool) or not isinstance(value, int) for value in offsets):
         return {}
-    counter = item.get("counter")
-    return {BASELINE_PATTERN: (f"counter {counter} " if counter is not None else "") + f"{names[0]}<-{names[1]}"}
+    section = item.get("section_name", ".text")
+    counter = f"counter {item['counter']} " if item.get("counter") is not None else ""
+    found = {BASELINE_SITE: f"{counter}{section}+0x{offsets[0]:x}<-{section}+0x{offsets[1]:x}"}
+    names = [instruction_name(item.get(key)) for key in ("instruction", "producer_instruction")]
+    if all(names):
+        found[BASELINE_PATTERN] = f"{counter}{names[0]}<-{names[1]}"
+    return found
 
 
 def parse_waitcheck(
@@ -609,21 +635,29 @@ def parse_waitcheck(
                 attested=True,
             )
         code = str(item.get("code") or "unknown")
+        offset = item.get("section_offset", 0)
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            return ParseResult(
+                TOOL_ERROR,
+                reason_code="waitcheck_diagnostic_invalid",
+                details=json.dumps(item, sort_keys=True),
+                attested=True,
+            )
         findings.append(
             FindingRecord(
                 kind=f"wait-hazard-{code}",
                 message=str(item.get("message") or "Waitcheck reported an AMDGPU wait hazard"),
                 kernel=expected_kernel,
-                location=(
-                    f"{item.get('section_name', '.text')}+0x{int(item.get('section_offset', 0)):x}"
-                ),
+                location=f"{item.get('section_name', '.text')}+0x{offset:x}",
                 raw=json.dumps(item, sort_keys=True),
                 metadata={
                     **{key: value for key, value in item.items()
                        if key not in {"message", "kernel_name", BASELINE_PATTERN, BASELINE_SITE}},
-                    # The same missing wait between the same instructions, for
-                    # a candidate whose code lies at other offsets.
-                    **_waitcheck_pattern(item),
+                    # Which missing wait this is (both instructions), and the
+                    # same one between the same instructions for a candidate
+                    # whose code lies at other offsets.
+                    **_waitcheck_site(item),
+                    BASELINE_OBJECT: expected_sha256,
                 },
             )
         )

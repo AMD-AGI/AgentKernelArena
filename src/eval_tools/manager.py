@@ -12,7 +12,9 @@ from typing import Any, Mapping
 from .config import EvalToolsConfig, RUNTIME_OPTION_KEYS, build_evaluation_plan
 from .contracts import (
     BASELINE_EXCUSABLE,
+    BASELINE_OBJECT,
     BASELINE_PATTERN,
+    BASELINE_PLACE,
     BASELINE_SITE,
     CapabilityCheck,
     CapabilityState,
@@ -61,39 +63,89 @@ def _finding_pattern(finding: Any) -> tuple[str, str] | None:
     return (finding.kind, str(pattern)) if pattern else None
 
 
+def _finding_unit(finding: Any) -> tuple:
+    """One finding of a side: its signature in its code object.
+
+    Reports of one site in one code object are one finding however often a
+    tool repeats them (another launch, another workgroup). The same site in
+    two code objects is two.
+    """
+    return (*_finding_signature(finding), (finding.metadata or {}).get(BASELINE_OBJECT))
+
+
+def _finding_place(finding: Any) -> tuple:
+    """The instructions a finding lies between, in its kernel and code object (``BASELINE_PLACE``, or its site)."""
+    kind, kernel, site = _finding_signature(finding)
+    metadata = finding.metadata or {}
+    place = metadata.get(BASELINE_PLACE)
+    return kernel, metadata.get(BASELINE_OBJECT), (str(place),) if place else site
+
+
 def _moved_findings(candidate: tuple, baseline: tuple) -> tuple | None:
     """The candidate findings the baseline has elsewhere in its code, or ``None`` when it lacks one.
 
-    A finding with a kernel or a location must match a baseline finding in
-    kind, kernel and site. One that does not, because the candidate's code is
-    laid out differently (other offsets and registers, a renamed kernel),
-    matches by pattern: the baseline has findings of the same kind between
-    the same instructions, and at least as many distinct ones of that pattern
-    as the candidate. A finding with neither kernel nor location (a page
-    fault, a CSAN race) matches a baseline finding of the same kind. One its
-    tool marks ``BASELINE_EXCUSABLE: False`` (its location does not name the
-    defect) is never excused.
+    Each side's findings are counted once per site and code object. Every
+    candidate finding needs a baseline finding of its own:
+
+    - One with the same kind, kernel and site (and, where both name their
+      instructions, the same pattern). A baseline finding excuses one
+      candidate finding, so the same site in two candidate code objects needs
+      it in two baseline code objects.
+    - Failing that, because the candidate's code is laid out differently
+      (other offsets and registers, a renamed kernel), one of the same kind
+      and pattern that no candidate finding matched at its site. The
+      candidate may also not have more places of that pattern (pairs of
+      instructions) than the baseline. A finding without a pattern is not
+      excused this way, and a baseline finding marked
+      ``BASELINE_EXCUSABLE: False`` (an incomplete list) excuses none.
+
+    A finding with neither kernel, location nor pattern (a page fault, a CSAN
+    race) matches a baseline finding of the same kind. A candidate finding
+    its tool marks ``BASELINE_EXCUSABLE: False`` (its location does not name
+    the defect) is never excused.
     """
-    signatures = {_finding_signature(item) for item in baseline}
     kinds = {item.kind for item in baseline}
-    moved = []
+    free: dict[tuple, dict[tuple, Any]] = {}
+    for item in baseline:
+        free.setdefault(_finding_signature(item), {}).setdefault(_finding_unit(item), item)
+    units: dict[tuple, Any] = {}
     for item in candidate:
         if (item.metadata or {}).get(BASELINE_EXCUSABLE) is False:
             return None
+        units.setdefault(_finding_unit(item), item)
+    moved = []
+    for item in units.values():
         signature = _finding_signature(item)
         kind, kernel, site = signature
-        if kernel is None and not site:
+        pattern = _finding_pattern(item)
+        if kernel is None and not site and pattern is None:
             if kind not in kinds:
                 return None
-        elif signature not in signatures:
-            if _finding_pattern(item) is None:
-                return None
+            continue
+        same = free.get(signature, {})
+        match = next((unit for unit, found in same.items()
+                      if pattern is None or _finding_pattern(found) in (None, pattern)), None)
+        if match is not None:
+            del same[match]
+        elif pattern is None:
+            return None
+        else:
             moved.append(item)
-    for pattern in {_finding_pattern(item) for item in moved}:
-        # Every distinct finding of the pattern counts, on both sides: a
-        # candidate with more of them than the baseline added one.
-        if len({_finding_signature(item) for item in candidate if _finding_pattern(item) == pattern}) \
-                > len({_finding_signature(item) for item in baseline if _finding_pattern(item) == pattern}):
+
+    def complete(group: tuple, items) -> list:
+        return [item for item in items
+                if _finding_pattern(item) == group and (item.metadata or {}).get(BASELINE_EXCUSABLE) is not False]
+
+    left = [item for same in free.values() for item in same.values()]
+    for group in {_finding_pattern(item) for item in moved}:
+        # Each moved finding takes a baseline finding of the pattern that no
+        # candidate finding matched at its site.
+        if len(complete(group, moved)) > len(complete(group, left)):
+            return None
+        # Several witnesses between one pair of baseline instructions do not
+        # pay for a conflict between another pair.
+        if len({_finding_place(item) for item in complete(group, candidate)}) \
+                > len({_finding_place(item) for item in complete(group, baseline)}):
             return None
     return tuple(moved)
 

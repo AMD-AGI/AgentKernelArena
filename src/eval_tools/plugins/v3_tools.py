@@ -50,7 +50,7 @@ from .base import (
     ready_check,
     sidecar_path,
 )
-from .parsers import parse_rocjitsu, parse_waitcheck, rocjitsu_dispatch_kernels
+from .parsers import in_code_object, parse_rocjitsu, parse_waitcheck, rocjitsu_dispatch_kernels
 
 V3_ENTRYPOINT = "/opt/aka-eval-tools/src/eval_tools/adapters/aka_v3_entrypoint.py"
 SUPPORTED_ARCH = "gfx950"
@@ -487,8 +487,8 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
         # Only reports of the capsule's kernel count: the replay launcher's
         # own HIP calls can dispatch ROCm helpers (a fill), which rocJITsu
         # instruments too.
-        result = parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report,
-                                only_kernel=kernel)
+        result = in_code_object(parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report,
+                                               only_kernel=kernel), capsule.code_object.sha256)
         everything = parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report)
         helpers.extend(f"{entry['directory']} {item.kernel}: {item.kind} {item.location}"
                        for item in everything.findings if item.kernel != kernel)

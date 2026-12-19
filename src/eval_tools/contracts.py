@@ -523,16 +523,28 @@ class ExecutionRecord:
 # A finding metadata key: ``False`` when the finding's location does not name
 # its defect, so no baseline finding excuses it.
 BASELINE_EXCUSABLE = "baseline_excusable"
-# Finding metadata keys for the baseline comparison. ``BASELINE_SITE``: where
-# the defect is in the code, for a tool whose location also carries what
-# differs between two runs of the same code (the workgroup a race was first
-# seen in); the comparison then matches on it instead of the location.
+# Finding metadata keys for the baseline comparison (see
+# ``manager._moved_findings``).
+# ``BASELINE_SITE``: what makes two findings the same one, for a tool whose
+# location also carries what differs between two runs of the same code (the
+# workgroup a race was first seen in) or leaves out part of the defect (the
+# instruction whose result is used). The comparison matches on it in place of
+# the location.
 # ``BASELINE_PATTERN``: what the defect is without where it is (its hazard and
 # the instructions involved, without operands or offsets), for a finding that
 # names its instructions; it matches a baseline finding of the same kind and
 # pattern when the code moved.
+# ``BASELINE_PLACE``: the instructions a finding lies between, for a tool that
+# reports several findings between one pair of instructions (a witness per
+# byte and thread): a candidate may not have more such places of a pattern
+# than the baseline. Without it the site is the place.
+# ``BASELINE_OBJECT``: the code object the finding is in (its SHA-256). A
+# finding at the same site in two code objects counts twice on its side, so
+# two candidate code objects do not share one baseline finding.
 BASELINE_SITE = "baseline_site"
 BASELINE_PATTERN = "baseline_pattern"
+BASELINE_PLACE = "baseline_place"
+BASELINE_OBJECT = "baseline_object"
 
 
 @dataclass(frozen=True)
@@ -841,7 +853,9 @@ class ToolPlugin(Protocol):
 __all__ = [
     "ArtifactKind",
     "BASELINE_EXCUSABLE",
+    "BASELINE_OBJECT",
     "BASELINE_PATTERN",
+    "BASELINE_PLACE",
     "BASELINE_SITE",
     "CapabilityCheck",
     "CapabilityState",
