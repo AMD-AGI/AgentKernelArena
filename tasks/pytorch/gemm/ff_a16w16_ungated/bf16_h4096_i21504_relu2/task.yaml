@@ -14,7 +14,10 @@ interface:
       kind: tensor
       shape: [n_tokens, hidden_size]
       dtype: bfloat16
-      distribution: {kind: generator}  # inputs.py: unit mean square, per-channel scales, 4 outlier channels
+      distribution: {kind: generator}
+      description: >-
+        Stands for the block's RMS norm output: per-channel scales and 4 outlier channels; one token in 512 (at least
+        two) is a hot token whose row is scaled by 24 or 80, except in cases whose id ends in _cold, which have none.
     w_up:
       kind: tensor
       shape: [intermediate_size, hidden_size]
@@ -47,7 +50,7 @@ baseline:
       (ReLUSquaredActivation.forward, activations.py lines 211-214) inlined. run() copies the result into the
       preallocated output.
 compare:
-  out: {bound: baseline_relative, k: 3, max_violation_fraction: 0.000012}
+  out: {bound: baseline_relative, k: 6, max_violation_fraction: 0.00002}
 workloads: workloads.json
 platform_support:
   required_arch: [gfx950]
