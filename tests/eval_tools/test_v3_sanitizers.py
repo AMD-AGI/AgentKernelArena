@@ -1039,8 +1039,14 @@ def test_page_fault_guard_does_not_excuse_a_fault_next_to_a_report_it_cannot_use
     assert marked(execution(line + "\n" + line, stderr=FAULT_LINE, returncode=1))
     assert marked(execution(PREFIX + "{", stderr=FAULT_LINE, returncode=1))
     assert marked(execution(line.replace('"sanitize"', '"correctness"'), stderr=FAULT_LINE, returncode=1))
+    # A report of another lane, or one with an entry of another shape.
+    assert marked(execution(line.replace('"lane": "page_fault_guard"', '"lane": "bounds"'), stderr=FAULT_LINE,
+                            returncode=1))
+    assert marked(execution(report("page_fault_guard", "FAIL", failure_kind="execution_error", cases=[None]),
+                            stderr=FAULT_LINE, returncode=1))
+    assert not marked(execution(line, stderr=FAULT_LINE, returncode=1))
     # So does a report whose reading fails.
-    monkeypatch.setattr(v3_lanes, "_failure_text", lambda report: 1 / 0)
+    monkeypatch.setattr(v3_lanes, "_failure_text", lambda report, read=None: 1 / 0)
     assert marked(execution(line, stderr=FAULT_LINE, returncode=1))
     with pytest.raises(ZeroDivisionError):  # without a fault there is nothing to keep
         _parse("page_fault_guard", tmp_path, execution(line, returncode=1))
@@ -1058,9 +1064,23 @@ def test_page_fault_guard_does_not_excuse_a_fault_next_to_a_report_it_cannot_use
 
     # A baseline that faults excuses a candidate that only faults, not one whose report cannot be used.
     assert decide(faulted, "same")[0] is True
-    allowed, check = decide(execution(line + "\n" + line, stderr=FAULT_LINE, returncode=1), "second")
-    assert allowed is False
-    assert check["unexcused"] == [{"kind": "gpu-memory-fault", "complete": False, "reason": "not_excusable"}]
+    for name, stdout in (("second", line + "\n" + line),
+                         ("lane", line.replace('"lane": "page_fault_guard"', '"lane": "bounds"'))):
+        allowed, check = decide(execution(stdout, stderr=FAULT_LINE, returncode=1), name)
+        assert allowed is False
+        assert check["unexcused"] == [{"kind": "gpu-memory-fault", "complete": False, "reason": "not_excusable"}]
+
+
+def test_page_fault_guard_keeps_a_fault_that_only_the_decoded_report_names(tmp_path):
+    # The fault stands in the report's reason alone, and a metric next to it cannot be read as a number.
+    case = _mismatch_case(peak_bound_multiple=10 ** 350)
+    stdout = report("page_fault_guard", "FAIL", failure_kind="numerical_mismatch", cases=[case],
+                    reason="CUDA error: an illegal memory access was encountered")
+    stdout = stdout.replace("illegal memory", "illegal\\u0020memory")
+    assert aka_v3.fault_excerpt(stdout) is None and "e+" not in stdout
+    result = _parse("page_fault_guard", tmp_path, execution(stdout, returncode=1))
+    assert result.finding == FindingStatus.FOUND
+    assert [item.kind for item in result.findings] == ["gpu-memory-fault", "allocator-sensitive-output"]
 
 
 @pytest.mark.parametrize("tool,fields,kind", [
@@ -1071,12 +1091,36 @@ def test_page_fault_guard_does_not_excuse_a_fault_next_to_a_report_it_cannot_use
      "out-of-bounds"),
     ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
         "status": "confirmed", "violation_records": 1, "violations": {"op": "store"}}}}, "out-of-bounds"),
+    # The count agrees with the access records that are left once the other entry is skipped.
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "violations": [{"op": "store", "kernel": "k"}, None]}}},
+     "out-of-bounds"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "violations": [{"op": "store", "kernel": ["k"]}]}}},
+     "out-of-bounds"),
 ])
 def test_a_finding_report_with_entries_of_another_shape_is_still_a_finding(tmp_path, tool, fields, kind):
+    # What a judge skipped it does not take for absent: the report may say more than was read, so its
+    # findings are not excused by a baseline's.
     result = _parse(tool, tmp_path, execution(report(tool, "FAIL", reason="x", **fields), returncode=1))
     assert result.finding == FindingStatus.FOUND and {item.kind for item in result.findings} == {kind}
-    if tool == "tilelens":  # an entry that is no access record leaves the list not whole
-        assert all(item.metadata.get(BASELINE_EXCUSABLE) is False for item in result.findings)
+    assert all(item.metadata.get(BASELINE_EXCUSABLE) is False for item in result.findings)
+
+
+def test_a_tilelens_location_of_another_shape_is_kept_and_not_excused(tmp_path):
+    def found(location):
+        confirmation = {"status": "confirmed", "violation_records": 1,
+                        "violations": [{"op": "store", "kernel": "k", "location": location}]}
+        result = _parse("tilelens", tmp_path, execution(report(
+            "tilelens", "FAIL", failure_kind="out_of_bounds", reason="x",
+            metadata={"confirmation": confirmation}), returncode=1))
+        return result.findings[0]
+
+    whole = found(["kernel.py:27 run: store"])
+    assert "kernel.py:27 run: store" in whole.locations[0] and BASELINE_EXCUSABLE not in whole.metadata
+    for location in ({"kernel.py:27": None}, "kernel.py:27", ["kernel.py:27", 3]):
+        finding = found(location)
+        assert "kernel.py:27" in finding.locations[0] and finding.metadata[BASELINE_EXCUSABLE] is False
 
 
 class CutRuntime(EchoRuntime):

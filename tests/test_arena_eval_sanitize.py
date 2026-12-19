@@ -346,6 +346,11 @@ def test_a_tilelens_finding_is_confirmed_only_by_a_concrete_violation(monkeypatc
     assert confirmation["status"] == status and confirmation["violation_count"] == count
 
 
+class _Unprintable:
+    def __str__(self):
+        raise RuntimeError("no text")
+
+
 @pytest.mark.parametrize("ending,stopped,status", [
     (None, False, "FAIL"),
     (sanitize._BoundsStop("atomic_cas"), True, "FAIL"),
@@ -353,6 +358,8 @@ def test_a_tilelens_finding_is_confirmed_only_by_a_concrete_violation(monkeypatc
     (RuntimeError("interpreter: _BoundsStop('atomic_cas')"), True, "FAIL"),
     # An exit the role asked for: the accesses seen before it are still reported.
     (SystemExit(1), True, "FAIL"),
+    # Also when what it exits with cannot be printed.
+    (SystemExit(_Unprintable()), True, "FAIL"),
 ])
 def test_a_bounds_run_that_did_not_finish_says_so(monkeypatch, ending, stopped, status):
     class Implementation:

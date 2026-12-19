@@ -488,7 +488,10 @@ def bounds(contract, role: str) -> dict:
         # asked for): the stray accesses listed so far are those of a run
         # that did not finish, and they are still reported.
         state["stopped_early"] = True
-        error = f"{type(exc).__name__}: {exc}"[:2000]
+        try:
+            error = f"{type(exc).__name__}: {exc}"[:2000]
+        except (Exception, SystemExit):  # an exit whose payload cannot be printed
+            error = type(exc).__name__
     finally:
         unpatch()
     if check is not None:

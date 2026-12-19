@@ -174,8 +174,9 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     another has both findings of the page-fault guard, and a baseline that
     only faults excuses the first alone. A fault the process printed is a
     finding whatever its report holds. Next to a report that cannot be
-    used (a second report, a line that is no report) it is not excused:
-    a process that ended at the fault leaves no report at all.
+    used (a second report, a line that is no report, another lane's) it
+    is not excused: a process that ended at the fault leaves no report at
+    all.
   - **Never excused.** A finding its tool marks as not naming its defect: a
     rocJITsu report with no program counter, without the conflicting
     access (a baseline race on the same byte and lane may come from other
@@ -186,6 +187,12 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     its site in its own code object, and nothing in changed code. Reports
     of one site that name different instructions match nothing, on either
     side.
+  - **A report of another shape.** The page-fault guard, CSAN and TileLens
+    read the report the task's runner prints. A report with an entry that
+    is not as the runner writes it (a case row or access record that is
+    no mapping, a location that is no list of strings) still gives its
+    findings, and none of them is excused: what was skipped may say more
+    than what was read.
   - **Not compared.** A run whose output the worker cut at its byte limit
     says what the beginning of that output said. A candidate's findings
     from such a run stand without a baseline rerun (`baseline_check`

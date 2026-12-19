@@ -59,8 +59,10 @@ This topic summarizes the features available in each AgentKernelArena release. F
   The page-fault guard reported only the fault of a role that faults in
   one case and returns changed outputs in another; it now reports both,
   and a baseline that only faults does not excuse the changed outputs, nor
-  a fault next to a report that cannot be used. A tool run whose output
-  was cut at the worker's byte limit is not compared with the baseline.
+  a fault next to a report that cannot be used. A finding judged from a
+  report with an entry of another shape than the runner writes is not
+  excused. A tool run whose output was cut at the worker's byte limit is
+  not compared with the baseline.
   `baseline_check` records the findings on both sides with what they were
   matched on, and for a blocked candidate the findings left without a
   baseline finding with the reason. The default tool images are rebuilt on first use (their label
