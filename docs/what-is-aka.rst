@@ -29,10 +29,10 @@ isolated, timestamped workspace and follows the same outcome pipeline:
 
 * **Compile**: Build the agent's kernel and confirm it compiles cleanly.
 * **Validate**: Run the task's correctness check against a reference.
-* **Benchmark**: Measure cold-cache CUDA-graph GPU time (kernel tasks, scored as
-  the geometric-mean speedup over performance cases, with the baseline
-  remeasured next to the candidate) or fixed-workload model throughput against
-  an independently preserved performance baseline.
+* **Benchmark**: Measure cold-cache CUDA-graph GPU time (kernel tasks, with the
+  baseline remeasured next to the candidate and each performance case scored
+  by its progress toward the task's roofline) or fixed-workload model
+  throughput against an independently preserved performance baseline.
 * **Reward**: Write structured outcomes and a bounded performance score. The
   correctness reference and performance baseline have separate roles.
 
@@ -46,6 +46,14 @@ AgentKernelArena includes the following key features.
 * **RL environment**: Export compilation and correctness results, timing,
   speedup, and a bounded reward score for external reinforcement-learning
   systems.
+* **Roofline-progress score**: A kernel task's score is the candidate's
+  progress from the baseline toward a roofline, the time a well-built kernel
+  should reach on the target GPU, so tasks with little room and tasks with
+  much room are scored on one scale. The agent is told how the score works and
+  is not given the times.
+* **Agent budgets**: With ``budget_mode: limits`` the agent decides when it is
+  done, within limits of agent time and model output that are the same for
+  every agent and model. See :doc:`the agent guide <how-to/agents>`.
 * **Agent integrations**: CLI integrations include Cursor, Claude Code, Codex,
   DeepSeek Harness and Qwen Code. GEAK and KernelForge have separate setup requirements. The
   ``eval_only`` agent evaluates existing implementation files without a model.
@@ -56,7 +64,8 @@ AgentKernelArena includes the following key features.
 * **Kernel tasks**: Each task is one operator in one scenario, organized as
   ``tasks/<baseline_language>/<category>/<operator>/<scenario>/`` with an
   interface, a PyTorch reference, a vendored baseline and production
-  workloads. The first directory is the baseline's language. Tasks name no
+  workloads. The first directory is the baseline's language, which is eager
+  PyTorch where no production kernel exists. Tasks name no
   implementation language: the run's ``target_language`` (Triton, Gluon, HIP,
   FlyDSL or AMDGPU assembly; per-task overrides allowed) selects it, and every
   language is scored against the same baseline. All five languages are
@@ -82,7 +91,8 @@ AgentKernelArena includes the following key features.
   does not share blocks performance credit. See
   :doc:`how-to/use-evaluation-tools`.
 * **Multi-GPU parallel runs**: Start Docker workers with one GPU or a declared
-  GPU group, then distribute tasks through a shared queue.
+  GPU group, then distribute tasks through a shared queue. Several agents can
+  share one GPU; see :doc:`how-to/parallel-run`.
 * **QA auditor**: The :doc:`qa_auditor <how-to/qa-auditor>` agent audits tasks
   with deterministic checks, a control suite of known-wrong implementations and
   an optional model review. Findings are itemized as blocking or warning; a
@@ -96,9 +106,11 @@ AgentKernelArena includes the following key features.
   quantify generalization regressions. This is a separate post-run workflow;
   see :doc:`how-to/held-out-evaluation`.
 
-The default score lies in ``[0, 1]`` and requires more than ``1.05×`` speedup
-from a valid comparison. Compilation and correctness are prerequisites, with
-no separate point bonuses. An agent completing its invocation, a candidate
+The score lies in ``[0, 1]``. A kernel task is scored by its progress toward
+the roofline, less a 2% dead band. A task without a roofline, such as an
+end-to-end serving task, keeps the speedup score, which requires more than
+``1.05×`` speedup from a valid comparison. Compilation and correctness are
+prerequisites, with no separate point bonuses. An agent completing its invocation, a candidate
 passing correctness and a positive reward are distinct outcomes. See
 :doc:`the configuration and scoring reference <reference/api-reference>`.
 

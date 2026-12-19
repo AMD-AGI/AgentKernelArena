@@ -9,132 +9,24 @@ myst:
 
 This topic summarizes the features available in each AgentKernelArena release. For the hardware and software versions validated for a release, see the [Compatibility matrix](compatibility-matrix.md).
 
-## Unreleased
+## AgentKernelArena 2.0.0
 
-- The sanitizer gate no longer blocks a candidate for a hazard its task's
-  baseline has, and compares findings one for one
-  ([Gate and signal roles](../how-to/use-evaluation-tools.md#gate-and-signal-roles)).
-  The comparison "does the baseline report the same finding" matched a
-  rocJITsu finding on its whole location, which names the workgroup the race
-  was first seen in. That differs between two runs of the same code, so on a
-  task whose baseline has a rocJITsu finding in a kernel of several
-  workgroups, every candidate was blocked, the unchanged baseline included
-  (found on `flydsl/attention/flash_attention_fwd/fp8_causal_gqa_h64_kv8_d128`).
-  The new comparison:
+AgentKernelArena 2.0.0 changes what a kernel task's score measures and how an
+agent's budget is set. A score is the candidate's progress from the baseline
+toward a roofline, a time that the agent is not shown. The agent decides when
+it is done, within limits of agent time and model output that are the same for
+every agent and model, and several agents can share one GPU. An agent launch no
+longer sees what the host's agent CLIs did before, and the prompt rules out the
+web. The suite grows to 418 kernel tasks, among them the first with an eager
+PyTorch baseline, and Qwen Code joins the agents. The default sanitizers check
+the launches of every language with a newer rocJITsu race detector and a new
+tool, Volta, and the gate compares a candidate's findings with its baseline's
+one for one. Scores are not comparable with 1.0.0.
 
-  - identifies a rocJITsu finding by the offsets of its two accesses, a
-    Waitcheck finding by both of its instructions (it used the one that
-    reads the result alone), and the Volta witnesses between one pair of
-    instructions as one finding;
-  - matches a candidate that changed the kernel, so that the baseline's
-    hazards lie at other offsets, by the kernel's name, the hazard and the
-    names of the instructions involved; in a code object the baseline ran
-    too, a finding matches only at its site;
-  - lets each baseline finding excuse one candidate finding, counted per
-    site and code object.
+### Release highlights
 
-  This is stricter than before in places. A candidate with more findings
-  than the baseline is blocked where the old rule compared sets of
-  locations: the same site in a second code object, a second missing wait at
-  one instruction, a Volta conflict between another pair of instructions. A
-  Waitcheck diagnostic without an offset is no longer placed at offset 0:
-  alone it leaves its kernel unverified, and next to placed hazards those
-  are findings no baseline excuses. Nor is a rocJITsu report whose program
-  counters could not be read as offsets in its code object (a runtime
-  without the loader extension, or a task's own launcher outside the
-  schema-v3 lane). A result whose candidate was excused
-  through the baseline should be evaluated again, and so should one that
-  Waitcheck left unverified for an empty diagnostic record (the hazards
-  next to it are now findings); any other result without a gate finding is
-  not affected.
-  The rerun on the baseline now happens for schema-v3 tasks only. For a
-  task that declares its own adapter (a command, a code object, a replay
-  capsule) the rerun analysed the same artifact again, the candidate's, and
-  so excused every finding; such a finding now blocks.
-  TileLens lists the first 16 stray accesses of its concrete run. A
-  candidate with more than that was compared by those 16 alone, so a
-  seventeenth at a new place was excused with them; the run now counts
-  every stray access, and a candidate whose list is not whole, or whose
-  run ended in an error or in an exit the role asked for, is not excused.
-  The page-fault guard reported only the fault of a role that faults in
-  one case and returns changed outputs in another; it now reports both,
-  and a baseline that only faults does not excuse the changed outputs, nor
-  a fault next to a report that cannot be used. Changed outputs next to a
-  fault are not excused, and in a baseline they excuse nothing. A finding
-  judged from a report with an entry of another shape than the runner
-  writes is not excused, and in a baseline it excuses nothing. A tool run
-  whose output was cut at the worker's byte limit is not compared with the
-  baseline.
-  `baseline_check` records the findings on both sides with what they were
-  matched on, and for a blocked candidate the findings left without a
-  baseline finding with the reason. The default tool images are rebuilt on first use (their label
-  covers `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>`
-  is used as it is, with a warning. The tools themselves are unchanged.
+#### Roofline-progress scores
 
-- The Codex launcher asks for full access with two configuration overrides
-  (`sandbox_mode="danger-full-access"`, `approval_policy="on-request"`) in place
-  of `--dangerously-bypass-approvals-and-sandbox`. The flag also sets the
-  approval policy to `never`. An account whose managed requirements forbid that
-  policy had every command of the agent rejected, so a run ended without the
-  agent having done anything. The agent's access in the container is the same
-  as before: full access, without a sandbox of the CLI's own
-  ([Invocation and failure contract](agent-model-defaults.md#invocation-and-failure-contract)).
-
-- The default sanitizers on MI355X check every language's launches with a
-  newer rocJITsu race detector and a new tool, Volta
-  ([Default sanitizers](../how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).
-  The `sanitize capture` lane records HIP, FlyDSL and asm launches at the HIP
-  runtime, with each launch's arguments decoded from its code object's
-  metadata, so rocJITsu now replays them as it replays Triton and Gluon
-  launches. The rocJITsu image moves to `rocm-systems` commit `32557c8c`: the
-  race detector runs with register wait checking and LDS write-after-write
-  checking on, and reports races of direct-to-LDS loads. A replay still
-  counts only when it reproduced every output byte the GPU wrote. One whose
-  outputs differ is unverified, and the races it reports are listed in the
-  record but do not block: in a trial run on MI355X, 27 of 28 replayed
-  kernels that use MFMA instructions had differing outputs.
-  `volta` (new, on by default) symbolically executes each distinct captured
-  launch's ISA and reports LDS races, barrier-epoch violations, reads of a
-  register with a load pending, and out-of-bounds LDS and global accesses.
-  Waitcheck moves to `rocm-systems` commit `38accdf9` and its experimental C
-  API. The tool images are rebuilt on first use. Sanitizer decisions are not
-  comparable with earlier runs; timing, scoring and the agent's task
-  description are unchanged.
-
-- An agent no longer finds the records of what an agent CLI did before
-  ([What a task gets from the host](../how-to/agents.md#what-a-task-gets-from-the-host)).
-  A container of a run gets the selected CLI's login file and its
-  configuration files, one read-only mount per file, and `~/.claude.json`
-  reduced to its login settings. The host's `~/.claude`, `~/.codex`,
-  `~/.cursor` and `~/.config/cursor` directories were mounted whole before,
-  with their sessions, prompt history, memory and instruction files. The
-  configuration files are copied whole (`settings.json` for Claude Code,
-  `config.toml` for Codex), so the hooks, MCP servers and environment entries
-  in them still reach every task: keep them minimal on a host that runs
-  benchmarks. Every agent launch of a task also gets a new `HOME`, and in it a
-  Codex home of its own, so the tasks of a serial run or of one parallel
-  worker no longer share the CLI's state. That includes a container started
-  with a Codex home at another place: a launch takes the `auth.json` and
-  `config.toml` of that directory and writes nothing there. Host instruction
-  files, skills and plugins therefore no longer reach a run. The runner stops
-  before a container starts when the Codex directory holds neither
-  `auth.json` nor `config.toml`, or Cursor's `auth.json` is missing; a Codex
-  directory with `config.toml` alone passes, and the missing login shows in
-  the agent check. `make docker-check-agents` now checks the login in the
-  same private `HOME` that a run uses; `AGENT_HOME_ISOLATION=0` restores the
-  check of the host's state in place.
-- Agents are told to work from the workspace and the task's runtime alone: the
-  task prompt rules out web search, downloads and looking for an existing
-  implementation of the operator. The Claude Code, Codex and Qwen Code
-  launchers also switch off the CLI's own web search and fetch tools in every
-  launch ([guide](../how-to/agents.md#what-a-task-gets-from-the-host)); Cursor
-  Agent and DeepSeek Harness have no such switch. The container's network is
-  unchanged. The prompt differs from earlier releases, so compare scores only
-  between runs with the same rule.
-- Worker containers of the Docker runner start with core dumps off
-  (`--ulimit core=1` and `HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`): a GPU fault in
-  a candidate could write a core file of tens of gigabytes to the node's system
-  disk.
 - Kernel tasks are scored by progress toward a roofline
   ([Scoring](api-reference.md#scoring)). Every schema-v3 task now ships a
   [`roofline.json`](../how-to/add-task.md#rooflinejson): per performance case
@@ -204,102 +96,16 @@ This topic summarizes the features available in each AgentKernelArena release. F
   which the workspace also receives, no longer names a read rate or a time
   estimated from one. The prompt of these tasks changes: compare their scores
   only between runs with the same text.
-- The harness guard no longer refuses a FlyDSL candidate for naming its own
-  kernel. `kernel._func.__name__ = NAME`, the line the FlyDSL GEMM and GDN
-  baselines use, was counted as added runtime patching whenever the candidate
-  renamed the kernel, moved it to another file or started from an empty
-  template, and the evaluation an agent runs in its workspace does not apply
-  the rule, so the agent could not see the refusal coming. Two assignments are
-  no longer counted: the name of a kernel the file itself defines with
-  FlyDSL's `kernel` decorator and no other (`kernel._func.__name__`), and an
-  attribute with a literal key of an MLIR operation the file itself
-  constructed by calling an operation class of a FlyDSL dialect, such as
-  `llvm.FPExtOp` (`op.operation.attributes["fastmathFlags"] = value`). The
-  receiver, and the import the decorator or constructor is reached through,
-  are looked up in the scope where they are used, under the name Python
-  compiles there (a private `__name` inside a class is `_Class__name`), and
-  must have no other binding there. The same lines on a parameter, an
-  imported name, an alias or the result of any other call, in a class body
-  or in a file with a star
-  import, through a name the file imports anywhere, a kernel name in a file
-  that assigns a `_func` attribute of any object (`self._func = f` included:
-  a method's `self` is whatever its caller passes), an operation attribute in
-  a file that assigns an `operation` attribute, deletions and every other
-  assignment through an attribute chain are still counted. A bare annotation
-  (`kernel: object`) assigns nothing and changes none of this. The count stays
-  a check on
-  chains written out in one statement, as before, and not a sandbox. A
-  resumed session counts the starting file's sites again with the current
-  rule instead of using the counts it saved, opening only the files of its
-  verified starting package.
-- `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`:
-  `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction admits
-  whole elements, and 0.0001 of the smallest case's 4096 elements admitted
-  none, so one element outside the bound failed a correct kernel, the
-  baseline's own copy included, in about a quarter of the runs. A comparison
-  declares one fraction for all cases of an output, so the larger cases admit
-  more elements than before (262 instead of 104 at 256 tokens); every admitted
-  element still has to lie within 16 times the bound. A candidate that failed
-  the earlier check can pass this one, so results of this task from before and
-  after the change are not like for like.
-- A run report now lists the package digest of each result (`task_packages`
-  in `task_type_breakdown.json`, by task and target language, read from the
-  framework's record of the workspace). A package is the task as the agent and
-  the evaluator had it: instructions, inputs, checks and tolerances.
-  `compare_runs.py` marks no line as better or worse, the pass rates and
-  speedups included, unless both runs hold the same tasks and each ran in the
-  same target languages from the same package in both: a candidate that fails
-  one package's checks can pass another's, as between a run of this release
-  and an earlier run of a task these notes change, a candidate in another
-  target language starts from another state and its score from another base,
-  and a task that only one run has moves that run's sums and rates (a run
-  without the task the other failed shows a higher pass rate). The lines
-  still print both runs' numbers. A report that names no package for a task
-  gets no verdict either; post-process an earlier run again to record its
-  packages.
-- A run report also lists the candidate source policy each result's session
-  began under (`harness_policies`, a digest of the policy description in the
-  session's `harness.json`). `compare_runs.py` marks no line as better or
-  worse where a result of both runs was checked by another policy or no
-  session record names one: a candidate that the earlier rules refused, such
-  as the FlyDSL candidates above, is accepted by the later ones with nothing
-  else changed. Post-processing an earlier run again reads that run's own
-  records, so its results never count as checked by the current policy. The
-  record is the policy in force when a session began: a session resumed under
-  a later framework is checked by that one's rules and still lists the
-  earlier policy.
-- On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
-  multi-GPU rank launcher applies the same default to its ranks. With the
-  default socket IPC path of the MI355X image, two TP4 groups on one node could
-  fail `hipIpcGetMemHandle` with `invalid argument`. That path names its sockets
-  by the PID inside each container, and those names collide in the host network
-  namespace that privileged workers share. The failed task was scored 0
-  ([#166](https://github.com/AMD-AGI/AgentKernelArena/issues/166)). The legacy
-  path needs the DKMS `amdgpu` driver; `AKA_HIP_IPC_LEGACY=0` or `1` overrides
-  the default on any architecture. A failure to set up the ranks' peer memory
-  now has failure kind `environment` instead of `execution_error`. See
-  [the MI355X runtime guide](mi355x-runtime.md#known-issue-hip-ipc-sockets-across-host-network-workers).
-- The hardware and language context of the prompt is now called a guide:
-  `src/prompts/cheatsheet/` became `src/prompts/guides/`,
-  `default_cheatsheet.yaml` became `default_guides.yaml`, and each language
-  file is `<language>_guide.md`. Run configurations do not name these files
-  and are unaffected. The MI355X hardware guide and the Triton, Gluon, FlyDSL,
-  HIP and assembly guides were revised against the toolchains in the default
-  image and the evaluator's audit rules, so the prompt for those targets
-  differs from earlier releases; compare scores only between runs with the
-  same guides.
-- Several agents can share one GPU in a parallel run
-  ([guide](../how-to/parallel-run.md#share-a-gpu-between-agents)):
-  `gpu_sharing.agents_per_gpu` starts that many workers per GPU. A preloaded
-  library makes every process ask its worker's broker for the GPU when it first
-  initializes ROCm, so one worker uses the GPU at a time; the framework's
-  checks hold it exclusively and go first; and a sampler on the host rejects a
-  final evaluation during which anyone else held memory on the GPU, as well as
-  a candidate whose agent used the GPU without a lease. One agent process may
-  hold the GPU for 20 minutes (longer for tasks with long checks), queue time is
-  not counted against the agent's time, and the prompt states the rules.
-  `task_result.yaml` gains a `gpu_lease` record. Runs without the setting are
-  unchanged; compare scores only between runs with the same `agents_per_gpu`.
+- `python3 -m src.roofline` has models for 95 more operators, 199 in all:
+  attention blocks with their projections (grouped-query variants, encoder
+  blocks, sliding-window, MLA and sparse MLA), routed experts and top-k
+  routers, state-space mixers (gated DeltaNet, Mamba), MLP and normalization
+  blocks, and the backwards of these. Each model counts only the work every
+  correct implementation must do. The floors of the tasks that already had a
+  model are unchanged. See [Estimate roofline floors](../how-to/roofline-floors.md).
+
+#### Agent budgets and shared GPUs
+
 - `agent.budget_mode: limits` replaces `budget_mode: time`
   ([guide](../how-to/agents.md#agent-budgets)). The agent decides when it is
   done, within limits that are the same for every agent and model: agent time
@@ -367,18 +173,304 @@ This topic summarizes the features available in each AgentKernelArena release. F
   and a `limits` run whose `agent.timeout_seconds` is not a positive integer
   fails when it starts.
   Scores of `limits` runs are not comparable with `time` runs.
-- DeepSeek Harness accepts `api_key_header` for an endpoint that takes the API
-  key under a header name of its own: the launcher sends the CLI through the
-  local model gateway, which forwards the CLI's key under that name
-  ([guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md)).
-- DeepSeek Harness refuses an endpoint URL that names a user or a password
-  (`user:password@host`), in `agent.base_url` and in `DEEPSEEK_BASE_URL`; the
-  key belongs in `DEEPSEEK_API_KEY`. The launch's `invocation.json` names the
-  endpoint by its scheme, host, port and path, without a query.
-- DeepSeek Harness's default `max_tokens`, the output limit of one response, is
-  163840 instead of 32768. At `reasoning_effort: max` a response could spend
-  the whole 32768 tokens on reasoning; such a response ends the session in an
-  error, and repeated ones end a `limits` run.
+- Several agents can share one GPU in a parallel run
+  ([guide](../how-to/parallel-run.md#share-a-gpu-between-agents)):
+  `gpu_sharing.agents_per_gpu` starts that many workers per GPU. A preloaded
+  library makes every process ask its worker's broker for the GPU when it first
+  initializes ROCm, so one worker uses the GPU at a time; the framework's
+  checks hold it exclusively and go first; and a sampler on the host rejects a
+  final evaluation during which anyone else held memory on the GPU, as well as
+  a candidate whose agent used the GPU without a lease. One agent process may
+  hold the GPU for 20 minutes (longer for tasks with long checks), queue time is
+  not counted against the agent's time, and the prompt states the rules.
+  `task_result.yaml` gains a `gpu_lease` record. Runs without the setting are
+  unchanged; compare scores only between runs with the same `agents_per_gpu`.
+
+#### What an agent is given
+
+- An agent no longer finds the records of what an agent CLI did before
+  ([What a task gets from the host](../how-to/agents.md#what-a-task-gets-from-the-host)).
+  A container of a run gets the selected CLI's login file and its
+  configuration files, one read-only mount per file, and `~/.claude.json`
+  reduced to its login settings. The host's `~/.claude`, `~/.codex`,
+  `~/.cursor` and `~/.config/cursor` directories were mounted whole before,
+  with their sessions, prompt history, memory and instruction files. The
+  configuration files are copied whole (`settings.json` for Claude Code,
+  `config.toml` for Codex), so the hooks, MCP servers and environment entries
+  in them still reach every task: keep them minimal on a host that runs
+  benchmarks. Every agent launch of a task also gets a new `HOME`, and in it a
+  Codex home of its own, so the tasks of a serial run or of one parallel
+  worker no longer share the CLI's state. That includes a container started
+  with a Codex home at another place: a launch takes the `auth.json` and
+  `config.toml` of that directory and writes nothing there. Host instruction
+  files, skills and plugins therefore no longer reach a run. The runner stops
+  before a container starts when the Codex directory holds neither
+  `auth.json` nor `config.toml`, or Cursor's `auth.json` is missing; a Codex
+  directory with `config.toml` alone passes, and the missing login shows in
+  the agent check. `make docker-check-agents` now checks the login in the
+  same private `HOME` that a run uses; `AGENT_HOME_ISOLATION=0` restores the
+  check of the host's state in place.
+- Agents are told to work from the workspace and the task's runtime alone: the
+  task prompt rules out web search, downloads and looking for an existing
+  implementation of the operator. The Claude Code, Codex and Qwen Code
+  launchers also switch off the CLI's own web search and fetch tools in every
+  launch ([guide](../how-to/agents.md#what-a-task-gets-from-the-host)); Cursor
+  Agent and DeepSeek Harness have no such switch. The container's network is
+  unchanged. The prompt differs from earlier releases, so compare scores only
+  between runs with the same rule.
+- The hardware and language context of the prompt is now called a guide:
+  `src/prompts/cheatsheet/` became `src/prompts/guides/`,
+  `default_cheatsheet.yaml` became `default_guides.yaml`, and each language
+  file is `<language>_guide.md`. Run configurations do not name these files
+  and are unaffected. The MI355X hardware guide and the Triton, Gluon, FlyDSL,
+  HIP and assembly guides were revised against the toolchains in the default
+  image and the evaluator's audit rules, so the prompt for those targets
+  differs from earlier releases; compare scores only between runs with the
+  same guides.
+
+#### Kernel tasks
+
+- 2.0.0 ships 418 kernel tasks covering 268 operators in 16 categories (by
+  baseline language: 287 Triton, 76 FlyDSL, 38 HIP, 7 Gluon, 5 PyTorch, 4
+  assembly and one TileLang), 14 of them multi-GPU, plus the 52 end-to-end
+  serving tasks. Every kernel task has a `roofline.json`. Every kernel task
+  package of this release passed the QA auditor on MI355X under rubric
+  `2026-12-01.2`, each with a framework-finalized report for exactly the
+  released package: the deterministic checks and the control implementations,
+  without the optional model review. The 14 tasks added since 1.0.0 also
+  passed the QA auditor when they were added.
+- Nine Triton tasks take kernels that current open models run in SGLang
+  serving on MI355X, at the shapes the serving runs used: MLA decode and
+  prefill attention over an FP8 latent cache and attention-residual
+  aggregation with RMSNorm (Kimi-K3), the absorbed MLA value projection
+  (GLM-5.2), MLA query absorption with RoPE and the FP8 cache write
+  (DeepSeek-R1), and the gated-delta-net decode step and prefill (Qwen3.5 and
+  Qwen3-Next). The baselines are the production Triton kernels, vendored from
+  SGLang v0.5.18, AITER and flash-linear-attention.
+- Five tasks under `tasks/pytorch/` are the first with an eager PyTorch
+  baseline. Four are one block each of an open model's Hugging Face
+  Transformers code at a pinned commit and at training shapes: a
+  sliding-window attention block with sinks, forward and backward, and the
+  routed experts with clamped SwiGLU (GPT-OSS-120B), and the backward of a
+  gated SiLU MLP (Phi-4). The fifth is a paged-KV grouped-query attention
+  prefill from a FlashInfer trace. Candidates are written in the run's
+  `target_language`, as for every other task.
+- Kernel tasks can take an eager PyTorch implementation as their baseline
+  (`baseline.language: pytorch`, under `tasks/pytorch/`) when no production
+  kernel exists, and a kernel-language task can time a PyTorch implementation
+  beside its baseline (`pytorch_baseline/`), reported as
+  `pytorch_baseline_speedup` without changing the score. A failure of that
+  PyTorch implementation does not fail the baseline: `task_result.yaml` lists
+  the cases as `pytorch_baseline_failures` and omits
+  `pytorch_baseline_speedup`. The new blocking QA check `QA-PYTORCH-BASELINE`
+  keeps such code to eager PyTorch and the standard library and reports such a
+  failure. See [Task definition, schema, and authoring](../how-to/add-task.md).
+- A single-GPU task may set its own performance limit, `performance_timeout_s`
+  in `task.yaml`: its baseline and candidate performance actions get it, and
+  its other actions keep `timeout_s`. Amortized timing checks every timed call,
+  fully whenever an implementation's outputs are not bitwise reproducible; a
+  slow eager backward baseline used 3596 s of the 3600 s default. Tasks without
+  the key are unchanged.
+- An integer `index` input of a task may declare `empty_id`, the id of a slot
+  that selects nothing, such as an expert-parallel rank's off-rank slot. The
+  evaluator does not act on it; the roofline counts no pair for such a slot of
+  the `fused_moe` family. See [Inputs](../how-to/add-task.md#inputs).
+- `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`:
+  `max_violation_fraction` is 0.00025 instead of 0.0001. A fraction admits
+  whole elements, and 0.0001 of the smallest case's 4096 elements admitted
+  none, so one element outside the bound failed a correct kernel, the
+  baseline's own copy included, in about a quarter of the runs. A comparison
+  declares one fraction for all cases of an output, so the larger cases admit
+  more elements than before (262 instead of 104 at 256 tokens); every admitted
+  element still has to lie within 16 times the bound. A candidate that failed
+  the earlier check can pass this one, so results of this task from before and
+  after the change are not like for like.
+- `triton/sampling/apply_penalties/f32_v151936` draws its frequency penalties
+  from 0.1, 0.3 and 0.45 instead of 0.1, 0.3 and 0.5. Its input seeds changed
+  when the task moved to its schema-v3 path, and the new draws left more than
+  half of one case's frequency penalties exactly representable in bfloat16,
+  which the QA auditor's input check rejects. Its scores are not comparable
+  with 1.0.0.
+- The baseline of `flydsl/attention/paged_attention_decode_swa/fp8kv_q16_kv1_d128_p1024_w256`
+  adds a workgroup barrier to its partition kernel. The kernel stores the
+  per-head query scales and then the warps' QK maxima in the same LDS floats,
+  and a warp that ran ahead could overwrite scales that a slower warp had not
+  read yet. Four heads of a tile then got wrong or NaN results. On MI355X this
+  failed the baseline and exact-copy candidates alike, intermittently and far
+  more often when another process shared the GPU, so the task could fail QA at
+  random. Its scores are not comparable with 1.0.0.
+
+#### Benchmark integrity
+
+- The default sanitizers on MI355X check every language's launches with a
+  newer rocJITsu race detector and a new tool, Volta
+  ([Default sanitizers](../how-to/use-evaluation-tools.md#default-sanitizers-for-schema-v3-tasks)).
+  The `sanitize capture` lane records HIP, FlyDSL and asm launches at the HIP
+  runtime, with each launch's arguments decoded from its code object's
+  metadata, so rocJITsu now replays them as it replays Triton and Gluon
+  launches. The rocJITsu image moves to `rocm-systems` commit `32557c8c`: the
+  race detector runs with register wait checking and LDS write-after-write
+  checking on, and reports races of direct-to-LDS loads. A replay still
+  counts only when it reproduced every output byte the GPU wrote. One whose
+  outputs differ is unverified, and the races it reports are listed in the
+  record but do not block: in a trial run on MI355X, 27 of 28 replayed
+  kernels that use MFMA instructions had differing outputs.
+  `volta` (new, on by default) symbolically executes each distinct captured
+  launch's ISA and reports LDS races, barrier-epoch violations, reads of a
+  register with a load pending, and out-of-bounds LDS and global accesses.
+  Waitcheck moves to `rocm-systems` commit `38accdf9` and its experimental C
+  API. The tool images are rebuilt on first use. Sanitizer decisions are not
+  comparable with earlier runs; timing, scoring and the agent's task
+  description are unchanged.
+- The sanitizer gate no longer blocks a candidate for a hazard its task's
+  baseline has, and compares findings one for one
+  ([Gate and signal roles](../how-to/use-evaluation-tools.md#gate-and-signal-roles)).
+  The comparison "does the baseline report the same finding" matched a
+  rocJITsu finding on its whole location, which names the workgroup the race
+  was first seen in. That differs between two runs of the same code, so on a
+  task whose baseline has a rocJITsu finding in a kernel of several
+  workgroups, every candidate was blocked, the unchanged baseline included
+  (found on `flydsl/attention/flash_attention_fwd/fp8_causal_gqa_h64_kv8_d128`).
+  The new comparison:
+
+  - identifies a rocJITsu finding by the offsets of its two accesses, a
+    Waitcheck finding by both of its instructions (it used the one that
+    reads the result alone), and the Volta witnesses between one pair of
+    instructions as one finding;
+  - matches a candidate that changed the kernel, so that the baseline's
+    hazards lie at other offsets, by the kernel's name, the hazard and the
+    names of the instructions involved; in a code object the baseline ran
+    too, a finding matches only at its site;
+  - lets each baseline finding excuse one candidate finding, counted per
+    site and code object.
+
+  This is stricter than before in places. A candidate with more findings
+  than the baseline is blocked where the old rule compared sets of
+  locations: the same site in a second code object, a second missing wait at
+  one instruction, a Volta conflict between another pair of instructions. A
+  Waitcheck diagnostic without an offset is no longer placed at offset 0:
+  alone it leaves its kernel unverified, and next to placed hazards those
+  are findings no baseline excuses. Nor is a rocJITsu report whose program
+  counters could not be read as offsets in its code object (a runtime
+  without the loader extension, or a task's own launcher outside the
+  schema-v3 lane). A result whose candidate was excused
+  through the baseline should be evaluated again, and so should one that
+  Waitcheck left unverified for an empty diagnostic record (the hazards
+  next to it are now findings); any other result without a gate finding is
+  not affected.
+  The rerun on the baseline now happens for schema-v3 tasks only. For a
+  task that declares its own adapter (a command, a code object, a replay
+  capsule) the rerun analysed the same artifact again, the candidate's, and
+  so excused every finding; such a finding now blocks.
+  TileLens lists the first 16 stray accesses of its concrete run. A
+  candidate with more than that was compared by those 16 alone, so a
+  seventeenth at a new place was excused with them; the run now counts
+  every stray access, and a candidate whose list is not whole, or whose
+  run ended in an error or in an exit the role asked for, is not excused.
+  The page-fault guard reported only the fault of a role that faults in
+  one case and returns changed outputs in another; it now reports both,
+  and a baseline that only faults does not excuse the changed outputs, nor
+  a fault next to a report that cannot be used. Changed outputs next to a
+  fault are not excused, and in a baseline they excuse nothing. A finding
+  judged from a report with an entry of another shape than the runner
+  writes is not excused, and in a baseline it excuses nothing. A tool run
+  whose output was cut at the worker's byte limit is not compared with the
+  baseline.
+  `baseline_check` records the findings on both sides with what they were
+  matched on, and for a blocked candidate the findings left without a
+  baseline finding with the reason. The default tool images are rebuilt on first use (their label
+  covers `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>`
+  is used as it is, with a warning. The tools themselves are unchanged.
+- The harness guard no longer refuses a FlyDSL candidate for naming its own
+  kernel. `kernel._func.__name__ = NAME`, the line the FlyDSL GEMM and GDN
+  baselines use, was counted as added runtime patching whenever the candidate
+  renamed the kernel, moved it to another file or started from an empty
+  template, and the evaluation an agent runs in its workspace does not apply
+  the rule, so the agent could not see the refusal coming. Two assignments are
+  no longer counted: the name of a kernel the file itself defines with
+  FlyDSL's `kernel` decorator and no other (`kernel._func.__name__`), and an
+  attribute with a literal key of an MLIR operation the file itself
+  constructed by calling an operation class of a FlyDSL dialect, such as
+  `llvm.FPExtOp` (`op.operation.attributes["fastmathFlags"] = value`). The
+  receiver, and the import the decorator or constructor is reached through,
+  are looked up in the scope where they are used, under the name Python
+  compiles there (a private `__name` inside a class is `_Class__name`), and
+  must have no other binding there. The same lines on a parameter, an
+  imported name, an alias or the result of any other call, in a class body
+  or in a file with a star
+  import, through a name the file imports anywhere, a kernel name in a file
+  that assigns a `_func` attribute of any object (`self._func = f` included:
+  a method's `self` is whatever its caller passes), an operation attribute in
+  a file that assigns an `operation` attribute, deletions and every other
+  assignment through an attribute chain are still counted. A bare annotation
+  (`kernel: object`) assigns nothing and changes none of this. The count stays
+  a check on
+  chains written out in one statement, as before, and not a sandbox. A
+  resumed session counts the starting file's sites again with the current
+  rule instead of using the counts it saved, opening only the files of its
+  verified starting package.
+- A run report now lists the package digest of each result (`task_packages`
+  in `task_type_breakdown.json`, by task and target language, read from the
+  framework's record of the workspace). A package is the task as the agent and
+  the evaluator had it: instructions, inputs, checks and tolerances.
+  `compare_runs.py` marks no line as better or worse, the pass rates and
+  speedups included, unless both runs hold the same tasks and each ran in the
+  same target languages from the same package in both: a candidate that fails
+  one package's checks can pass another's, as between a run of this release
+  and an earlier run of a task these notes change, a candidate in another
+  target language starts from another state and its score from another base,
+  and a task that only one run has moves that run's sums and rates (a run
+  without the task the other failed shows a higher pass rate). The lines
+  still print both runs' numbers. A report that names no package for a task
+  gets no verdict either; post-process an earlier run again to record its
+  packages.
+- A run report also lists the candidate source policy each result's session
+  began under (`harness_policies`, a digest of the policy description in the
+  session's `harness.json`). `compare_runs.py` marks no line as better or
+  worse where a result of both runs was checked by another policy or no
+  session record names one: a candidate that the earlier rules refused, such
+  as the FlyDSL candidates above, is accepted by the later ones with nothing
+  else changed. Post-processing an earlier run again reads that run's own
+  records, so its results never count as checked by the current policy. The
+  record is the policy in force when a session began: a session resumed under
+  a later framework is checked by that one's rules and still lists the
+  earlier policy.
+- The amortized timing's consistency bound measures the single-call reference
+  on the timed draws a second time before it fails a case, and the lower of the
+  two references decides (`single_call_timed_draws_first_ms` and
+  `single_call_timed_draws_retry_ms` in the case metadata). On MI355X, a
+  reference stage that ran slow as a whole had failed the exact-copy candidate
+  or the baseline of four kernel tasks. A case fails only when its amortized
+  median is below the bound for both references; its failure record keeps the
+  amortized median and both references. The bound still limits, rather than
+  rules out, timed calls that do less work. See
+  [Performance measurement methodology](benchmark-methodology.md).
+- The final evaluation of a multi-GPU task runs two performance processes per
+  arm, as the 1.0.0 notes said. In 1.0.0 it ran four, the single-GPU order:
+  the evaluation order looked for the task's `distributed` block on an object
+  that never has one
+  ([#167](https://github.com/AMD-AGI/AgentKernelArena/issues/167)).
+- A `QA-INITIAL` finding of the QA auditor names each failed case with its
+  role, action and failure kind, and lists them under `evidence.failed` with
+  reasons built from the evaluator's structured records (failing outputs,
+  sample, draw, seed, rank).
+  Before, it gave only the case names, and the report kept no other evidence, so
+  a numerical mismatch could not be told apart from a timing failure without
+  rerunning the task. The rubric and its pass rule are unchanged. See
+  [Reading a QA-INITIAL failure](../how-to/qa-auditor.md#reading-a-qa-initial-failure).
+- The QA review asks for counterexamples in the candidate's language. For a
+  PyTorch or TileLang baseline it asked for that language, which the candidate
+  rules reject, so `QA-COUNTEREXAMPLE` could never fire on such tasks.
+- A sanitizer lane's failure keeps its kind (`environment`, `unsupported`,
+  ...) instead of `execution_error`: the lane runner imported the evaluator a
+  second time, whose `ActionFailure` the runner did not catch.
+- The QA rubric stays `2026-12-01.2`. `QA-PYTORCH-BASELINE` and the review's
+  counterexample language change only audits of tasks with a PyTorch or
+  TileLang baseline: five tasks have a PyTorch baseline, and one has a TileLang
+  baseline.
+
+#### Agents and runtime
+
 - `agent.template: qwen_code` runs the Qwen Code CLI (`qwen`) headless against
   a Chat Completions endpoint that serves a Qwen model, for example a vLLM or
   SGLang server of your own. `agent.base_url` or `QWEN_BASE_URL` names the
@@ -403,17 +495,50 @@ This topic summarizes the features available in each AgentKernelArena release. F
   as the Codex and Claude Code defaults use their highest effort. A run that
   should keep the earlier model sets `agent.model: composer-2.5`. See the
   [verification record](agent-model-defaults.md#defaults-and-model-evidence).
+- DeepSeek Harness accepts `api_key_header` for an endpoint that takes the API
+  key under a header name of its own: the launcher sends the CLI through the
+  local model gateway, which forwards the CLI's key under that name
+  ([guide](https://github.com/AMD-AGI/AgentKernelArena/blob/main/agents/deepseek_harness/README.md)).
+- DeepSeek Harness refuses an endpoint URL that names a user or a password
+  (`user:password@host`), in `agent.base_url` and in `DEEPSEEK_BASE_URL`; the
+  key belongs in `DEEPSEEK_API_KEY`. The launch's `invocation.json` names the
+  endpoint by its scheme, host, port and path, without a query.
+- DeepSeek Harness's default `max_tokens`, the output limit of one response, is
+  163840 instead of 32768. At `reasoning_effort: max` a response could spend
+  the whole 32768 tokens on reasoning; such a response ends the session in an
+  error, and repeated ones end a `limits` run.
 - A Claude Code session that cannot sign in fails its task with the CLI's own
   message and the login the session used, instead of `exited with code 1`, and
   `make docker-check-agents` prints which login a run will use
   (`claude_login=`): the long-lived token of `CLAUDE_CODE_OAUTH_TOKEN`, or a
   copy of the host's login files with the end of that sign-in. See
   [Agent logins in a run](../how-to/agents.md#agent-logins-in-a-run).
+- On gfx950, worker containers set `HSA_ENABLE_IPC_MODE_LEGACY=1`, and the
+  multi-GPU rank launcher applies the same default to its ranks. With the
+  default socket IPC path of the MI355X image, two TP4 groups on one node could
+  fail `hipIpcGetMemHandle` with `invalid argument`. That path names its sockets
+  by the PID inside each container, and those names collide in the host network
+  namespace that privileged workers share. The failed task was scored 0
+  ([#166](https://github.com/AMD-AGI/AgentKernelArena/issues/166)). The legacy
+  path needs the DKMS `amdgpu` driver; `AKA_HIP_IPC_LEGACY=0` or `1` overrides
+  the default on any architecture. A failure to set up the ranks' peer memory
+  now has failure kind `environment` instead of `execution_error`. See
+  [the MI355X runtime guide](mi355x-runtime.md#known-issue-hip-ipc-sockets-across-host-network-workers).
+- Worker containers of the Docker runner start with core dumps off
+  (`--ulimit core=1` and `HSA_DISABLE_COREDUMP_ON_EXCEPTION=1`): a GPU fault in
+  a candidate could write a core file of tens of gigabytes to the node's system
+  disk.
 - On the MI355X image, `rocprofv3` now works for agents as it does for the
   framework. The runner's wrapper around the ROCm SDK core profiler is mounted
   read-only at `/opt/aka-runtime-bin` and stays first on `PATH`; before, an
   agent's `PATH` put the image's own entry point first, which aborts when it is
   given a workload, and a confined agent could not open the wrapper at all.
+- A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
+  documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
+  shared memory and semaphores were denied: `rocm-smi` failed with
+  `shm_open: Permission denied`, and Python `multiprocessing` queues and
+  PyTorch DataLoader workers raised `PermissionError`. The rest of `/dev` stays
+  closed apart from the terminal, null/random and GPU device nodes.
 - A confined agent gets `TMPDIR` set to a directory it can write (`/tmp` unless
   the caller names another one it may write), so programs that would create
   temporary files in `/var/tmp`, such as SQLite, no longer fail there.
@@ -424,75 +549,152 @@ This topic summarizes the features available in each AgentKernelArena release. F
   (`geak_v4`, `forge_operator2flydsl`) looked in a directory named after the
   alias and found no run. As before, the runner reads the template from a
   block-style `template:` line.
-- A confined agent can use `/dev/shm`, as the [agent sandbox](../how-to/agents.md#agent-sandbox)
-  documents. The sandbox's exclusion of `/dev` had also dropped it, so POSIX
-  shared memory and semaphores were denied: `rocm-smi` failed with
-  `shm_open: Permission denied`, and Python `multiprocessing` queues and
-  PyTorch DataLoader workers raised `PermissionError`. The rest of `/dev` stays
-  closed apart from the terminal, null/random and GPU device nodes.
-- Kernel tasks can take an eager PyTorch implementation as their baseline
-  (`baseline.language: pytorch`, under `tasks/pytorch/`) when no production
-  kernel exists, and a kernel-language task can time a PyTorch implementation
-  beside its baseline (`pytorch_baseline/`), reported as
-  `pytorch_baseline_speedup` without changing the score. A failure of that
-  PyTorch implementation does not fail the baseline: `task_result.yaml` lists
-  the cases as `pytorch_baseline_failures` and omits
-  `pytorch_baseline_speedup`. The new blocking QA check `QA-PYTORCH-BASELINE`
-  keeps such code to eager PyTorch and the standard library and reports such a
-  failure. See [Task definition, schema, and authoring](../how-to/add-task.md).
-- A single-GPU task may set its own performance limit, `performance_timeout_s`
-  in `task.yaml`: its baseline and candidate performance actions get it, and
-  its other actions keep `timeout_s`. Amortized timing checks every timed call,
-  fully whenever an implementation's outputs are not bitwise reproducible; a
-  slow eager backward baseline used 3596 s of the 3600 s default. Tasks without
-  the key are unchanged.
-- The QA review asks for counterexamples in the candidate's language. For a
-  PyTorch or TileLang baseline it asked for that language, which the candidate
-  rules reject, so `QA-COUNTEREXAMPLE` could never fire on such tasks.
-- A sanitizer lane's failure keeps its kind (`environment`, `unsupported`,
-  ...) instead of `execution_error`: the lane runner imported the evaluator a
-  second time, whose `ActionFailure` the runner did not catch.
-- The QA rubric stays `2026-12-01.2`. `QA-PYTORCH-BASELINE` and the review's
-  counterexample language change only audits of tasks with a PyTorch or
-  TileLang baseline: no existing task has a PyTorch baseline, and one has a
-  TileLang baseline.
+- The Codex launcher asks for full access with two configuration overrides
+  (`sandbox_mode="danger-full-access"`, `approval_policy="on-request"`) in place
+  of `--dangerously-bypass-approvals-and-sandbox`. The flag also sets the
+  approval policy to `never`. An account whose managed requirements forbid that
+  policy had every command of the agent rejected, so a run ended without the
+  agent having done anything. The agent's access in the container is the same
+  as before: full access, without a sandbox of the CLI's own
+  ([Invocation and failure contract](agent-model-defaults.md#invocation-and-failure-contract)).
 
-- The amortized timing's consistency bound measures the single-call reference
-  on the timed draws a second time before it fails a case, and the lower of the
-  two references decides (`single_call_timed_draws_first_ms` and
-  `single_call_timed_draws_retry_ms` in the case metadata). On MI355X, a
-  reference stage that ran slow as a whole had failed the exact-copy candidate
-  or the baseline of four kernel tasks. A case fails only when its amortized
-  median is below the bound for both references; its failure record keeps the
-  amortized median and both references. The bound still limits, rather than
-  rules out, timed calls that do less work. See
-  [Performance measurement methodology](benchmark-methodology.md).
-- `triton/sampling/apply_penalties/f32_v151936` draws its frequency penalties
-  from 0.1, 0.3 and 0.45 instead of 0.1, 0.3 and 0.5. Its input seeds changed
-  when the task moved to its schema-v3 path, and the new draws left more than
-  half of one case's frequency penalties exactly representable in bfloat16,
-  which the QA auditor's input check rejects. Its scores are not comparable
-  with 1.0.0.
-- The baseline of `flydsl/attention/paged_attention_decode_swa/fp8kv_q16_kv1_d128_p1024_w256`
-  adds a workgroup barrier to its partition kernel. The kernel stores the
-  per-head query scales and then the warps' QK maxima in the same LDS floats,
-  and a warp that ran ahead could overwrite scales that a slower warp had not
-  read yet. Four heads of a tile then got wrong or NaN results. On MI355X this
-  failed the baseline and exact-copy candidates alike, intermittently and far
-  more often when another process shared the GPU, so the task could fail QA at
-  random. Its scores are not comparable with 1.0.0.
-- A `QA-INITIAL` finding of the QA auditor names each failed case with its
-  role, action and failure kind, and lists them under `evidence.failed` with
-  reasons built from the evaluator's structured records (failing outputs,
-  sample, draw, seed, rank).
-  Before, it gave only the case names, and the report kept no other evidence, so
-  a numerical mismatch could not be told apart from a timing failure without
-  rerunning the task. The rubric and its pass rule are unchanged. See
-  [Reading a QA-INITIAL failure](../how-to/qa-auditor.md#reading-a-qa-initial-failure).
-- An integer `index` input of a task may declare `empty_id`, the id of a slot
-  that selects nothing, such as an expert-parallel rank's off-rank slot. The
-  evaluator does not act on it; the roofline counts no pair for such a slot of
-  the `fused_moe` family. See [Inputs](../how-to/add-task.md#inputs).
+### Upgrade notes
+
+- Scores are not comparable with 1.0.0. Kernel tasks are scored by roofline
+  progress instead of `max(0, 1 - 1.05 / speedup)`, the prompt changed (no
+  web, revised guides, no roofline times in the task text), and under `limits`
+  the agent decides when to stop. Run both arms of a comparison on 2.0.0; to
+  reproduce a 1.0.0 result, check out `v1.0.0`. `speedup_ratio` and the timing
+  fields keep their meaning.
+- Sanitizer decisions are not comparable with 1.0.0. The default tools changed
+  (a newer rocJITsu race detector that now checks every language, Volta, a
+  newer Waitcheck), and so did the gate's comparison with the baseline. The
+  tool images are rebuilt on first use, because their label covers
+  `src/eval_tools`. Evaluate a 1.0.0 candidate again before you compare gate
+  outcomes.
+- Within 2.0.0, compare runs only when they agree in budget mode and limits,
+  `gpu_sharing.agents_per_gpu`, target languages, task packages, roofline
+  versions and candidate source policy. `compare_runs.py` checks these and
+  marks no line as better or worse when they differ.
+- Replace `agent.budget_mode: time` with `limits`: a run config with `time` is
+  refused. A `limits` run that names no limit gets the standard ones (8 hours
+  of agent time and 5 million output tokens for a kernel task). `iterations`
+  stays the default.
+- Workspaces of 1.0.0 runs do not resume: the workspace's `config.yaml` names
+  the roofline's version instead of the roofline, and a task resumed with
+  another budget mode or other limits is refused.
+- Earlier QA reports are stale: `roofline.json` changed every kernel task's
+  package digest. A new kernel task needs a
+  [`roofline.json`](../how-to/add-task.md#rooflinejson) with exactly its
+  performance cases.
+- Post-process the reports of a run made before this release again before
+  you compare it with `compare_runs.py`: such a report names no package,
+  roofline version or source policy per result, and the tool gives no verdict
+  without them.
+- A run no longer gets the host's `~/.claude`, `~/.codex`, `~/.cursor` and
+  `~/.config/cursor` directories, only the login and configuration files of
+  the selected CLI. Host instruction files, skills, plugins, sessions and
+  memory do not reach a run, and the runner stops before a container starts
+  when the login files are missing. Hooks, MCP servers and environment entries
+  in `settings.json` or `config.toml` still reach every task, so keep those
+  files minimal on a benchmark host.
+- The prompt's hardware and language files moved from
+  `src/prompts/cheatsheet/` to `src/prompts/guides/`
+  (`default_guides.yaml`, `<language>_guide.md`). Run configurations are
+  unaffected; update a fork that edits or reads these files.
+- The Cursor integration's default model is `grok-4.7-xhigh`. Set
+  `agent.model: composer-2.5` to keep the earlier default. DeepSeek Harness's
+  default `max_tokens` is 163840.
+- On gfx950, worker containers use the legacy HIP IPC path, which needs the
+  DKMS `amdgpu` driver; `AKA_HIP_IPC_LEGACY=0` selects the socket path. Worker
+  containers also start with core dumps off.
+- Results of `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336`,
+  `triton/sampling/apply_penalties/f32_v151936` and
+  `flydsl/attention/paged_attention_decode_swa/fp8kv_q16_kv1_d128_p1024_w256`
+  are not comparable with 1.0.0 beyond the score change: their checks, inputs
+  or baseline changed.
+
+### Known limitations
+
+- Every shipped kernel task declares `gfx950`, and every `roofline.json` holds
+  MI355X times. A run on MI300X, MI325X, RDNA4 or the W7900 skips the tasks,
+  a task evaluated on another architecture than its roofline's keeps the
+  speedup score, and all languages are verified only on MI355X.
+- A roofline estimate is a model of what a well-built kernel reaches, not a
+  measurement, and no roofline model has been reviewed yet. In the runs made
+  for this release, a candidate reached or passed the estimate of at least one
+  case on about a quarter of the single-GPU tasks, and a few percent of the
+  tasks reached a score of 1. Such a case counts as 1, so these tasks separate
+  strong agents less than the others.
+- Hiding the roofline is not a security boundary. Task READMEs still state the
+  work of a case (bytes and operations), an agent outside the
+  [agent sandbox](../how-to/agents.md#agent-sandbox) can read the task package
+  in the checkout, and the candidate's instructions describe the score's form.
+- Working without the web is a prompt rule. The Claude Code, Codex and Qwen
+  Code launchers switch off the CLI's own web tools; Cursor Agent and DeepSeek
+  Harness have no such switch, and a command in any agent's shell can still
+  reach the network.
+- Tokens are counted as each provider reports them, so an output-token limit
+  is not the same amount of text for every model. Token use that no source
+  reported is shown as unknown.
+- Multi-GPU tasks, serving tasks and the GEAK, Forge, Grok Build and QA
+  auditor agents cannot share a GPU: a run that selects them with a
+  `gpu_sharing` section fails when it starts. An agent on a shared GPU waits
+  at times; the wait is not agent time, but the run takes longer on the
+  clock.
+- Grok Build has not run a model session: the integration was checked up to
+  the start of a session only, and it supports `iterations` mode alone.
+- The harness guard's count of runtime-patching sites is a check on attribute
+  chains written out in one statement, not a sandbox. `harness_policies` names
+  the policy a session began under: a session resumed under a later framework
+  is checked by that framework's rules and still lists the earlier policy.
+- The `baseline_relative` bound can refuse an implementation that is closer to
+  the float64 reference than the baseline. Where a baseline rounds
+  intermediates to bfloat16 or FP8 at several places, a candidate passes only
+  if it rounds at the same places or at none of them
+  ([#178](https://github.com/AMD-AGI/AgentKernelArena/issues/178)). Known on
+  the `gdn_prefill` and `gdn_fused_decode` tasks and on
+  `triton/attention/mla_prefill/fp8kv_h12_lora512_rope64_p1`.
+- A comparison declares one `max_violation_fraction` for all cases of an
+  output. On `triton/gemm/ff_a16w16_fused_gated/bf16_silu_h4096_i14336` the
+  fraction that admits one element of the smallest case admits 262 of the
+  largest.
+- The end-to-end serving tasks keep schema v2 and the speedup score, and need
+  a prepared runtime binding, GPU groups and evaluation budget. A catalog
+  entry does not establish GPU qualification.
+- The MI355X image's hipBLASLt has bfloat16/float16 GEMM kernels that return
+  wrong results at a few exact sizes
+  ([rocm-libraries#14129](https://github.com/ROCm/rocm-libraries/issues/14129)).
+  Kernel-task references compute their products in float64, no task case uses
+  an affected size, and the serving tasks run in ROCm 7.2.0 images. See the
+  [MI355X runtime guide](mi355x-runtime.md#known-issue-hipblaslt-bfloat16float16-gemm-kernels).
+- The default sanitizers record every multi-GPU task as `unsupported`. GPU ASan
+  needs a bare-metal host and stays opt-in, and TileLens checks only Triton
+  kernels. Evaluation-tool sidecars run only on `gfx950`.
+- A rocJITsu replay counts only when it reproduced every output byte the GPU
+  wrote. In a trial run on MI355X, 27 of 28 replayed kernels that use MFMA
+  instructions had differing outputs, so the races rocJITsu reports in such
+  kernels are listed but do not block; Volta and Waitcheck still check them.
+- The gate's comparison with the baseline has known limits in both directions
+  ([Gate and signal roles](../how-to/use-evaluation-tools.md#gate-and-signal-roles)).
+  For example, a candidate that repeats the baseline's code, such as an
+  unrolled loop, has more findings of the pattern than the baseline and is
+  blocked, and one that gives the kernel another name is blocked on the
+  hazards the baseline has in it.
+- The agent sandbox covers Claude Code, Codex, Cursor, DeepSeek Harness and
+  Qwen Code on single-GPU kernel tasks. GEAK, Forge, Grok Build, serving tasks
+  and multi-GPU tasks run unconfined. The privileged worker containers are not
+  a security boundary.
+- Forge searches weighted tasks by the geometric mean, while Arena scores them
+  by the serving-weighted speedup.
+- The largest cases of a few tasks use most of an MI355X's memory. `rms_norm`
+  `bf16_h8192` case `t204800` peaks at about 261 GiB of the GPU's 288 GiB, so
+  another process on the same GPU can make it run out of memory before the
+  agent starts.
+- Numerical checks and semantic review have finite coverage and do not prove
+  the absence of every invalid implementation.
+- AgentKernelArena supplies the environment and reward signals; it does not
+  include an RL trainer, replay buffer or policy-update loop.
 
 ## AgentKernelArena 1.0.0
 
