@@ -172,7 +172,7 @@ def test_rocjitsu_baseline_site_leaves_out_where_a_run_first_saw_the_race():
     assert second.location.startswith("wg=(37,0,0),wave=2,lane=5,lds=636,against_wave=3,site=")
     assert first.location != second.location
     # What the baseline comparison matches on is the two accesses' offsets in their code object.
-    assert first.metadata[BASELINE_SITE] == second.metadata[BASELINE_SITE] == "lds,site=@0x11728<-@0x1171c"
+    assert first.metadata[BASELINE_SITE] == second.metadata[BASELINE_SITE] == "lds,RAW,site=@0x11728<-@0x1171c"
     # And, for code that moved, the hazard between the two instructions by name.
     assert first.metadata[BASELINE_PATTERN] == second.metadata[BASELINE_PATTERN] == "RAW lds ds_read_b32<-ds_write_b32"
     assert second.metadata["workgroup"] == "37,0,0" and second.metadata["against_wave"] == "3"
@@ -192,7 +192,7 @@ def test_rocjitsu_pattern_names_a_load_into_lds_and_needs_both_instructions():
     # offsets) but no pattern: only the same offsets match it.
     register = parse_rocjitsu(_loaded(0x7F00000000), "", 0, attested=True,
                               report_text=_CURRENT_REGISTER_RACE).findings[0]
-    assert register.metadata[BASELINE_SITE] == "vgpr,counter=vmcnt,site=@0x1020<-@0x1000"
+    assert register.metadata[BASELINE_SITE] == "vgpr,RAW,counter=vmcnt,site=@0x1020<-@0x1000"
     assert BASELINE_PATTERN not in register.metadata
     assert register.location.endswith(",site=?@0x1020<-?@0x1000")
 
@@ -221,6 +221,59 @@ def test_rocjitsu_site_is_the_same_with_and_without_the_trace_rows():
     assert _baseline_reports_every(cut, full) and _baseline_reports_every(full, cut)
     # In another code object other instructions can lie at these offsets.
     assert not _baseline_reports_every(findings(bare, "d" * 64), full)
+    # Also when neither report has all its rows: here one names a ds_read_b32 and the other a ds_read_b64
+    # at the same offset, and neither names the write.
+    half = "\n".join(line for line in _CURRENT_LDS_RACE.splitlines() if "ds_write_b32" not in line) + "\n"
+    other = half.replace("ds_read_b32", "ds_read_b64")
+    assert findings(half, "c" * 64)[0].metadata[BASELINE_SITE] == findings(other, "d" * 64)[0].metadata[BASELINE_SITE]
+    assert BASELINE_PATTERN not in findings(half, "c" * 64)[0].metadata
+    assert not _baseline_reports_every(findings(other, "d" * 64), findings(half, "c" * 64))
+    assert _baseline_reports_every(findings(half, "c" * 64), findings(half, "c" * 64))
+
+
+def test_rocjitsu_report_without_a_load_address_is_unplaced():
+    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, BASELINE_UNPLACED, ExecutionRecord
+    from src.eval_tools.manager import _moved_findings
+    from src.eval_tools.plugins.base import parsed_to_run_result
+    from src.eval_tools.plugins.parsers import in_code_object
+
+    def findings(stdout: str, report: str = _CURRENT_LDS_RACE):
+        parsed = in_code_object(parse_rocjitsu(stdout, "", 0, attested=True, report_text=report), "c" * 64)
+        return parsed_to_run_result("rocjitsu", parsed, ExecutionRecord(command=("rocjitsu",), returncode=0)).findings
+
+    placed = findings(_loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000))
+    # A runtime without the loader extension: the launcher prints no load record and the PCs stay absolute.
+    absolute = findings("")
+    assert BASELINE_UNPLACED not in placed[0].metadata and absolute[0].metadata[BASELINE_UNPLACED] is True
+    assert absolute[0].metadata[BASELINE_SITE] == "lds,RAW,site=@pc=0x73aee4951728<-@pc=0x73aee495171c"
+    assert absolute[0].metadata[BASELINE_PATTERN] == placed[0].metadata[BASELINE_PATTERN]
+    assert absolute[0].metadata[BASELINE_OBJECT] == placed[0].metadata[BASELINE_OBJECT]
+    # Another run of the same code object loads it elsewhere: the same race, matched by pattern.
+    elsewhere = findings("", _CURRENT_LDS_RACE.replace("0x73aee495", "0x71aee495"))
+    assert elsewhere[0].metadata[BASELINE_SITE] != absolute[0].metadata[BASELINE_SITE]
+    assert _moved_findings(elsewhere, absolute) == elsewhere
+    assert _moved_findings(placed, absolute) == placed and _moved_findings(absolute, placed) == absolute
+
+
+def test_rocjitsu_keeps_two_hazards_between_the_same_accesses_apart():
+    from itertools import permutations
+
+    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE
+
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    race = "RACE " + _CURRENT_LDS_RACE.partition("RACE ")[2]
+    head = _CURRENT_LDS_RACE.partition("RACE ")[0]
+    other = race.replace("read-after-write (RAW)", "write-after-read (WAR)")
+    assert other != race
+    sites = []
+    for reports in permutations((race, other)):
+        found = parse_rocjitsu(stdout, "", 0, attested=True, report_text=head + "".join(reports)).findings
+        # Neither report is dropped for the other, whichever comes first, and each is a finding of its own.
+        assert sorted(item.metadata["hazard"] for item in found) == ["RAW", "WAR"]
+        assert len({item.metadata[BASELINE_SITE] for item in found}) == 2
+        assert len({item.metadata[BASELINE_PATTERN] for item in found}) == 2
+        sites.append(sorted(item.metadata[BASELINE_SITE] for item in found))
+    assert sites[0] == sites[1] == ["lds,RAW,site=@0x11728<-@0x1171c", "lds,WAR,site=@0x11728<-@0x1171c"]
 
 
 def test_findings_are_marked_with_their_code_object():
@@ -439,9 +492,22 @@ def test_waitcheck_returns_structured_hazard():
                                                     passed=False))
     assert (broken.status, broken.reason_code) == (TOOL_ERROR, "waitcheck_diagnostic_invalid")
     # Nor is one without an offset a hazard at the start of the section.
-    absent = {key: value for key, value in diagnostic.items() if key != "section_offset"}
-    absent = parse_waitcheck_fixture(waitcheck_line(diagnostics=[absent], passed=False))
+    unplaced = {key: value for key, value in diagnostic.items() if key != "section_offset"}
+    absent = parse_waitcheck_fixture(waitcheck_line(diagnostics=[unplaced], passed=False))
     assert (absent.status, absent.reason_code) == (TOOL_ERROR, "waitcheck_diagnostic_invalid")
+    # Next to a hazard that says where it is, that hazard stays a finding. The list is then not all of the
+    # kernel's hazards, so no baseline excuses it.
+    for extra in (unplaced, "not a record"):
+        both = parse_waitcheck_fixture(waitcheck_line(diagnostics=[extra, diagnostic], passed=False))
+        assert both.status == FINDING and [item.location for item in both.findings] == [".text+0x50"]
+        assert both.findings[0].metadata["baseline_excusable"] is False
+        assert both.details == "1 other diagnostic(s) did not say where they are"
+    assert "baseline_excusable" not in result.findings[0].metadata
+    # The tool's record does not set the comparison's own keys.
+    marked = parse_waitcheck_fixture(waitcheck_line(
+        diagnostics=[{**diagnostic, "baseline_unplaced": True, "baseline_object": "f" * 64}], passed=False))
+    assert "baseline_unplaced" not in marked.findings[0].metadata
+    assert marked.findings[0].metadata["baseline_object"] == "a" * 64
 
 
 def test_waitcheck_hazard_pattern_names_the_two_instructions_without_operands():

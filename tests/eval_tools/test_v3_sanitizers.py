@@ -246,15 +246,17 @@ class EchoRuntime:
 
 
 def _race(site: str, pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read", *, where: str = "wg=(0,0,0)",
-          kernel: str = "k", kind: str = "vgpr-race", code_object: str = "") -> Finding:
+          kernel: str = "k", kind: str = "vgpr-race", code_object: str = "", unplaced: bool = False) -> Finding:
     """A race finding as the rocJITsu parser builds it: ``where`` is the part of the location a run decides."""
-    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
+    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, BASELINE_UNPLACED
 
     metadata = {"kernel": kernel, BASELINE_SITE: f"vgpr,counter=lgkmcnt,site={site}"}
     if pattern:
         metadata[BASELINE_PATTERN] = pattern
     if code_object:
         metadata[BASELINE_OBJECT] = code_object
+    if unplaced:
+        metadata[BASELINE_UNPLACED] = True
     return Finding(kind=kind, severity=FindingSeverity.ERROR, message="race", locations=(f"{where},site={site}",),
                    metadata=metadata)
 
@@ -369,6 +371,120 @@ def test_within_one_code_object_nothing_moved():
     assert _moved_findings((_race("mfma@0x11728<-read@0x1171c", code_object="b" * 64, where="wg=(7,0,0)"),), baseline) == ()
 
 
+def test_a_finding_in_code_the_baseline_ran_does_not_borrow_from_another_code_object():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    a, b, c = "a" * 64, "b" * 64, "c" * 64
+    x, y, z = "mfma@0x100<-read@0x80", "mfma@0x200<-read@0x180", "mfma@0x300<-read@0x280"
+    baseline = (_race(x, code_object=a), _race(y, code_object=b))
+    # The candidate changed the first code object (its finding moved) and kept the second, where it now has
+    # the hazard at another site: that one is not the first object's finding moved, though the counts agree.
+    assert not _baseline_reports_every((_race(x, code_object=c), _race(z, code_object=b)), baseline)
+    # Kept as it was, the second object's finding is at its site and the first one's moved.
+    moved = _race(z, code_object=c)
+    assert _moved_findings((moved, _race(y, code_object=b)), baseline) == (moved,)
+    # A code object the baseline ran without a finding in it is the baseline's code too: a v3 tool lists
+    # what its run captured.
+    only = (_race(x, code_object=a),)
+    assert not _baseline_reports_every((_race(z, code_object=b),), only, (a, b))
+    assert _baseline_reports_every((_race(z, code_object=b),), only, (a,))
+    assert _baseline_reports_every((_race(z, code_object=c),), only, (a, b))
+    # Nor is a finding in a kept code object another code object's because the offsets happen to agree.
+    assert not _baseline_reports_every((_race(x, code_object=b),), only, (a, b))
+    assert not _baseline_reports_every((_race(x, code_object=b), _race(y, code_object=b)), baseline)
+    assert _baseline_reports_every((_race(x, code_object=c),), only, (a, b))
+
+
+def test_a_report_that_could_not_be_placed_is_compared_by_pattern_in_its_code_object():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    b = "b" * 64
+    placed = (_race("mfma@0x100<-read@0x80", code_object=b),)
+    # The runtime did not say where the code object was loaded: the report's PCs are absolute, and differ
+    # from the offsets of the other run of the same code object (and from another run's absolute PCs).
+    absolute = _race("mfma@pc=0x7f0000000100<-read@pc=0x7f0000000080", code_object=b, unplaced=True)
+    assert _moved_findings((absolute,), placed) == (absolute,)
+    assert _moved_findings(placed, (absolute,)) == placed
+    again = _race("mfma@pc=0x7e0000000100<-read@pc=0x7e0000000080", code_object=b, unplaced=True)
+    assert _moved_findings((again,), (absolute,)) == (again,)
+    # One baseline finding still excuses one.
+    assert not _baseline_reports_every((absolute, again), placed)
+    # And only its own code object's: another retained object's finding is not this one.
+    assert not _baseline_reports_every((absolute,), (_race("mfma@0x100<-read@0x80", code_object="a" * 64),), (b,))
+
+
+def test_a_bare_site_says_nothing_about_another_code_object():
+    from src.eval_tools.manager import _baseline_reports_every
+
+    site = "mfma@0x80<-read@0x60"
+    # Two reports without their trace rows at the same offsets of two code objects: the offsets alone do
+    # not say that the same instructions lie there.
+    assert not _baseline_reports_every((_race(site, None, code_object="c" * 64),),
+                                       (_race(site, None, code_object="b" * 64),))
+    assert _baseline_reports_every((_race(site, None, code_object="b" * 64),),
+                                   (_race(site, None, code_object="b" * 64, where="wg=(4,0,0)"),))
+    # A site that describes the defect itself (where a Volta run stopped and what it did there, a TileLens
+    # location) is the finding's location, and matches in a changed code object.
+    def stopped(code_object: str) -> Finding:
+        return Finding(kind="volta-pending_read", severity=FindingSeverity.ERROR, message="stopped",
+                       locations=("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load",),
+                       metadata={"kernel": "k", "baseline_object": code_object})
+
+    assert _baseline_reports_every((stopped("c" * 64),), (stopped("b" * 64),))
+
+
+def test_reports_of_one_site_that_name_different_instructions_match_nothing():
+    from itertools import permutations
+
+    from src.eval_tools.manager import _baseline_reports_every, _units
+
+    site, b = "mfma@0x80<-read@0x60", "b" * 64
+    one = _race(site, "RAW vgpr lgkmcnt v_mfma<-ds_read", code_object=b)
+    other = _race(site, "RAW vgpr lgkmcnt v_mfma<-buffer_load", code_object=b, where="wg=(1,0,0)")
+    assert [unit.conflicted for unit in _units((one, other))] == [True]
+    # Whichever report comes first: the finding is not the baseline's one or the other.
+    for reports in permutations((one, other)):
+        assert not _baseline_reports_every(reports, (one,))
+        assert not _baseline_reports_every(reports, (other,))
+        assert not _baseline_reports_every((one,), reports)
+        # The record shows the same report of the finding either way.
+        assert _units(reports)[0].finding is one
+
+
+def test_the_matching_moves_an_earlier_match_to_cover_every_finding():
+    from itertools import permutations, product
+
+    from src.eval_tools.manager import _assignment, _baseline_reports_every, _matching
+
+    # The first finding can take either baseline finding and takes the first; the second can take only that
+    # one. A search that never moves an earlier match leaves the second without one.
+    assert _matching([[0, 1], [0]], {}) == {0: 1, 1: 0}
+    # The same when the first match was made in the same-site pass.
+    assert _matching([[0, 1], [0]], _matching([[0], []], {})) == {0: 1, 1: 0}
+    # Against a search over every assignment, for every graph of three findings a side in which an edge is
+    # absent, a same-site edge or another edge.
+    for kinds in product((0, 1, 2), repeat=9):
+        here = [[b for b in range(3) if kinds[3 * c + b] == 1] for c in range(3)]
+        every = [[b for b in range(3) if kinds[3 * c + b]] for c in range(3)]
+        # Any matching is part of an assignment of all three, so the largest is the best of those.
+        best = max(sum(order[c] in every[c] for c in range(3)) for order in permutations(range(3)))
+        owner = _matching(every, _matching(here, {}))
+        assert len(owner) == best and all(b in every[c] for b, c in owner.items()), kinds
+
+    # In the rule itself: the candidate's first finding (by order) is at the site of the baseline's first and
+    # could also be its second, moved; the candidate's second is a report that could not be placed in the
+    # baseline's first code object, which only that object's finding excuses.
+    a, c = "a" * 64, "c" * 64
+    baseline = (_race("mfma@0x100<-read@0x80", code_object=a), _race("mfma@0x200<-read@0x180", code_object="e" * 64))
+    candidate = (_race("mfma@0x100<-read@0x80", code_object=c),
+                 _race("mfma@pc=0x7f0000000100<-read@pc=0x7f0000000080", code_object=a, unplaced=True))
+    for ours in permutations(candidate):
+        for theirs in permutations(baseline):
+            assigned = _assignment(ours, theirs)
+            assert assigned is not None and sorted(how for _, how in assigned) == ["pattern", "pattern"]
+    assert not _baseline_reports_every(candidate, baseline[:1])
+
+
 def test_another_report_of_one_instruction_pair_is_the_same_race():
     from src.eval_tools.manager import _moved_findings
 
@@ -475,10 +591,15 @@ class MovedRacePlugin(RolePlugin):
 
     pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read"
 
+    candidate_object: str = ""
+    baseline_objects: tuple = ()
+
     def parse(self, context, execution):
-        site = "mfma@0x2db0<-read@0x2b6c" if execution.command[-1] == "baseline" else "mfma@0x2d00<-read@0x2abc"
+        baseline = execution.command[-1] == "baseline"
+        site = "mfma@0x2db0<-read@0x2b6c" if baseline else "mfma@0x2d00<-read@0x2abc"
         return ToolRunResult(tool=self.name, execution=ExecutionStatus.COMPLETED, finding=FindingStatus.FOUND,
-                             findings=(_race(site, self.pattern),))
+                             findings=(_race(site, self.pattern, code_object="" if baseline else self.candidate_object),),
+                             metadata={"code_objects": list(self.baseline_objects)} if baseline else {})
 
 
 @pytest.mark.parametrize("pattern,allowed", [("RAW vgpr lgkmcnt v_mfma<-ds_read", True), (None, False)])
@@ -499,6 +620,19 @@ def test_the_baseline_check_records_findings_excused_by_pattern(tmp_path, patter
     if allowed:
         assert check["excused_distinct"] == 1 and check["excused"][0]["matched_by"] == "pattern"
         assert check["excused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
+
+
+@pytest.mark.parametrize("captured,allowed", [(("b" * 64,), False), (("a" * 64,), True), ((), True)])
+def test_the_baseline_check_reads_the_code_objects_the_baseline_ran(tmp_path, captured, allowed):
+    # The candidate's finding is in code object b at another site than the baseline's. When the baseline run
+    # captured b too, nothing moved there.
+    registry = ToolRegistry()
+    registry.register(MovedRacePlugin(candidate_object="b" * 64, baseline_objects=captured))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    report = EvalToolManager(registry, EchoRuntime()).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    assert report.decision.allowed is allowed
 
 
 @pytest.mark.parametrize("found_for,baseline_kind,allowed,shared", [
@@ -892,6 +1026,19 @@ def test_waitcheck_v3_aggregates_one_parse_per_kernel(tmp_path):
         _waitcheck_artifacts(tmp_path / "mixed", [_waitcheck_payload(sha, "k", [unplaced]),
                                                   _waitcheck_payload(sha, "k", [hazard])]), execution())
     assert mixed.finding == FindingStatus.FOUND and len(mixed.findings) == 1
+    # In one kernel's list, too: the placed hazard is a finding. With the list not all placed, no baseline
+    # excuses it.
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from src.eval_tools.manager import _baseline_reports_every
+    together = get_plugin("rocjitsu_waitcheck").parse(
+        _waitcheck_artifacts(tmp_path / "together", [_waitcheck_payload(sha, "k", [hazard, unplaced])]), execution())
+    assert together.finding == FindingStatus.FOUND and len(together.findings) == 1
+    assert together.findings[0].metadata[BASELINE_EXCUSABLE] is False
+    assert BASELINE_EXCUSABLE not in found.findings[0].metadata
+    assert not _baseline_reports_every(together.findings, found.findings)
+    assert _baseline_reports_every(found.findings, together.findings)
+    # The result lists the code objects the run captured, for the baseline comparison.
+    assert found.metadata["code_objects"] == clean.metadata["code_objects"] == [sha]
 
 
 def test_waitcheck_v3_accepts_one_analyzed_kernel_of_a_multi_kernel_code_object(tmp_path):

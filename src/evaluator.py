@@ -163,10 +163,11 @@ def evaluate_kernel(
             for evaluation in report.evaluations:
                 tool_result = evaluation.result
                 if tool_result is not None and tool_result.metadata.get(BASELINE_ALSO_FOUND):
+                    check = tool_result.metadata.get("baseline_check") or {}
                     log.warning(
-                        "Evaluation tool %s: %d finding(s) not blocking because the baseline reports "
-                        "the same kind: %s",
-                        tool_result.tool, tool_result.findings_count,
+                        "Evaluation tool %s: %s finding(s) in %d report(s) not blocking because the baseline "
+                        "has each of them too: %s",
+                        tool_result.tool, check.get("excused_distinct", "?"), tool_result.findings_count,
                         ", ".join(sorted({item.kind for item in tool_result.findings})),
                     )
             results['pass_tool_gate'] = report.decision.allowed

@@ -530,18 +530,26 @@ BASELINE_EXCUSABLE = "baseline_excusable"
 # workgroup a race was first seen in), lists one defect several times (a
 # witness per byte and thread) or leaves out part of the defect (the
 # instruction whose result is used). The comparison matches on it in place of
-# the location.
+# the location. A site without a pattern is a bare place in the code object
+# (offsets, with nothing about the code there): it is compared only within
+# one code object.
 # ``BASELINE_PATTERN``: what the defect is without where it is (its hazard and
 # the instructions involved, without operands or offsets), for a finding that
 # names its instructions; it matches a baseline finding of the same kind and
-# pattern in another code object, where the code moved.
+# pattern where the code moved: in a code object the baseline did not run.
 # ``BASELINE_OBJECT``: the code object the finding is in (its SHA-256). A
 # finding at the same site in two code objects counts twice on its side, so
-# two candidate code objects do not share one baseline finding; and within
-# one code object nothing moved, so only the same site matches.
+# two candidate code objects do not share one baseline finding; and within a
+# code object the baseline ran too nothing moved, so only the same site
+# matches.
+# ``BASELINE_UNPLACED``: ``True`` when the report's addresses could not be
+# read as places in its code object (the runtime did not say where it was
+# loaded), so its site differs from run to run: within its code object it is
+# compared by pattern.
 BASELINE_SITE = "baseline_site"
 BASELINE_PATTERN = "baseline_pattern"
 BASELINE_OBJECT = "baseline_object"
+BASELINE_UNPLACED = "baseline_unplaced"
 
 
 @dataclass(frozen=True)
@@ -853,6 +861,7 @@ __all__ = [
     "BASELINE_OBJECT",
     "BASELINE_PATTERN",
     "BASELINE_SITE",
+    "BASELINE_UNPLACED",
     "CapabilityCheck",
     "CapabilityState",
     "EvaluationPlan",

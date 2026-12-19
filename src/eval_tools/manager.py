@@ -15,6 +15,7 @@ from .contracts import (
     BASELINE_OBJECT,
     BASELINE_PATTERN,
     BASELINE_SITE,
+    BASELINE_UNPLACED,
     CapabilityCheck,
     CapabilityState,
     EvaluationPlan,
@@ -62,9 +63,17 @@ class _Unit:
 
     A tool repeats a report (another launch, another workgroup, another byte
     between the same instructions); the same site in two code objects is two
-    findings. ``pattern`` is the reports' ``BASELINE_PATTERN`` (``None`` when
-    none names its instructions, or two disagree). ``complete`` is ``False``
-    when a report is marked ``BASELINE_EXCUSABLE: False``.
+    findings.
+
+    - ``pattern``: the reports' ``BASELINE_PATTERN``; ``None`` when none
+      names its instructions.
+    - ``conflicted``: two reports name different instructions. Such a
+      finding matches nothing.
+    - ``bare``: the site is a ``BASELINE_SITE`` (a place in the code object).
+      Without a pattern it says nothing about the code there.
+    - ``unplaced``: a report is marked ``BASELINE_UNPLACED``.
+    - ``complete``: no report is marked ``BASELINE_EXCUSABLE: False``.
+    - ``finding``: one of the reports, the same whatever their order.
     """
 
     kind: str
@@ -72,6 +81,9 @@ class _Unit:
     site: tuple[str, ...]
     code_object: str | None
     pattern: str | None
+    conflicted: bool
+    bare: bool
+    unplaced: bool
     complete: bool
     finding: Any
 
@@ -80,49 +92,75 @@ def _units(findings: tuple) -> list[_Unit]:
     """``findings`` as units, in an order that does not depend on the order of the reports."""
     merged: dict[tuple, list] = {}
     for item in findings:
-        metadata = item.metadata or {}
-        code_object = metadata.get(BASELINE_OBJECT)
-        entry = merged.setdefault((*_finding_signature(item), str(code_object) if code_object else None),
-                                  [item, set(), True])
-        if metadata.get(BASELINE_PATTERN):
-            entry[1].add(str(metadata[BASELINE_PATTERN]))
-        entry[2] = entry[2] and metadata.get(BASELINE_EXCUSABLE) is not False
-    return [_Unit(*key, pattern=next(iter(patterns)) if len(patterns) == 1 else None, complete=complete, finding=item)
-            for key, (item, patterns, complete) in sorted(merged.items(), key=lambda pair: repr(pair[0]))]
+        code_object = (item.metadata or {}).get(BASELINE_OBJECT)
+        merged.setdefault((*_finding_signature(item), str(code_object) if code_object else None), []).append(item)
+    units = []
+    for key, reports in sorted(merged.items(), key=lambda pair: repr(pair[0])):
+        described = [item.metadata or {} for item in reports]
+        patterns = {str(metadata[BASELINE_PATTERN]) for metadata in described if metadata.get(BASELINE_PATTERN)}
+        units.append(_Unit(
+            *key,
+            pattern=next(iter(patterns)) if len(patterns) == 1 else None,
+            conflicted=len(patterns) > 1,
+            bare=any(metadata.get(BASELINE_SITE) for metadata in described),
+            unplaced=any(metadata.get(BASELINE_UNPLACED) for metadata in described),
+            complete=all(metadata.get(BASELINE_EXCUSABLE) is not False for metadata in described),
+            finding=min(reports, key=lambda item: (tuple(item.locations), str(item.message))),
+        ))
+    return units
 
 
 def _same_code(candidate: _Unit, baseline: _Unit) -> bool:
     return candidate.code_object is not None and candidate.code_object == baseline.code_object
 
 
-def _at_its_site(candidate: _Unit, baseline: _Unit) -> bool:
+def _at_its_site(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) -> bool:
     """The baseline finding at the candidate finding's own site: same kind, kernel and site.
 
-    Where both name their instructions the patterns agree (other code can lie
-    at the same offsets of a changed code object). Where only one does, the
-    two are in the same code object: its instructions are then the same.
+    In the same code object the instructions at a site are the same, whether
+    or not both reports name them. A finding in a code object the baseline
+    ran too (``retained``) is the baseline's only in that code object. In
+    code the baseline did not run, other instructions can lie at the same
+    offsets: both findings then name their instructions and the names agree,
+    or neither does and the site is not a bare place in a code object but
+    describes the defect itself (the position a Volta run stopped at with
+    what it did there, a TileLens location).
     """
+    if candidate.conflicted or baseline.conflicted:
+        return False
     if (candidate.kind, candidate.kernel, candidate.site) != (baseline.kind, baseline.kernel, baseline.site):
         return False
-    if candidate.pattern == baseline.pattern:
-        return True
-    return (candidate.pattern is None or baseline.pattern is None) and _same_code(candidate, baseline)
+    if _same_code(candidate, baseline):
+        return candidate.pattern is None or baseline.pattern is None or candidate.pattern == baseline.pattern
+    if candidate.code_object in retained:
+        return False
+    if candidate.pattern is not None and baseline.pattern is not None:
+        return candidate.pattern == baseline.pattern
+    return candidate.pattern is None and baseline.pattern is None and not (candidate.bare or baseline.bare)
 
 
-def _moved(candidate: _Unit, baseline: _Unit) -> bool:
-    """The baseline finding elsewhere in changed code: same kind and pattern, in another code object.
+def _moved(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) -> bool:
+    """The baseline finding elsewhere in changed code: same kind and pattern, in code the baseline did not run.
 
-    A baseline finding from an incomplete list stands only where it is, and
-    within one code object nothing moved.
+    A baseline finding from an incomplete list stands only where it is. In a
+    code object the baseline ran too (``retained``) nothing moved, so a
+    finding there is the baseline's only at its site; a finding of that code
+    object matches by pattern only when one of the two reports could not be
+    placed in it.
     """
-    return (candidate.pattern is not None and (candidate.kind, candidate.pattern) == (baseline.kind, baseline.pattern)
-            and baseline.complete and not _same_code(candidate, baseline))
+    if candidate.conflicted or baseline.conflicted or candidate.pattern is None or not baseline.complete:
+        return False
+    if (candidate.kind, candidate.pattern) != (baseline.kind, baseline.pattern):
+        return False
+    if candidate.code_object is None or candidate.code_object not in retained:
+        return True
+    return _same_code(candidate, baseline) and (candidate.unplaced or baseline.unplaced)
 
 
 def _of_its_kind(candidate: _Unit, baseline: _Unit) -> bool:
     """For a finding with neither kernel, site nor pattern (a page fault): a baseline finding of the same kind."""
     return candidate.kernel is None and not candidate.site and candidate.pattern is None \
-        and candidate.kind == baseline.kind
+        and not candidate.conflicted and candidate.kind == baseline.kind
 
 
 def _matching(edges: list[list[int]], owner: dict[int, int]) -> dict[int, int]:
@@ -130,8 +168,9 @@ def _matching(edges: list[list[int]], owner: dict[int, int]) -> dict[int, int]:
 
     ``edges[i]`` lists the baseline units candidate unit ``i`` may take. Each
     unmatched candidate unit looks for a free baseline unit, moving matched
-    ones to another of theirs where that frees one (an augmenting path), so
-    the result does not depend on which unit is tried first.
+    ones to another of theirs where that frees one (an augmenting path). A
+    unit that is matched stays matched, and the number matched at the end is
+    the largest possible, whichever unit is tried first.
     """
     held = {candidate: baseline for baseline, candidate in owner.items()}
     for start in range(len(edges)):
@@ -157,7 +196,7 @@ def _matching(edges: list[list[int]], owner: dict[int, int]) -> dict[int, int]:
     return owner
 
 
-def _assignment(candidate: tuple, baseline: tuple) -> list[tuple[_Unit, str]] | None:
+def _assignment(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) -> list[tuple[_Unit, str]] | None:
     """How each candidate finding is one of the baseline's (``site``, ``pattern`` or ``kind``), or ``None``.
 
     Every candidate finding needs a baseline finding of its own; a baseline
@@ -165,22 +204,32 @@ def _assignment(candidate: tuple, baseline: tuple) -> list[tuple[_Unit, str]] | 
 
     - the one at the same kind, kernel and site (``_at_its_site``); or
     - because the candidate's code is laid out differently (other offsets
-      and registers, a renamed kernel), one of the same kind and pattern in
-      another code object (``_moved``); or
+      and registers, a renamed kernel), one of the same kind and pattern, for
+      a finding in a code object the baseline did not run (``_moved``); or
     - for a finding with neither kernel, site nor pattern (a page fault, a
       CSAN race), one of the same kind.
 
-    The findings are assigned so that as many as possible have one (a maximum
-    matching), preferring the same site. A candidate finding its tool marks
+    A finding in a code object the baseline ran too is the baseline's only
+    in that code object, where nothing moved: ``baseline_objects`` are the
+    code objects the baseline run captured, with or without a finding, next
+    to those of its findings.
+
+    Whether every finding can have one is decided by a maximum matching, so
+    it does not depend on the order of the reports. The search tries the
+    same site first; which of several possible baseline findings a finding
+    is recorded with (and so ``site`` or ``pattern``) is that search's
+    choice, not part of the verdict. A candidate finding its tool marks
     ``BASELINE_EXCUSABLE: False`` (its location does not name the defect, or
     its list is incomplete) is never excused.
     """
     if any((item.metadata or {}).get(BASELINE_EXCUSABLE) is False for item in candidate):
         return None
     ours, theirs = _units(candidate), _units(baseline)
-    here = [[index for index, other in enumerate(theirs) if _at_its_site(unit, other)] for unit in ours]
+    retained = frozenset(str(item) for item in baseline_objects if item) | frozenset(
+        unit.code_object for unit in theirs if unit.code_object)
+    here = [[index for index, other in enumerate(theirs) if _at_its_site(unit, other, retained)] for unit in ours]
     elsewhere = [[index for index, other in enumerate(theirs)
-                  if index not in here[position] and (_moved(unit, other) or _of_its_kind(unit, other))]
+                  if index not in here[position] and (_moved(unit, other, retained) or _of_its_kind(unit, other))]
                  for position, unit in enumerate(ours)]
     owner = _matching([first + second for first, second in zip(here, elsewhere)], _matching(here, {}))
     if len(owner) < len(ours):
@@ -190,15 +239,15 @@ def _assignment(candidate: tuple, baseline: tuple) -> list[tuple[_Unit, str]] | 
             for position, unit in enumerate(ours)]
 
 
-def _moved_findings(candidate: tuple, baseline: tuple) -> tuple | None:
+def _moved_findings(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) -> tuple | None:
     """The candidate findings the baseline has elsewhere in its code, or ``None`` when it lacks one."""
-    assigned = _assignment(candidate, baseline)
+    assigned = _assignment(candidate, baseline, baseline_objects)
     return None if assigned is None else tuple(unit.finding for unit, how in assigned if how == "pattern")
 
 
-def _baseline_reports_every(candidate: tuple, baseline: tuple) -> bool:
+def _baseline_reports_every(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) -> bool:
     """Whether every candidate finding is also one of the baseline's (see ``_assignment``)."""
-    return _assignment(candidate, baseline) is not None
+    return _assignment(candidate, baseline, baseline_objects) is not None
 
 
 def _unit_identity(unit: _Unit) -> dict[str, Any]:
@@ -214,6 +263,9 @@ def _unit_identity(unit: _Unit) -> dict[str, Any]:
         identity["pattern"] = unit.pattern
     if unit.code_object:
         identity["code_object"] = unit.code_object
+    for name in ("conflicted", "unplaced"):
+        if getattr(unit, name):
+            identity[name] = True
     if not unit.complete:
         identity["complete"] = False
     return identity
@@ -729,7 +781,11 @@ class EvalToolManager:
             # counts each site of a kernel and code object once.
             check["distinct_findings"] = len(theirs)
             check["findings"] = [_unit_identity(unit) for unit in theirs[:_LISTED_FINDINGS]]
-            assigned = _assignment(result.findings, baseline.findings)
+            # The code objects the baseline run analysed (a v3 tool lists
+            # them): a candidate finding in one of them did not move.
+            objects = baseline.metadata.get("code_objects")
+            assigned = _assignment(result.findings, baseline.findings,
+                                   tuple(objects) if isinstance(objects, (list, tuple)) else ())
             if assigned is not None:
                 metadata[BASELINE_ALSO_FOUND] = True
                 # The candidate findings this excuses, once each, so a report

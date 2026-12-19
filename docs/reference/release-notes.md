@@ -28,7 +28,8 @@ This topic summarizes the features available in each AgentKernelArena release. F
     instructions as one finding;
   - matches a candidate that changed the kernel, so that the baseline's
     hazards lie at other offsets, by the hazard and the names of the
-    instructions involved;
+    instructions involved; in a code object the baseline ran too, a finding
+    matches only at its site;
   - lets each baseline finding excuse one candidate finding, counted per
     site and code object.
 
@@ -36,8 +37,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   than the baseline is blocked where the old rule compared sets of
   locations: the same site in a second code object, a second missing wait at
   one instruction, a Volta conflict between another pair of instructions. A
-  result whose candidate was excused through the baseline should be
-  evaluated again; a result without a gate finding is not affected.
+  Waitcheck diagnostic without an offset is no longer placed at offset 0:
+  alone it leaves its kernel unverified, and next to placed hazards those
+  are findings no baseline excuses. A result whose candidate was excused
+  through the baseline should be evaluated again; a result without a gate
+  finding is not affected.
   `baseline_check` records the findings on both sides with what they were
   matched on. The default tool images are rebuilt on first use (their label
   covers `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>`

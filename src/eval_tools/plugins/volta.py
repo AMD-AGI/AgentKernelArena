@@ -438,19 +438,32 @@ _WITNESS_THREAD = re.compile(r" \((?:t\d+|async op \d+|generation \d+)\)")
 _WITNESS_NUMBER = re.compile(r"(?<![\w?])(?:a\d+\+)?(?:0x[0-9a-fA-F?]+|\d+)(?![\w?])")
 
 
-def _witness(location: str) -> tuple[str, list[str], list[str]] | None:
+_WITNESS_BARRIER = re.compile(r"(\bbarrier \d+\b)")
+
+
+def _witness(location: str, barriers: bool = False) -> tuple[str, list[str], list[str]] | None:
     """A witness location as its rule, the text around its instructions and the instructions.
 
     The text is without the byte and the threads behind the accesses (numbers
-    masked, thread tags removed). ``None`` for a location that names no
-    instruction (the position a run stopped at), or one cut inside an
-    instruction, which names it only in part.
+    masked, thread tags removed). With ``barriers``, the number of a barrier
+    stays: it says which barrier of the kernel a generation violation is
+    about, where the generations are instances of it. ``None`` for a location
+    that names no instruction (the position a run stopped at), or one cut
+    inside an instruction, which names it only in part.
     """
     rule, at, witness = location.partition("@")
     pieces = _WITNESS_QUOTED.split(witness)   # text, instruction, text, instruction, ..., text
     if not at or len(pieces) < 3 or location.count("`") % 2:
         return None
-    return rule + at, [_WITNESS_NUMBER.sub("#", _WITNESS_THREAD.sub("", piece)) for piece in pieces[::2]], pieces[1::2]
+
+    def masked(piece: str) -> str:
+        piece = _WITNESS_THREAD.sub("", piece)
+        if not barriers:
+            return _WITNESS_NUMBER.sub("#", piece)
+        return "".join(part if index % 2 else _WITNESS_NUMBER.sub("#", part)
+                       for index, part in enumerate(_WITNESS_BARRIER.split(piece)))
+
+    return rule + at, [masked(piece) for piece in pieces[::2]], pieces[1::2]
 
 
 def _joined(prefix: str, texts: list[str], instructions: list[str]) -> str:
@@ -463,10 +476,11 @@ def finding_site(location: str) -> str:
 
     Volta lists a witness per byte and per pair of threads, so one pair of
     instructions can have several: they are one defect in the code, the
-    missing synchronization between the two. ``""`` for a location that names
-    no instruction.
+    missing synchronization between the two. Violations at two barriers of
+    the kernel are two, also between the same instructions. ``""`` for a
+    location that names no instruction.
     """
-    parts = _witness(location)
+    parts = _witness(location, barriers=True)
     return "" if parts is None else _joined(*parts)
 
 
@@ -836,7 +850,7 @@ class VoltaPlugin:
                 unverified.append(f"{entry.get('directory')}: {problem}"[:600])
             else:
                 repeats += 1
-        metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
+        metadata = {**v3_tools._metadata(index, parsed, manifest), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1), "repeated_launches": repeats}
         # When time limits left no launch with a verdict (in both layouts), the
         # tool timed out: that blocks a baseline promotion.

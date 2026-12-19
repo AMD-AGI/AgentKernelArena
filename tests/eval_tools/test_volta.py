@@ -138,6 +138,17 @@ def test_a_witness_site_is_its_instructions_without_the_byte_and_the_threads():
     # Another line is another site.
     assert finding_site(first.replace("line 352", "line 372")) != finding_site(first)
     assert finding_site("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
+    # A generation violation says which barrier of the kernel it is about: two barriers between the same
+    # instructions are two sites. The generations are instances of it, and the pattern leaves both out.
+    from src.eval_tools.plugins.volta import finding_pattern
+    epoch = ("VR2@generation 3 of barrier 0 is not separated from generation 4: `line 40: ds_write_b32 v1, v2` "
+             "(generation 3), `line 44: ds_read_b32 v0, v0` (generation 4)")
+    assert finding_site(epoch) == finding_site(epoch.replace("generation 3", "generation 5")) == (
+        "VR2@generation # of barrier 0 is not separated from generation #: `line 40: ds_write_b32 v1, v2`, "
+        "`line 44: ds_read_b32 v0, v0`")
+    assert finding_site(epoch.replace("barrier 0", "barrier 1")) != finding_site(epoch)
+    assert finding_pattern(epoch.replace("barrier 0", "barrier 1")) == finding_pattern(epoch) == (
+        "VR2@generation # of barrier # is not separated from generation #: `ds_write_b32`, `ds_read_b32`")
 
 
 def test_a_conflict_in_a_kernel_that_moved_matches_the_baseline_by_pattern():

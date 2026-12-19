@@ -119,30 +119,41 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     the same two instructions. Each side's reports are merged into one
     finding per kind, kernel, site and code object. The same site in two
     code objects that export the kernel is two findings.
-  - **One baseline finding excuses one candidate finding.** The manager
-    assigns baseline findings to candidate findings so that as many as
-    possible have one (a maximum matching, so the result does not depend on
-    the order of the reports). The candidate is excused only when every
-    finding has a baseline finding of its own. A candidate with more
-    findings than the baseline added one.
+  - **One baseline finding excuses one candidate finding.** The candidate
+    is excused only when every finding can have a baseline finding of its
+    own. Whether that is possible is decided by a maximum matching, so the
+    verdict does not depend on the order of the reports. A candidate with
+    more findings than the baseline added one. The search tries the same
+    site first; which of several possible baseline findings a finding is
+    recorded with is the search's choice, not part of the verdict.
   - **At the same site.** A candidate finding takes the baseline finding of
     the same kind, kernel and site. Where both name their instructions, the
     names must agree, since other code can lie at the same offsets of a
-    changed code object. Where only one does (a rocJITsu report without its
-    trace rows), the two must be in the same code object.
+    changed code object. Where one of them does not (a rocJITsu report
+    without its trace rows), the two must be in the same code object. That
+    also holds where neither does and the site is a bare place in the code
+    object (the offsets of a rocJITsu or Waitcheck finding): offsets say
+    nothing about the code in another code object. A site that describes
+    the defect itself (the position a Volta run stopped at with what it did
+    there, a TileLens location) matches in any code object.
   - **Where the code moved.** A candidate that changes a kernel moves its
     code: the baseline's own hazards then lie at other offsets, use other
     registers, and may be in a renamed kernel. A finding that names its
     instructions therefore also takes a baseline finding of the same kind
-    and pattern in another code object. The pattern is the hazard and the
-    instructions involved, by name, without operands, offsets or line
-    numbers (`RAW vgpr lgkmcnt
+    and pattern, when it is in a code object the baseline did not run. The
+    pattern is the hazard and the instructions involved, by name, without
+    operands, offsets or line numbers (`RAW vgpr lgkmcnt
     v_mfma_scale_f32_32x32x64_f8f6f4<-ds_read_b64_tr_b8` for rocJITsu, the
     wait counter and the two instructions for Waitcheck, the conflict and
-    its instructions for a Volta witness). Within one code object nothing
-    moved: a candidate that runs the baseline's own code object and reports
-    the hazard between another pair of the same instructions has a finding
-    the baseline's run lacks, and is blocked.
+    its instructions for a Volta witness). In a code object the baseline
+    ran too, nothing moved: a finding there is the baseline's only at its
+    site in that code object, and takes no finding of another code object,
+    whether by pattern or because the offsets happen to agree. So a
+    candidate that keeps one of the baseline's code objects and reports the
+    hazard between another pair of the same instructions in it has a
+    finding the baseline's run lacks, and is blocked. The schema-v3 tools
+    list the code objects a run captured (`code_objects` in the tool's
+    result), with or without a finding in them.
   - **Without a place.** A finding with neither kernel, location nor pattern
     (a page fault, an allocator-sensitive output, a CSAN race) takes a
     baseline finding of its kind. Not the other way round: a baseline
@@ -151,36 +162,47 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   - **Never excused.** A finding its tool marks as not naming its defect: a
     rocJITsu report with no program counter or without the conflicting
     access (a baseline race on the same byte and lane may come from other
-    instructions), and the witnesses of a Volta list that was cut short.
+    instructions), the witnesses of a Volta list that was cut short, and
+    the Waitcheck hazards of a kernel one of whose diagnostics does not say
+    where it is. Reports of one site that name different instructions
+    match nothing, on either side.
 
   What a site is depends on the tool:
 
-  - **rocJITsu**: the kind of memory, the wait counter of a register hazard,
-    and the offsets of the two accesses in their code object, which the
-    replay launcher reads from where the runtime loaded it. The location
-    also names the workgroup, wave and lane, the LDS byte or register, the
-    wave on the other side of the race and the instructions' text; these
-    are not part of the site. rocJITsu reports a race from whichever
-    workgroup reached it first, and that differs between two runs of one
-    code object: three runs of an unchanged FlyDSL baseline named
-    workgroups 10, 46 and 2 for the same hazard. A report whose load
-    address is unknown keeps its absolute PCs, so it matches a baseline
-    finding only at the same address.
+  - **rocJITsu**: the kind of memory, the hazard (`RAW`, `WAR`, `WAW`), the
+    wait counter of a register hazard, and the offsets of the two accesses
+    in their code object, which the replay launcher reads from where the
+    runtime loaded it. The location also names the workgroup, wave and
+    lane, the LDS byte or register, the wave on the other side of the race
+    and the instructions' text; these are not part of the site. rocJITsu
+    reports a race from whichever workgroup reached it first, and that
+    differs between two runs of one code object: three runs of an unchanged
+    FlyDSL baseline named workgroups 10, 46 and 2 for the same hazard. On a
+    runtime that does not say where a code object was loaded, a report
+    keeps its absolute PCs, which differ from run to run. Such a report is
+    marked `baseline_unplaced`: within its code object it is compared by
+    pattern, one for one, with the findings of that code object.
   - **Waitcheck**: the wait counter and the offsets of both instructions,
     the one that uses a result and the one that produced it. The location
     is the using instruction alone, which several missing waits share when
     one instruction uses several results. A diagnostic without the
     producer's offset says `?` for it: at its site it matches only a
     baseline diagnostic that lacks it too, for the same counter and using
-    instruction. A
-    diagnostic without its own offset is invalid: that kernel has no
-    verdict, and the gate records it as unverified.
+    instruction. Like any
+    finding that names its instructions, it can also be matched by pattern
+    in changed code. A diagnostic without its own offset cannot be placed.
+    Alone it leaves the kernel without a verdict, which the gate records as
+    unverified. Next to hazards that say where they are, those stay
+    findings; the list is then not all of the kernel's hazards, so no
+    baseline excuses them.
   - **Volta**: for a witness, its rule (VR1 to VR6) and the two instructions
     with their lines, counted from the kernel's label so code added before
     the kernel does not move them. The byte and the threads or asynchronous
     operations are not part of the site: Volta lists a witness per byte and
     pair of threads, and the witnesses between one pair of instructions are
-    one missing synchronization. A global address is named by its array and
+    one missing synchronization. A generation violation keeps the number of
+    its barrier, so violations at two barriers of the kernel are two
+    findings. A global address is named by its array and
     the offset into it, since absolute addresses move with the allocation
     layout (one outside every array is masked). For a run that stopped, the
     site is the instruction it stopped at (by its position in the kernel),
@@ -198,10 +220,13 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   baseline's hazards and adds another between the same instructions in
   changed code is excused. One that repeats the baseline's code (an unrolled
   loop, a second variant or copy of the kernel) has more findings of the
-  pattern than the baseline and is blocked. Two findings that name no
-  instructions match at the same site also across code objects: a candidate
-  instruction at the position a baseline Volta run stopped at, doing the
-  same thing to the same register or offset, matches the baseline's abort.
+  pattern than the baseline and is blocked. A site that describes the
+  defect matches in a changed code object without the instructions' names:
+  a candidate instruction at the position a baseline Volta run stopped at,
+  doing the same thing to the same register or offset, matches the
+  baseline's abort. A tool that does not list the code objects its
+  baseline run captured (anything but the schema-v3 lanes) lets a finding
+  move into a code object the baseline ran without a finding in it.
   On a task whose baseline has a finding without a place (it faults with
   the caching allocators off), that tool cannot block a candidate's finding
   of the same kind; the other gates still apply.
@@ -209,8 +234,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   The record's `baseline_check` lists the baseline's findings (`findings`,
   with their number in `distinct_findings`) and the candidate findings this
   excused (`excused`, `excused_distinct`), each with its kind, kernel,
-  locations, site, pattern and code object. An excused finding that was not
-  matched at its site says how (`matched_by: pattern` or `kind`), and
+  locations, site, pattern and code object, and with `unplaced`,
+  `conflicted` or `complete: false` where that applies. An excused finding
+  that was not matched at its site says how (`matched_by: pattern` or
+  `kind`), and
   `excused_by_pattern` counts those matched by pattern. Each list holds at
   most 16 entries; the counts are of all findings. The run log names the
   excused kinds.
