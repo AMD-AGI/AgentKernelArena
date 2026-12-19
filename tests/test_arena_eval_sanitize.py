@@ -360,6 +360,8 @@ class _Unprintable:
     (SystemExit(1), True, "FAIL"),
     # Also when what it exits with cannot be printed.
     (SystemExit(_Unprintable()), True, "FAIL"),
+    # An interrupt the role raises ends the run like an exit.
+    (KeyboardInterrupt(), True, "FAIL"),
 ])
 def test_a_bounds_run_that_did_not_finish_says_so(monkeypatch, ending, stopped, status):
     class Implementation:

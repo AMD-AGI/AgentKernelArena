@@ -184,15 +184,18 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     in its code object, the witnesses of a Volta list that was cut short,
     and the Waitcheck hazards of a kernel one of whose diagnostics does not
     say where it is. In a baseline such a finding excuses only a finding at
-    its site in its own code object, and nothing in changed code. Reports
-    of one site that name different instructions match nothing, on either
-    side.
+    its site in its own code object, nothing in changed code, and nothing
+    at all where the tool names no code object (TileLens, CSAN, the
+    page-fault guard). Reports of one site that name different
+    instructions match nothing, on either side.
   - **A report of another shape.** The page-fault guard, CSAN and TileLens
     read the report the task's runner prints. A report with an entry that
     is not as the runner writes it (a case row or access record that is
     no mapping, a location that is no list of strings) still gives its
     findings, and none of them is excused: what was skipped may say more
-    than what was read.
+    than what was read. The same holds for a metric that cannot be read as
+    a number and for a report that names another lane. Such findings in a
+    baseline excuse nothing either.
   - **Not compared.** A run whose output the worker cut at its byte limit
     says what the beginning of that output said. A candidate's findings
     from such a run stand without a baseline rerun (`baseline_check`
@@ -259,10 +262,11 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     candidate that copies the baseline reports the same location. The
     concrete run lists its first 16 stray accesses and counts all of them
     (`violation_records`). A candidate whose list is not whole (more
-    counted than listed, a run that ended in an error, in an exit the role
-    asked for or at a stray atomic compare-and-swap, or a report without
-    the count) is not excused: an access at another place can be among
-    those it does not list.
+    counted than listed, a run that ended in an error, in an exit or an
+    interrupt the role raised or at a stray atomic compare-and-swap, or a
+    report that does not say both the count and that the run finished) is
+    not excused: an access at another place can be among those it does not
+    list.
 
   Known limits, in both directions. A candidate that removes one of the
   baseline's hazards and adds another between the same instructions in

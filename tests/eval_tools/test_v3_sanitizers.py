@@ -530,12 +530,16 @@ def test_the_witnesses_between_one_pair_of_instructions_are_one_finding():
 def test_an_incomplete_baseline_list_excuses_only_what_it_lists():
     from src.eval_tools.manager import _baseline_reports_every, _moved_findings
 
-    listed = _witness("lines 348 and 352", "0x100", complete=False)
-    complete = _witness("lines 348 and 352", "0x100")
-    # The witness the baseline lists, at its site.
+    b, c = "b" * 64, "c" * 64
+    listed = _witness("lines 348 and 352", "0x100", complete=False, code_object=b)
+    complete = _witness("lines 348 and 352", "0x100", code_object=b)
+    # The witness the baseline lists, at its site in its code object.
     assert _moved_findings((complete,), (listed,)) == ()
+    # Not where the tool names no code object: there the finding has no place of its own to stand at.
+    assert not _baseline_reports_every((_witness("lines 348 and 352", "0x100"),),
+                                       (_witness("lines 348 and 352", "0x100", complete=False),))
     # The same conflict at other lines: the baseline's list was cut short, so it stands only where it is.
-    elsewhere = _witness("lines 360 and 364", "0x100")
+    elsewhere = _witness("lines 360 and 364", "0x100", code_object=b)
     assert not _baseline_reports_every((elsewhere,), (listed,))
     # Whichever report of the pair comes first, a complete one next to an incomplete one adds nothing.
     assert not _baseline_reports_every((elsewhere,), (complete, listed))
@@ -543,12 +547,11 @@ def test_an_incomplete_baseline_list_excuses_only_what_it_lists():
     # And the candidate's own incomplete list is never excused.
     assert not _baseline_reports_every((listed,), (complete,))
     # A listed witness matched where it is leaves a complete finding of the pattern for a moved one.
-    other = _witness("lines 400 and 404", "0x200")
-    assert _moved_findings((complete, _witness("lines 420 and 424", "0x200")), (listed, other)) == (
-        _witness("lines 420 and 424", "0x200"),)
+    other = _witness("lines 400 and 404", "0x200", code_object=b)
+    assert _moved_findings((complete, _witness("lines 420 and 424", "0x200", code_object=c)), (listed, other)) == (
+        _witness("lines 420 and 424", "0x200", code_object=c),)
     # Where it is means in its own code object: the same lines and instructions of a changed code object are
     # that object's, and what the baseline's list left out is unknown.
-    b, c = "b" * 64, "c" * 64
     kept = _witness("lines 348 and 352", "0x100", complete=False, code_object=b)
     assert _moved_findings((_witness("lines 348 and 352", "0x100", code_object=b),), (kept,)) == ()
     assert not _baseline_reports_every((_witness("lines 348 and 352", "0x100", code_object=c),), (kept,))
@@ -1107,9 +1110,51 @@ def test_a_finding_report_with_entries_of_another_shape_is_still_a_finding(tmp_p
     assert all(item.metadata.get(BASELINE_EXCUSABLE) is False for item in result.findings)
 
 
+def _decide(tmp_path, tool, candidate, baseline, name="reports"):
+    registry = ToolRegistry()
+    registry.register(get_plugin(tool))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": [tool]}})
+    outcome = EvalToolManager(registry, LaneRuntime(candidate=candidate, baseline=baseline)).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / name)
+    return outcome.decision.allowed
+
+
+def test_a_baseline_report_of_another_shape_excuses_nothing(tmp_path):
+    # The findings read from such a baseline report are marked like a candidate's, and a marked baseline
+    # finding without a code object has no place of its own to stand at.
+    access = {"op": "store", "kernel": "k", "address": "0x2000", "bytes": 4, "lanes": 1, "location": ["kernel.py:27"]}
+
+    def bounds(role, violations):
+        confirmation = {"status": "confirmed", "violation_records": 1, "stopped_early": False,
+                        "violations": violations}
+        return execution(report("tilelens", "FAIL", role=role, failure_kind="out_of_bounds",
+                                metadata={"confirmation": confirmation}), returncode=1)
+
+    assert _decide(tmp_path, "tilelens", bounds("candidate", [access]), bounds("baseline", [access]), "t1") is True
+    assert _decide(tmp_path, "tilelens", bounds("candidate", [access]), bounds("baseline", [access, None]),
+                   "t2") is False
+
+    def race(role, races):
+        return execution(report("csan", "FAIL", role=role, failure_kind="data_race", metadata={"races": races}),
+                         returncode=1)
+
+    assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race"]), "c1") is True
+    assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race", None]), "c2") is False
+
+    def mismatch(role, multiple):
+        return execution(report("page_fault_guard", "FAIL", role=role, failure_kind="numerical_mismatch",
+                                cases=[_mismatch_case(peak_bound_multiple=multiple)]), returncode=1)
+
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 50.0),
+                   "p1") is True
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 10 ** 350),
+                   "p2") is False
+
+
 def test_a_tilelens_location_of_another_shape_is_kept_and_not_excused(tmp_path):
     def found(location):
-        confirmation = {"status": "confirmed", "violation_records": 1,
+        confirmation = {"status": "confirmed", "violation_records": 1, "stopped_early": False,
                         "violations": [{"op": "store", "kernel": "k", "location": location}]}
         result = _parse("tilelens", tmp_path, execution(report(
             "tilelens", "FAIL", failure_kind="out_of_bounds", reason="x",
@@ -1205,14 +1250,15 @@ def test_tilelens_verdicts(tmp_path):
                 "confirmation": {"status": "confirmed", "violation_count": 1, "violations": [concrete],
                                  **confirmation}}), returncode=1))
 
-    found = confirmed(violation_records=1)
+    found = confirmed(violation_records=1, stopped_early=False)
     assert found.finding == FindingStatus.FOUND and "kernel.py:21" in found.findings[0].locations[0]
     # The concrete run lists its first stray accesses. Only a whole list can be compared with a baseline's:
     # more counted than listed, a run that stopped at a stray access, or no count at all leave it open
     # what else the role does.
     assert BASELINE_EXCUSABLE not in found.findings[0].metadata
-    for partial in ({"violation_records": 2}, {"violation_records": 1, "stopped_early": True}, {},
-                    {"violation_records": True}):
+    for partial in ({"violation_records": 2, "stopped_early": False}, {"violation_records": 1, "stopped_early": True},
+                    {}, {"violation_records": True, "stopped_early": False}, {"violation_records": 1},
+                    {"violation_records": 1, "stopped_early": []}):
         cut = confirmed(**partial)
         assert cut.finding == FindingStatus.FOUND and cut.findings[0].metadata[BASELINE_EXCUSABLE] is False
     nowhere = confirmed(violations=[], violation_records=0)

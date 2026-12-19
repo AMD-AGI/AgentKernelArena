@@ -221,13 +221,21 @@ def test_a_conflict_in_a_kernel_that_moved_matches_the_baseline_by_pattern():
 
 
 def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_unexcusable():
-    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_PATTERN, BASELINE_SITE
+    from dataclasses import replace
+
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
     from src.eval_tools.manager import _baseline_reports_every
     from src.eval_tools.plugins.base import parsed_to_run_result
 
-    def findings(conflicts: str):
+    b, c = "b" * 64, "c" * 64
+
+    def placed(items, code_object):
+        return tuple(replace(item, metadata={**item.metadata, BASELINE_OBJECT: code_object}) for item in items)
+
+    def findings(conflicts: str, code_object: str = b):
         log, code = volta_log({"memory-conflict freedom": conflicts})
-        return parsed_to_run_result("volta", judged_result(judge(read_log(log, code, ())), "k"), execution()).findings
+        return placed(parsed_to_run_result("volta", judged_result(judge(read_log(log, code, ())), "k"),
+                                           execution()).findings, code_object)
 
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (125 more)\n"})
     verdicts = judge(read_log(log, code, ()))
@@ -235,27 +243,31 @@ def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_u
     assert [item.status for item in verdicts if item.rule == "lds_race"] == ["rejected", "unchecked"]
     parsed = judged_result(verdicts, "k")
     assert [item.metadata.get(BASELINE_EXCUSABLE) for item in parsed.findings] == [False]
-    cut = parsed_to_run_result("volta", parsed, execution()).findings
+    unplaced = parsed_to_run_result("volta", parsed, execution()).findings
+    cut = placed(unplaced, b)
     # With the list incomplete, even a baseline listing the same conflict does not excuse it.
     assert not _baseline_reports_every(cut, cut)
     listed = findings(_READ_AFTER_WRITE)
     assert BASELINE_EXCUSABLE not in listed[0].metadata and _baseline_reports_every(listed, cut)
+    # Its own code object is where an incomplete list stands: without one it excuses nothing.
+    assert not _baseline_reports_every(tuple(replace(item, metadata={
+        key: value for key, value in item.metadata.items() if key != BASELINE_OBJECT}) for item in listed), unplaced)
     # The listed witness says where it is and between which instructions, like a complete one: the incomplete
     # list excuses that conflict where it is, not one that moved (what was cut off could be the moved one's).
     assert cut[0].metadata[BASELINE_SITE] == listed[0].metadata[BASELINE_SITE]
     assert cut[0].metadata[BASELINE_PATTERN] == listed[0].metadata[BASELINE_PATTERN]
-    elsewhere = findings(_READ_AFTER_WRITE.replace("line 348", "line 361").replace("line 352", "line 367"))
+    elsewhere = findings(_READ_AFTER_WRITE.replace("line 348", "line 361").replace("line 352", "line 367"), c)
     assert not _baseline_reports_every(elsewhere, cut) and _baseline_reports_every(elsewhere, listed)
     # A conflict the cut list names stays matched where it is while another, between other instructions of a
     # rule whose list is complete, moves.
     other = ("VR1@WriteRead conflict at Shared 0x200 between `line 400: ds_write_b64 v1, v2` (async op 1) and "
              "`line 404: ds_read_b64 v0, v0` (async op 2)")
     from tests.eval_tools.test_v3_sanitizers import _witness
-    kept = _witness(listed[0].metadata[BASELINE_SITE], "0x100", listed[0].metadata[BASELINE_PATTERN])
+    kept = _witness(listed[0].metadata[BASELINE_SITE], "0x100", listed[0].metadata[BASELINE_PATTERN], code_object=b)
     partial = _witness(listed[0].metadata[BASELINE_SITE], "0x100", listed[0].metadata[BASELINE_PATTERN],
-                       complete=False)
-    whole = _witness("pair 400/404", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`")
-    moved = _witness("pair 420/424", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`")
+                       complete=False, code_object=b)
+    whole = _witness("pair 400/404", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`", code_object=b)
+    moved = _witness("pair 420/424", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`", code_object=c)
     assert other and _baseline_reports_every((kept, moved), (partial, whole))
     # A failure that names no witness would match any other one: unverified.
     bare, code = volta_log({"memory-conflict freedom": ""})

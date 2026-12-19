@@ -119,7 +119,8 @@ def _at_its_site(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) ->
     In the same code object the instructions at a site are the same, whether
     or not both reports name them. A finding in a code object the baseline
     ran too (``retained``) is the baseline's only in that code object, and a
-    baseline finding from an incomplete list stands only in its own. In
+    baseline finding from an incomplete list stands only in its own: where
+    the tool names no code object, such a finding excuses nothing. In
     code the baseline did not run, other instructions can lie at the same
     offsets: both findings then name their instructions and the names agree,
     or neither does and the site is not a bare place in a code object but
@@ -134,7 +135,7 @@ def _at_its_site(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) ->
         return candidate.pattern is None or baseline.pattern is None or candidate.pattern == baseline.pattern
     if candidate.code_object in retained:
         return False
-    if not baseline.complete and candidate.code_object != baseline.code_object:
+    if not baseline.complete:
         return False
     if candidate.pattern is not None and baseline.pattern is not None:
         return candidate.pattern == baseline.pattern
@@ -163,8 +164,13 @@ def _placeless(unit: _Unit) -> bool:
 
 
 def _of_its_kind(candidate: _Unit, baseline: _Unit) -> bool:
-    """For a finding with neither kernel, site nor pattern (a page fault): a baseline finding of the same kind."""
-    return _placeless(candidate) and not candidate.conflicted and candidate.kind == baseline.kind
+    """For a finding with neither kernel, site nor pattern (a page fault): a baseline finding of the same kind.
+
+    Not one from an incomplete list or a report that could not be read whole:
+    it has no site to stand at.
+    """
+    return (_placeless(candidate) and not candidate.conflicted and baseline.complete
+            and candidate.kind == baseline.kind)
 
 
 def _matching(edges: list[list[int]], owner: dict[int, int]) -> dict[int, int]:

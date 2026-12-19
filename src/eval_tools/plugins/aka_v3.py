@@ -144,7 +144,9 @@ def lane_report(stdout: str, *, lane: str) -> tuple[Optional[dict], Optional[str
         return None, "lane_report_invalid_json"
     if not isinstance(report, dict) or report.get("action") != "sanitize":
         return None, "lane_report_wrong_action"
-    if (report.get("metadata") or {}).get("lane") != lane and report.get("status") == "PASS":
+    metadata = report.get("metadata")
+    named = metadata.get("lane") if isinstance(metadata, dict) else None
+    if named != lane and report.get("status") == "PASS":
         return None, "lane_report_wrong_lane"
     return report, None
 

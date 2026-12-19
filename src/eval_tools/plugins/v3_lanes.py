@@ -128,6 +128,16 @@ class _Read:
         self.odd = True
         return None
 
+    def metadata(self, report: dict, lane: str) -> dict:
+        """The report's metadata.
+
+        A failure before the lane started names no lane; a report that names
+        another lane is not this run's.
+        """
+        metadata = self.mapping(report.get("metadata"))
+        self.odd = self.odd or metadata.get("lane") not in (None, lane)
+        return metadata
+
     def marks(self) -> dict:
         return {BASELINE_EXCUSABLE: False} if self.odd else {}
 
@@ -216,10 +226,8 @@ class PageFaultGuardPlugin(_LanePlugin):
             # one, another action's) may say more.
             read.odd = error.reason_code not in (f"{self.lane}_timeout", f"{self.lane}_lane_report_missing")
             report = {}
-        metadata = read.mapping(report.get("metadata"))
-        # A failure before the lane started names no lane; a report that names
-        # another lane is not this run's.
-        read.odd = read.odd or metadata.get("lane") not in (None, self.lane)
+        metadata = read.metadata(report, self.lane)
+        read.mappings(report.get("cases"))  # their shape counts for a report that passed too
         failed = bool(report) and report.get("status") != "PASS"
         kind = read.name(report.get("failure_kind"))
         text = _failure_text(report, read) if failed else ""
@@ -304,6 +312,7 @@ def _gross_mismatch(report: dict, read: _Read) -> bool:
                         or (many and float(output.get("violation_fraction", 1.0)) > GROSS_VIOLATION_FRACTION)):
                     return True
             except (TypeError, ValueError, OverflowError):
+                read.odd = True  # a metric that cannot be read: gross, and not as the runner writes it
                 return True
     return False
 
@@ -325,7 +334,7 @@ class CsanPlugin(_LanePlugin):
         if error is not None:
             return error
         read = _Read()
-        metadata = read.mapping(report.get("metadata"))
+        metadata = read.metadata(report, self.lane)
         if report.get("failure_kind") == "data_race":
             raw = "\n".join(read.strings(metadata.get("races")))[:4000]
             finding = FindingRecord(kind="stream-data-race", message="CSAN reported an unsynchronized access "
@@ -376,7 +385,7 @@ class TileLensPlugin(_LanePlugin):
         if error is not None:
             return error
         read = _Read()
-        metadata = read.mapping(report.get("metadata"))
+        metadata = read.metadata(report, self.lane)
         confirmation = read.mapping(metadata.get("confirmation"))
         if report.get("failure_kind") == "out_of_bounds":
             if confirmation.get("status") != "confirmed":
@@ -393,7 +402,7 @@ class TileLensPlugin(_LanePlugin):
             # access names no place at all. Nor is a list whole that holds
             # anything but access records as the concrete run writes them.
             whole = (not read.odd and type(records) is int and records == len(listed)
-                     and not confirmation.get("stopped_early"))
+                     and confirmation.get("stopped_early") is False)
             marks = {} if whole else {BASELINE_EXCUSABLE: False}
             findings = tuple(
                 FindingRecord(kind="out-of-bounds",

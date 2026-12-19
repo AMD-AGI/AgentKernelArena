@@ -482,15 +482,16 @@ def bounds(contract, role: str) -> dict:
     except _BoundsStop:
         # The run ended at this access: what the kernel does after it was not seen.
         state["stopped_early"] = True
-    except (Exception, SystemExit) as exc:
-        # Nor after any other error (a stop the interpreter wrapped in an
-        # error of its own, a failure in a later launch, an exit the role
-        # asked for): the stray accesses listed so far are those of a run
-        # that did not finish, and they are still reported.
+    except BaseException as exc:
+        # Nor after anything else that ends it (a stop the interpreter
+        # wrapped in an error of its own, a failure in a later launch, an
+        # exit or an interrupt the role raised): the stray accesses listed so
+        # far are those of a run that did not finish, and they are still
+        # reported.
         state["stopped_early"] = True
         try:
             error = f"{type(exc).__name__}: {exc}"[:2000]
-        except (Exception, SystemExit):  # an exit whose payload cannot be printed
+        except BaseException:  # what it was raised with cannot be printed
             error = type(exc).__name__
     finally:
         unpatch()
