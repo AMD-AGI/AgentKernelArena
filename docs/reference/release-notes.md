@@ -51,6 +51,11 @@ This topic summarizes the features available in each AgentKernelArena release. F
   task that declares its own adapter (a command, a code object, a replay
   capsule) the rerun analysed the same artifact again, the candidate's, and
   so excused every finding; such a finding now blocks.
+  TileLens lists the first 16 stray accesses of its concrete run. A
+  candidate with more than that was compared by those 16 alone, so a
+  seventeenth at a new place was excused with them; the run now counts
+  every stray access, and a candidate whose list is not whole is not
+  excused.
   `baseline_check` records the findings on both sides with what they were
   matched on, and for a blocked candidate the findings left without a
   baseline finding with the reason. The default tool images are rebuilt on first use (their label

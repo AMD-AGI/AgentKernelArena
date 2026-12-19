@@ -254,19 +254,22 @@ def _compare(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) ->
     ours, theirs = _units(candidate), _units(baseline)
     retained = frozenset(str(item) for item in baseline_objects if item) | frozenset(
         unit.code_object for unit in theirs if unit.code_object)
-    marked = [(unit, NOT_EXCUSABLE) for unit in ours if not unit.complete]
-    if marked:
-        return _Comparison(None, marked, retained)
-    here = [[index for index, other in enumerate(theirs) if _at_its_site(unit, other, retained)] for unit in ours]
+    # A marked finding takes no baseline finding. The others are still
+    # matched, so the record names every finding left over, not only the
+    # marked ones.
+    here = [[index for index, other in enumerate(theirs) if unit.complete and _at_its_site(unit, other, retained)]
+            for unit in ours]
     elsewhere = [[index for index, other in enumerate(theirs)
-                  if index not in here[position] and (_moved(unit, other, retained) or _of_its_kind(unit, other))]
+                  if unit.complete and index not in here[position]
+                  and (_moved(unit, other, retained) or _of_its_kind(unit, other))]
                  for position, unit in enumerate(ours)]
     edges = [first + second for first, second in zip(here, elsewhere)]
     owner = _matching(edges, _matching(here, {}))
     taken = {position: index for index, position in owner.items()}
     if len(owner) < len(ours):
         return _Comparison(None, [
-            (unit, REPORTS_DISAGREE if unit.conflicted else BASELINE_HAS_FEWER if edges[position]
+            (unit, NOT_EXCUSABLE if not unit.complete else REPORTS_DISAGREE if unit.conflicted
+             else BASELINE_HAS_FEWER if edges[position]
              else IN_BASELINE_CODE_OBJECT if unit.code_object in retained else NO_BASELINE_FINDING)
             for position, unit in enumerate(ours) if position not in taken], retained)
     return _Comparison(
@@ -819,20 +822,25 @@ class EvalToolManager:
         # code moved, of the same kind between the same instructions. A race
         # or out-of-bounds access of another kind, or between other
         # instructions, is not excused by an older one.
-        if baseline is not None and baseline.finding == FindingStatus.FOUND:
-            theirs = _units(baseline.findings)
-            check["kinds"] = sorted({item.kind for item in baseline.findings})
-            # ``findings_count`` counts the tool's reports; the comparison
-            # counts each site of a kernel and code object once.
-            check["distinct_findings"] = len(theirs)
-            check["findings"] = [_unit_identity(unit) for unit in theirs[:_LISTED_FINDINGS]]
+        # A baseline run that gave a verdict is compared, found or clean: a
+        # clean one excuses nothing, and the record still names each
+        # candidate finding it leaves.
+        if baseline is not None and baseline.finding in (FindingStatus.FOUND, FindingStatus.CLEAN):
+            found = baseline.finding == FindingStatus.FOUND
+            if found:
+                theirs = _units(baseline.findings)
+                check["kinds"] = sorted({item.kind for item in baseline.findings})
+                # ``findings_count`` counts the tool's reports; the comparison
+                # counts each site of a kernel and code object once.
+                check["distinct_findings"] = len(theirs)
+                check["findings"] = [_unit_identity(unit) for unit in theirs[:_LISTED_FINDINGS]]
             # The code objects the baseline run had (a v3 tool lists its
             # capture inventory): a candidate finding in one of them did not
             # move.
             objects = baseline.metadata.get("code_objects")
-            compared = _compare(result.findings, baseline.findings,
+            compared = _compare(result.findings, baseline.findings if found else (),
                                 tuple(objects) if isinstance(objects, (list, tuple)) else ())
-            assigned = compared.assigned
+            assigned = compared.assigned if found else None
             # What decided the comparison, so a block can be read from the
             # record: the code objects the baseline run had, and each
             # candidate finding left without a baseline finding with why.

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Mapping
 
 from ..contracts import (
+    BASELINE_EXCUSABLE,
     CapabilityCheck,
     CapabilityState,
     ToolCapability,
@@ -293,15 +294,27 @@ class TileLensPlugin(_LanePlugin):
             if confirmation.get("status") != "confirmed":
                 return ParseResult(INCONCLUSIVE, reason_code="tilelens_unconfirmed",
                                    details="out-of-bounds report without a concrete confirmation")
+            listed = (confirmation.get("violations") or [])[:16]
+            records = confirmation.get("violation_records")
+            # The concrete run lists its first stray accesses and counts them
+            # all. With more counted than listed, or a run that stopped at a
+            # stray access, one at another place can be among those not
+            # listed: the list does not say what this role does, so none of
+            # it is excused by a baseline finding. A finding without a listed
+            # access names no place at all.
+            whole = type(records) is int and records == len(listed) and not confirmation.get("stopped_early")
+            marks = {} if whole else {BASELINE_EXCUSABLE: False}
             findings = tuple(
                 FindingRecord(kind="out-of-bounds",
                               message=f"{item.get('op')} of {item.get('bytes')} byte(s) at {item.get('address')} "
                                       f"({item.get('lanes')} lane(s)) outside every argument buffer of "
                                       f"{item.get('kernel')}",
                               kernel=str(item.get("kernel")) if item.get("kernel") else None,
-                              location="; ".join(item.get("location") or [])[:600] or None)
-                for item in (confirmation.get("violations") or [])[:16]
-            ) or (FindingRecord(kind="out-of-bounds", message="An interpreter run accessed outside every buffer"),)
+                              location="; ".join(item.get("location") or [])[:600] or None,
+                              metadata=marks)
+                for item in listed
+            ) or (FindingRecord(kind="out-of-bounds", message="An interpreter run accessed outside every buffer",
+                                metadata={BASELINE_EXCUSABLE: False}),)
             return ParseResult(FINDING, findings, "tilelens_out_of_bounds", attested=True)
         if report.get("failure_kind") == "unconfirmed":
             symbolic = "; ".join(f"{item.get('op')} on {item.get('tensor')}"

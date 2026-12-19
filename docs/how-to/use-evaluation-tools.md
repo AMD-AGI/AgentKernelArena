@@ -239,7 +239,12 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     witnesses where they are, in its own code object, and nothing that
     moved, since what was cut off is unknown.
   - **TileLens**: the location, relative to the role's directory, so a
-    candidate that copies the baseline reports the same location.
+    candidate that copies the baseline reports the same location. The
+    concrete run lists its first 16 stray accesses and counts all of them
+    (`violation_records`). A candidate whose list is not whole (more
+    counted than listed, a run that stopped at a stray atomic
+    compare-and-swap, or a report without the count) is not excused: an
+    access at another place can be among those it does not list.
 
   Known limits, in both directions. A candidate that removes one of the
   baseline's hazards and adds another between the same instructions in
@@ -279,7 +284,8 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   matched at its site says how: `matched_by: pattern`, or `kind` for a
   finding without a place. Which baseline finding it was matched with is
   not recorded. `excused_by_pattern` counts those matched by pattern. When
-  the candidate is not excused, `unexcused` lists the findings one largest
+  the candidate is not excused by a baseline run that gave a verdict
+  (findings or clean), `unexcused` lists the findings one largest
   assignment leaves without a baseline finding (`unexcused_distinct` of
   them), each with a `reason`: `not_excusable` (its tool marks it),
   `reports_disagree` (reports of its site name different instructions),

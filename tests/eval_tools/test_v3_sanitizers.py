@@ -13,6 +13,7 @@ from src.eval_tools.adapters.aka_v3_capsules import build_capsule, code_object_t
 from src.eval_tools.adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from src.eval_tools.config import PLAN_SCHEMA_VERSION, EvalToolsConfig, build_evaluation_plan
 from src.eval_tools.contracts import (
+    BASELINE_EXCUSABLE,
     CapabilityCheck,
     CapabilityState,
     EvaluationPolicy,
@@ -708,6 +709,13 @@ def test_the_reasons_a_finding_is_left_without_a_baseline_finding():
     # A finding its tool marks is never excused, whatever the baseline has.
     assert reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64, excusable=False),)) == [
         ("mfma@0x2db0<-read@0x2b6c", "not_excusable")]
+    # The others are still compared: one more that the baseline lacks is listed next to the marked one, and
+    # one the baseline has is not.
+    assert sorted(reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64, excusable=False),
+                           _race("mfma@0x2d00<-read@0x2abc", kernel="other", code_object="c" * 64)))) == [
+        ("mfma@0x2d00<-read@0x2abc", "no_baseline_finding"), ("mfma@0x2db0<-read@0x2b6c", "not_excusable")]
+    assert reasons((_race("mfma@0x2e00<-read@0x2b00", code_object="d" * 64, excusable=False), moved)) == [
+        ("mfma@0x2e00<-read@0x2b00", "not_excusable")]
     # Reports of one site that name different instructions.
     assert reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64),
                     _race("mfma@0x2db0<-read@0x2b6c", "RAW vgpr lgkmcnt v_mfma<-buffer_load", code_object="b" * 64))) == [
@@ -759,6 +767,9 @@ def test_a_gate_finding_is_rechecked_on_the_baseline(tmp_path, found_for, baseli
         # The excused candidate findings are listed only when they are excused. One with no place says
         # that only its kind was matched.
         assert check.get("excused") == ([{"kind": "fault", "matched_by": "kind"}] if shared else None)
+        # A finding the baseline run leaves is named with the reason, whether that run found something
+        # else or nothing.
+        assert check.get("unexcused") == (None if shared else [{"kind": "fault", "reason": "no_baseline_finding"}])
     else:
         assert runtime.commands == [("lane", "candidate")]
 
@@ -972,10 +983,25 @@ def test_tilelens_verdicts(tmp_path):
     violation = {"op": "Load", "tensor": "x", "address": "0x10", "location": ["kernel.py:18"]}
     concrete = {"op": "store", "kernel": "k", "address": "0x2000", "bytes": 4, "lanes": 1,
                 "location": ["solution/kernel.py:21 k: tl.store(out_ptrs + 1, o)"]}
-    found = _parse("tilelens", tmp_path, execution(report("tilelens", "FAIL", failure_kind="out_of_bounds", metadata={
-        "violations": [violation],
-        "confirmation": {"status": "confirmed", "violation_count": 1, "violations": [concrete]}}), returncode=1))
+    def confirmed(**confirmation):
+        return _parse("tilelens", tmp_path, execution(report(
+            "tilelens", "FAIL", failure_kind="out_of_bounds", metadata={
+                "violations": [violation],
+                "confirmation": {"status": "confirmed", "violation_count": 1, "violations": [concrete],
+                                 **confirmation}}), returncode=1))
+
+    found = confirmed(violation_records=1)
     assert found.finding == FindingStatus.FOUND and "kernel.py:21" in found.findings[0].locations[0]
+    # The concrete run lists its first stray accesses. Only a whole list can be compared with a baseline's:
+    # more counted than listed, a run that stopped at a stray access, or no count at all leave it open
+    # what else the role does.
+    assert BASELINE_EXCUSABLE not in found.findings[0].metadata
+    for partial in ({"violation_records": 2}, {"violation_records": 1, "stopped_early": True}, {},
+                    {"violation_records": True}):
+        cut = confirmed(**partial)
+        assert cut.finding == FindingStatus.FOUND and cut.findings[0].metadata[BASELINE_EXCUSABLE] is False
+    nowhere = confirmed(violations=[], violation_records=0)
+    assert nowhere.finding == FindingStatus.FOUND and nowhere.findings[0].metadata[BASELINE_EXCUSABLE] is False
     # A symbolic violation that a concrete interpreter run does not reproduce
     # (TileLens over-approximates loop-carried pointers) is unverified.
     for status in ("reproduced_nothing", "error", "timeout"):
@@ -995,6 +1021,69 @@ def test_tilelens_verdicts(tmp_path):
         "approximations": ["Triton inline assembly is approximated"]})))
     assert approximated.finding == FindingStatus.INCONCLUSIVE
     assert _parse("tilelens", tmp_path, execution(report("tilelens"))).finding == FindingStatus.CLEAN
+
+
+def _bounds_report(role: str, lines, *, records=None, stopped=False) -> ExecutionRecord:
+    """A TileLens lane report whose concrete run met one stray store per entry of ``lines``, in that order."""
+    met = [{"op": "store", "kernel": "k", "address": hex(0x2000 + 4 * index), "bytes": 4, "lanes": 1,
+            "location": [f"kernel.py:{line} k: tl.store(out_ptrs + {line}, o)"]} for index, line in enumerate(lines)]
+    confirmation = {"status": "confirmed", "violation_count": len(met), "violations": met[:16],
+                    "violation_records": len(met) if records is None else records, "stopped_early": stopped}
+    return execution(report("tilelens", "FAIL", role=role, failure_kind="out_of_bounds",
+                            metadata={"violations": [], "confirmation": confirmation}), returncode=1)
+
+
+class LaneRuntime(EchoRuntime):
+    """Answers each role's lane with the report given for it."""
+
+    def __init__(self, **reports):
+        super().__init__()
+        self.reports = reports
+
+    def execute(self, invocation, context):
+        self.commands.append(invocation.command)
+        return replace(self.reports[invocation.command[3]], command=invocation.command)
+
+
+@pytest.mark.parametrize("candidate,allowed,reasons", [
+    # The baseline's own stray store, as often as the baseline has it.
+    ([21] * 16, True, []),
+    # One more site, in a list that is whole: that finding has no baseline finding.
+    ([21, 30], False, ["no_baseline_finding"]),
+    # One more site as the seventeenth stray access: the list ends before it, so nothing in it is excused.
+    ([21] * 16 + [30], False, ["not_excusable"]),
+    # The same extra site met second: it is listed, and the list is still only a beginning.
+    ([21, 30] + [21] * 15, False, ["not_excusable", "not_excusable"]),
+])
+def test_a_tilelens_list_that_is_cut_short_is_not_excused(tmp_path, candidate, allowed, reasons):
+    registry = ToolRegistry()
+    registry.register(get_plugin("tilelens"))
+    runtime = LaneRuntime(candidate=_bounds_report("candidate", candidate),
+                          baseline=_bounds_report("baseline", [21] * 16))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["tilelens"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = outcome.evaluations[0].result
+    assert [command[3] for command in runtime.commands] == ["candidate", "baseline"]
+    assert outcome.decision.allowed is allowed and bool(result.metadata.get(BASELINE_ALSO_FOUND)) is allowed
+    check = result.metadata["baseline_check"]
+    assert [item["reason"] for item in check.get("unexcused", [])] == reasons
+    assert check.get("unexcused_distinct", 0) == len(reasons)
+
+
+def test_a_tilelens_run_that_stopped_at_a_stray_access_is_not_excused(tmp_path):
+    registry = ToolRegistry()
+    registry.register(get_plugin("tilelens"))
+    runtime = LaneRuntime(candidate=_bounds_report("candidate", [21], stopped=True),
+                          baseline=_bounds_report("baseline", [21]))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["tilelens"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    assert outcome.decision.allowed is False
+    assert [item["reason"] for item in outcome.evaluations[0].result.metadata["baseline_check"]["unexcused"]] == [
+        "not_excusable"]
 
 
 # -------------------------------------------------- original tools on v3
