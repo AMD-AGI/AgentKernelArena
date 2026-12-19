@@ -1,0 +1,305 @@
+{
+ "description": "Qwen3-Coder-480B (hidden 6144). The timed cases are the prefill forwards Qwen3-Coder serving ran, 1024 to 16384 tokens (the 16384-token chunk carried 84.2% of the served work), and three larger forwards (32768, 65536 and 131072 tokens) that serving did not run, added so that the timed sizes span 100x. The decode batches serving ran (8-256 tokens) take the baseline under 4 us and are correctness-only, as are 1, 3, 100, 1000, 3000 and 100003 tokens and three cases with epsilon 0.5 (3, 1000 and 16384 tokens).",
+ "cases": [
+  {
+   "id": "t1",
+   "axes": {
+    "n_tokens": 1
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "single-token decode batch"
+  },
+  {
+   "id": "t3",
+   "axes": {
+    "n_tokens": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd decode batch"
+  },
+  {
+   "id": "t100",
+   "axes": {
+    "n_tokens": 100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch"
+  },
+  {
+   "id": "t1000",
+   "axes": {
+    "n_tokens": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned prefill chunk"
+  },
+  {
+   "id": "t3_eps",
+   "axes": {
+    "n_tokens": 3
+   },
+   "scalars": {
+    "epsilon": 0.5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-default epsilon (an input; the other cases use Qwen3-Coder's 1e-6)"
+  },
+  {
+   "id": "t3000",
+   "axes": {
+    "n_tokens": 3000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned prefill chunk"
+  },
+  {
+   "id": "t100003",
+   "axes": {
+    "n_tokens": 100003
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned token count above the largest served chunk"
+  },
+  {
+   "id": "t1000_eps",
+   "axes": {
+    "n_tokens": 1000
+   },
+   "scalars": {
+    "epsilon": 0.5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-default epsilon at an unaligned prefill size"
+  },
+  {
+   "id": "t16384_eps",
+   "axes": {
+    "n_tokens": 16384
+   },
+   "scalars": {
+    "epsilon": 0.5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-default epsilon at the largest served chunk"
+  },
+  {
+   "id": "t16384",
+   "axes": {
+    "n_tokens": 16384
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 16384-token forward (84.2% of the served work)"
+  },
+  {
+   "id": "t256",
+   "axes": {
+    "n_tokens": 256
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 256-token forward (4.5% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t128",
+   "axes": {
+    "n_tokens": 128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 128-token forward (3.1% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t232",
+   "axes": {
+    "n_tokens": 232
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 232-token forward (1.6% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t64",
+   "axes": {
+    "n_tokens": 64
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 64-token forward (1.6% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t10240",
+   "axes": {
+    "n_tokens": 10240
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 10240-token forward (0.8% of the served work)"
+  },
+  {
+   "id": "t32",
+   "axes": {
+    "n_tokens": 32
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 32-token forward (0.8% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t8192",
+   "axes": {
+    "n_tokens": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 8192-token forward (0.7% of the served work)"
+  },
+  {
+   "id": "t15360",
+   "axes": {
+    "n_tokens": 15360
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 15360-token forward (0.6% of the served work)"
+  },
+  {
+   "id": "t16",
+   "axes": {
+    "n_tokens": 16
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 16-token forward (0.4% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t5120",
+   "axes": {
+    "n_tokens": 5120
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 5120-token forward (0.3% of the served work)"
+  },
+  {
+   "id": "t8",
+   "axes": {
+    "n_tokens": 8
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 8-token forward (0.2% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t11264",
+   "axes": {
+    "n_tokens": 11264
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 11264-token forward (0.2% of the served work)"
+  },
+  {
+   "id": "t6144",
+   "axes": {
+    "n_tokens": 6144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 6144-token forward (0.2% of the served work)"
+  },
+  {
+   "id": "t48",
+   "axes": {
+    "n_tokens": 48
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Qwen3-Coder serving, 48-token forward (0.2% of the served work); under the 4 us timing floor, so not timed"
+  },
+  {
+   "id": "t1024",
+   "axes": {
+    "n_tokens": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, 1024-token forward (0.1% of the served work)"
+  },
+  {
+   "id": "t32768",
+   "axes": {
+    "n_tokens": 32768
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "32768-token forward, larger than the 16384-token chunks Qwen3-Coder serving ran (added for the 100x span of the timed sizes)"
+  },
+  {
+   "id": "t65536",
+   "axes": {
+    "n_tokens": 65536
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "65536-token forward, larger than the 16384-token chunks Qwen3-Coder serving ran (added for the 100x span of the timed sizes)"
+  },
+  {
+   "id": "t131072",
+   "axes": {
+    "n_tokens": 131072
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "131072-token forward, larger than the 16384-token chunks Qwen3-Coder serving ran (added for the 100x span of the timed sizes)"
+  }
+ ]
+}

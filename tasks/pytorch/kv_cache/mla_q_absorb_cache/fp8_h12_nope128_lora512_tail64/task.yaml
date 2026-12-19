@@ -1,0 +1,94 @@
+schema_version: 3
+description: >-
+  The query and key preparation before absorbed multi-head latent attention (MLA) in Kimi-K3 at
+  tensor parallel 8 (12 heads per GPU, no rotary embedding), with an FP8 latent cache of page size 1
+  and unit scale. Each token has a bfloat16 query per head [nope 128 | tail 64], a 512-wide latent and
+  a 64-wide key tail. q_cat [tokens, 12, 576] = [bf16(query_nope @ w_kc[h]^T) | query_tail] per head,
+  with w_kc [12, 512, 128] bfloat16 (float32 accumulation); key [tokens, 576] = [latent | key_tail];
+  and cache row cache_locations[t] (distinct slots, never slot 0) is set to float8_e4m3fn of key[t].
+  Other cache rows keep their value.
+operator:
+  name: mla_q_absorb_cache
+  category: kv_cache
+interface:
+  axes:
+    tokens: {kind: var, min: 1, max: 262144, description: "Tokens: decode batches and prefill chunks."}
+    num_heads: {kind: const, value: 12, description: "MLA heads per GPU (96 at tensor parallel 8)."}
+    nope_dim: {kind: const, value: 128}
+    tail_dim: {kind: const, value: 64}
+    kv_lora_rank: {kind: const, value: 512}
+    cache_slots: {kind: const, value: 655361, description: "Token slots in the FP8 latent cache (slot 0 is padding)."}
+  derived_axes:
+    head_dim: nope_dim + tail_dim
+    cache_dim: kv_lora_rank + tail_dim
+  inputs:
+    query:
+      kind: tensor
+      shape: [tokens, num_heads, head_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    latent:
+      kind: tensor
+      shape: [tokens, kv_lora_rank]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    key_tail:
+      kind: tensor
+      shape: [tokens, tail_dim]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+    w_kc:
+      kind: tensor
+      shape: [num_heads, kv_lora_rank, nope_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 0.0884}
+    cache_locations:
+      kind: tensor
+      shape: [tokens]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+    kv_cache:
+      kind: tensor
+      shape: [cache_slots, cache_dim]
+      dtype: float8_e4m3fn
+      role: state
+      distribution: {kind: normal, mean: 0.0, std: 1.0}
+  outputs:
+    q_cat: {shape: [tokens, num_heads, cache_dim], dtype: bfloat16}
+    key: {shape: [tokens, cache_dim], dtype: bfloat16}
+  mutable: [kv_cache]
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: sgl-project/sglang
+    revision: 71de97b264b04dcd514cf904003028aefe9775c8
+    path:
+      - python/sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py
+      - python/sglang/srt/mem_cache/memory_pool.py
+    license: Apache-2.0
+    notes: >-
+      The baseline makes the calls SGLang v0.5.18 makes for Kimi-K3 (MXFP4)'s MLA layers at TP8 on
+      MI355X with the Triton attention backend: rocm_absorb_q_bmm on its bfloat16 path (torch.bmm with
+      the unit weight scale), the query and key concatenations of the absorbed core, and the MLA pool's
+      cache write (MLATokenToKVPool.set_kv_buffer: cast to FP8, stored by index). The production
+      implementation of this step is these PyTorch calls; ROCm PyTorch runs torch.bmm as a hipBLASLt
+      GEMM, so there is no kernel source to vendor and the timed baseline is the hipBLASLt of the image
+      the task runs in.
+    modifications: >-
+      The bfloat16 branch of rocm_absorb_q_bmm (forward_mla_rocm.py lines 169-172), the q and k
+      concatenations of the absorbed core (lines 726-727) and the cast and indexed store of
+      MLATokenToKVPool.set_kv_buffer (memory_pool.py lines 4062-4068) written as one run() over the
+      task's tensors: attn.w_kc is the task's w_kc transposed, attn.w_scale is 1.0, and the new
+      query and key tensors are copied into the outputs.
+compare:
+  q_cat: {bound: baseline_relative}
+  key: {bound: baseline_relative}
+  kv_cache: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

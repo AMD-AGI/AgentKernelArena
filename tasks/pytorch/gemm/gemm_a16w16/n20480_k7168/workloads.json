@@ -1,0 +1,237 @@
+{
+ "description": "Kimi-K3 at tensor parallel 8: the LM-head row counts that carried at least 0.05% of the work in Kimi-K3 serving are timed: 1, 2, 4, 8, 12, 16, 32, 48, 64, 72, 128 and 256 rows. Even one row streams the whole 294 MB weight. Row counts the server ran more rarely (7; under 0.05% of the served work each) are checked for correctness and not timed. 3, 25, 41, 49, 90, 100, 150, 200 and 255 rows are correctness-only as well.",
+ "cases": [
+  {
+   "id": "t3",
+   "axes": {
+    "m": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd decode batch"
+  },
+  {
+   "id": "t100",
+   "axes": {
+    "m": 100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned decode batch"
+  },
+  {
+   "id": "t255",
+   "axes": {
+    "m": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned large batch"
+  },
+  {
+   "id": "t25",
+   "axes": {
+    "m": 25
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned row count between the served sizes"
+  },
+  {
+   "id": "t49",
+   "axes": {
+    "m": 49
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned row count between the served sizes"
+  },
+  {
+   "id": "t41",
+   "axes": {
+    "m": 41
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t90",
+   "axes": {
+    "m": 90
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t150",
+   "axes": {
+    "m": 150
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t200",
+   "axes": {
+    "m": 200
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "row count with an odd number of row tiles for 16-, 32-, 64- or 128-row tiles"
+  },
+  {
+   "id": "t72",
+   "axes": {
+    "m": 72
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 72 LM-head rows (26.1% of the served work)"
+  },
+  {
+   "id": "t256",
+   "axes": {
+    "m": 256
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 256 LM-head rows (20.4% of the served work)"
+  },
+  {
+   "id": "t8",
+   "axes": {
+    "m": 8
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 8 LM-head rows (13.5% of the served work)"
+  },
+  {
+   "id": "t128",
+   "axes": {
+    "m": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 128 LM-head rows (10.2% of the served work)"
+  },
+  {
+   "id": "t64",
+   "axes": {
+    "m": 64
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 64 LM-head rows (9.8% of the served work)"
+  },
+  {
+   "id": "t12",
+   "axes": {
+    "m": 12
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 12 LM-head rows (7.4% of the served work)"
+  },
+  {
+   "id": "t32",
+   "axes": {
+    "m": 32
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 32 LM-head rows (4.9% of the served work)"
+  },
+  {
+   "id": "t16",
+   "axes": {
+    "m": 16
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 16 LM-head rows (3.0% of the served work)"
+  },
+  {
+   "id": "t48",
+   "axes": {
+    "m": 48
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 48 LM-head rows (1.7% of the served work)"
+  },
+  {
+   "id": "t4",
+   "axes": {
+    "m": 4
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 4 LM-head rows (1.6% of the served work)"
+  },
+  {
+   "id": "t2",
+   "axes": {
+    "m": 2
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 2 LM-head rows (0.8% of the served work)"
+  },
+  {
+   "id": "t1",
+   "axes": {
+    "m": 1
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Kimi-K3 serving, 1 LM-head rows (0.6% of the served work)"
+  },
+  {
+   "id": "t7",
+   "axes": {
+    "m": 7
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "Kimi-K3 serving, 7 LM-head rows (0.0% of the served work)"
+  }
+ ]
+}

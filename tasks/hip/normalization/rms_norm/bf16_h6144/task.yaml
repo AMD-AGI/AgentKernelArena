@@ -1,0 +1,70 @@
+schema_version: 3
+description: >-
+  Root-mean-square normalization of each token's bfloat16 hidden state for Qwen3-Coder-480B (hidden
+  size 6144), without a residual: out = x * rsqrt(mean(x^2) + epsilon) * weight, computed in float32
+  and written as bfloat16 [tokens, 6144].
+operator:
+  name: rms_norm
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 1, max: 131072, description: "Tokens in the batch (the largest case is the axis maximum)."}
+    hidden_size: {kind: const, value: 6144}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: normal, mean: 0.0, std: 2.0}
+    weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 1.0, std: 0.1}
+    epsilon: {kind: scalar, dtype: float32, default: 1.0e-6}
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: hip
+  entry: baseline/kernel.hip
+  provenance:
+    source: ROCm/aiter
+    revision: fc2e5d57fb5b8ad8e7e23f7103071dde798ea618
+    path:
+      - csrc/kernels/rmsnorm_quant_kernels.cu
+      - csrc/include/aiter_opus_plus.h
+      - csrc/include/hip_reduce.h
+      - csrc/include/mx_quant_utils.h
+      - csrc/include/opus/opus.hpp
+      - csrc/include/aiter_hip_common.h
+      - aiter/ops/rmsnorm.py
+      - aiter/jit/optCompilerConfig.json
+    license: MIT
+    notes: >-
+      The baseline is the kernel SGLang v0.5.18 (sgl-project/sglang
+      71de97b264b04dcd514cf904003028aefe9775c8, python/sglang/srt/layers/layernorm.py,
+      RMSNorm.forward_aiter) reaches for Qwen3-Coder-480B-A35B-Instruct-FP8 on MI355X with
+      SGLANG_USE_AITER=1 when there is no residual: AITER's rmsnorm2d_fwd, which for a 2-D bfloat16
+      input no wider than 8192 runs the HIP rmsnorm of module_rmsnorm_quant (aiter/ops/rmsnorm.py),
+      add_rmsnorm_quant_kernel.
+    modifications: >-
+      add_rmsnorm_quant_kernel (rmsnorm_quant_kernel.cuh) is unchanged. opus.hpp and
+      mx_quant_utils.h are unchanged; opus_plus.h (AITER's aiter_opus_plus.h, renamed because the
+      arena's package check rejects include names that start with aiter) and hip_reduce.h are
+      unchanged except for one include line each (opus.hpp is beside them, and rmsnorm_compat.h
+      replaces aiter_hip_common.h with the one definition used from it, the gfx9 WARP_SIZE). kernel.hip is
+      the launch aiter::rmsnorm makes for this scenario, the dispatch branch for a hidden size above
+      4096 and at most 6144 (256 threads per row, 24 elements per thread, no residual, no
+      quantization, interleaved loads); the other branches, the other entry points of the file and
+      its pybind wrapper are not vendored. It takes ATen tensors instead of aiter_tensor_t, writes
+      into out instead of a tensor allocated by rmsnorm2d_fwd and launches on the current HIP
+      stream. AITER compiles this module with -ffast-math; the arena compiles with -O3 only, so
+      kernel.hip sets the same floating-point options with a float_control pragma around the
+      vendored kernel. LICENSE.h holds the AITER MIT license as a comment-only header.
+compare:
+  out: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

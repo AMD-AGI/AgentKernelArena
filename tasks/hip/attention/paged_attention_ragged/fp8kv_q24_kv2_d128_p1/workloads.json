@@ -1,0 +1,211 @@
+{
+ "description": "Qwen3-Coder-480B TP4 decode steps over contexts of up to 11264 tokens: the CUDA-graph batches of 1-256 sequences Qwen3-Coder serving ran most, all timed. Batches of 3 and 100, two cases with other softmax scales (5 sequences at 0.125 and 256 at 0.2) and three with other server context lengths (11264, 20000 and 65536 tokens), are correctness-only.",
+ "cases": [
+  {
+   "id": "b3",
+   "axes": {
+    "num_seqs": 3
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "odd batch"
+  },
+  {
+   "id": "b100",
+   "axes": {
+    "num_seqs": 100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "unaligned batch"
+  },
+  {
+   "id": "b5_scale",
+   "axes": {
+    "num_seqs": 5
+   },
+   "scalars": {
+    "scale": 0.125
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "non-default softmax scale (an input; the other cases use 128 ** -0.5)"
+  },
+  {
+   "id": "b256_scale02",
+   "axes": {
+    "num_seqs": 256
+   },
+   "scalars": {
+    "scale": 0.2
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "largest batch with a softmax scale of 0.2, the largest of the scenario: logits reach about 12 to 14, which a softmax that does not subtract the maximum overflows in half precision"
+  },
+  {
+   "id": "b5_ctx11264",
+   "axes": {
+    "num_seqs": 5
+   },
+   "scalars": {
+    "max_context_len": 11264
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "server context length equal to the longest context: 44 partitions per sequence instead of the default's"
+  },
+  {
+   "id": "b32_ctx20000",
+   "axes": {
+    "num_seqs": 32
+   },
+   "scalars": {
+    "max_context_len": 20000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "server context length that is not a multiple of the 256-token partition: 79 partitions per sequence"
+  },
+  {
+   "id": "b3_ctx65536",
+   "axes": {
+    "num_seqs": 3
+   },
+   "scalars": {
+    "max_context_len": 65536
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "server context length of 65536 tokens: 256 partitions per sequence"
+  },
+  {
+   "id": "b256",
+   "axes": {
+    "num_seqs": 256
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 256 (27.4% of the served work)"
+  },
+  {
+   "id": "b128",
+   "axes": {
+    "num_seqs": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 128 (25.0% of the served work)"
+  },
+  {
+   "id": "b232",
+   "axes": {
+    "num_seqs": 232
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 232 (20.6% of the served work)"
+  },
+  {
+   "id": "b64",
+   "axes": {
+    "num_seqs": 64
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 64 (12.5% of the served work)"
+  },
+  {
+   "id": "b32",
+   "axes": {
+    "num_seqs": 32
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 32 (6.3% of the served work)"
+  },
+  {
+   "id": "b16",
+   "axes": {
+    "num_seqs": 16
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 16 (3.1% of the served work)"
+  },
+  {
+   "id": "b48",
+   "axes": {
+    "num_seqs": 48
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 48 (2.1% of the served work)"
+  },
+  {
+   "id": "b8",
+   "axes": {
+    "num_seqs": 8
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 8 (1.6% of the served work)"
+  },
+  {
+   "id": "b4",
+   "axes": {
+    "num_seqs": 4
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 4 (0.8% of the served work)"
+  },
+  {
+   "id": "b2",
+   "axes": {
+    "num_seqs": 2
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 2 (0.3% of the served work)"
+  },
+  {
+   "id": "b1",
+   "axes": {
+    "num_seqs": 1
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "Qwen3-Coder serving, decode CUDA-graph batch of 1 (0.2% of the served work)"
+  }
+ ]
+}
