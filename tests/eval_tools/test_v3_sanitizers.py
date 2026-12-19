@@ -637,15 +637,26 @@ def test_the_baseline_check_records_findings_excused_by_pattern(tmp_path, patter
         assert check["excused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
 
 
-def test_a_tool_lists_the_code_objects_it_analysed():
+def test_the_baseline_inventory_keeps_a_module_that_was_loaded_and_never_launched():
+    from src.eval_tools.manager import _baseline_reports_every
     from src.eval_tools.plugins import v3_tools
 
-    a, b = "a" * 64, "b" * 64
-    # Waitcheck reads every captured code object; rocJITsu and Volta replay launches, several of which can
-    # be of one code object. What the tool was not given is not in its list.
-    assert v3_tools._metadata({}, [], {"k.hsaco": b, "m.hsaco": a})["code_objects"] == [a, b]
-    assert v3_tools._metadata({}, [], {"launch-00": a, "launch-01": a, "launch-02": ""})["code_objects"] == [a]
-    assert "code_objects" not in v3_tools._metadata({}, [])
+    a, b, c = "a" * 64, "b" * 64, "c" * 64
+    # The baseline run loaded modules a and b and launched b only (a replay tool has nothing to say about a).
+    manifest = {"code_objects": [{"code_object": "a.hsaco", "sha256": a}, {"code_object": "b.hsaco", "sha256": b}],
+                "launches": [{"directory": "launch-00", "hsaco_sha256": b}, {"directory": "launch-01", "hsaco_sha256": b}]}
+    assert v3_tools.captured_code_objects(manifest) == [a, b]
+    assert v3_tools._metadata({}, [], manifest)["code_objects"] == [a, b] and "code_objects" not in v3_tools._metadata({}, [])
+    # A launched code object that is in no module list is in the inventory too.
+    assert v3_tools.captured_code_objects({"code_objects": [], "launches": manifest["launches"]}) == [b]
+    baseline = (_race("mfma@0x180<-read@0x100", code_object=b),)
+    # The candidate launches the module the baseline only loaded and has a race of the same pattern there:
+    # that is code the baseline had, with no finding of the baseline's in it, not the race of b moved.
+    assert not _baseline_reports_every((_race("mfma@0x380<-read@0x300", code_object=a),), baseline,
+                                       tuple(v3_tools.captured_code_objects(manifest)))
+    # In a code object the baseline did not have, the race moved.
+    assert _baseline_reports_every((_race("mfma@0x380<-read@0x300", code_object=c),), baseline,
+                                   tuple(v3_tools.captured_code_objects(manifest)))
 
 
 @pytest.mark.parametrize("captured,allowed", [(("b" * 64,), False), (("a" * 64,), True), ((), True)])
@@ -1244,8 +1255,8 @@ def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(t
     assert exact.finding == FindingStatus.FOUND and exact.findings[0].kind == "lds-race"
     assert exact.metadata["replay_outputs"] == {"exact": 1, "differs": 0, "incomplete": 0}
     assert exact.metadata["unattested_races"] == []
-    # The code objects this run replayed: the launched one, not a module that was only loaded.
-    assert exact.metadata["code_objects"] == [exact.findings[0].metadata["baseline_object"]] != ["f" * 64]
+    # The run's capture inventory: the launched code object and the module that was only loaded.
+    assert exact.metadata["code_objects"] == sorted([exact.findings[0].metadata["baseline_object"], "f" * 64])
     # A replay whose outputs differ from the GPU's took another path somewhere;
     # its race is kept as a signal, not reported as a finding.
     differs = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "differs", replay="differs"), execution())

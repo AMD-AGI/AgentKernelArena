@@ -395,20 +395,28 @@ def with_timeout(execution, parsed: list[ParseResult], entries: list, metadata: 
     return execution
 
 
-def _metadata(index: dict | None, parsed: list[ParseResult], captured: dict | None = None) -> dict:
-    """The run's metadata. ``captured`` maps what the tool was given to analyse to its code object's SHA-256.
+def captured_code_objects(manifest: dict | None) -> list[str]:
+    """The SHA-256 of every code object in a run's capture inventory, with or without a finding in it.
 
-    ``code_objects`` lists those code objects, with or without a finding in
-    them: the code objects Waitcheck read, the ones whose launches rocJITsu
-    and Volta replayed (a module the run loaded but never launched is not
-    one of theirs). The baseline comparison reads the baseline run's list:
-    a candidate finding in one of these code objects is in code the tool
-    analysed for the baseline too, where nothing moved.
+    That is every module the run loaded and every code object it launched,
+    also one the tool then skipped or failed on, and a module that was
+    loaded and never launched (which rocJITsu and Volta do not replay). The
+    baseline comparison reads the baseline run's list: a candidate finding
+    in one of these code objects is in code the baseline had too, where
+    nothing moved, so it is the baseline's only at its site in that code
+    object. A candidate that launches a module the baseline only loaded has
+    no baseline finding there to match.
     """
+    entries = [item for key in ("code_objects", "launches") for item in (manifest or {}).get(key) or []
+               if isinstance(item, dict)]
+    return sorted({str(item.get("sha256") or "") or launch_code_object_sha256(item) for item in entries} - {""})
+
+
+def _metadata(index: dict | None, parsed: list[ParseResult], manifest: dict | None = None) -> dict:
     return {"adapter": aka_v3.ADAPTER, "analyzed": len(parsed),
             "skipped": list((index or {}).get("skipped") or [])[:8],
             "language": (index or {}).get("language"),
-            **({} if captured is None else {"code_objects": sorted({str(item) for item in captured.values() if item})})}
+            **({} if manifest is None else {"code_objects": captured_code_objects(manifest)})}
 
 
 def waitcheck_parse(plugin, context: ToolContext, execution):
@@ -434,7 +442,7 @@ def waitcheck_parse(plugin, context: ToolContext, execution):
                                       expected_target=SUPPORTED_ARCH, expected_kernel=entry["kernel_name"],
                                       expected_entry=int(entry["kernel_entry"]),
                                       expected_discovered=int(entry.get("kernels_in_code_object", 1))))
-    metadata = _metadata(index, parsed, captured)
+    metadata = _metadata(index, parsed, manifest)
     execution = with_timeout(execution, parsed, index.get("entries", []), metadata)
     return parsed_to_run_result(plugin.name, aggregate("waitcheck", parsed, unverified), execution, metadata=metadata)
 
@@ -512,7 +520,7 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
             result = ParseResult(INCONCLUSIVE, reason_code="rocjitsu_v3_replay_output_differs",
                                  details=f"{entry['directory']} {kernel}: the replay's outputs differ from the GPU's")
         parsed.append(result)
-    metadata = {**_metadata(index, parsed, captured), "replay_outputs": replays, "unattested_races": unattested[:16],
+    metadata = {**_metadata(index, parsed, manifest), "replay_outputs": replays, "unattested_races": unattested[:16],
                 "other_kernel_races": helpers[:16]}
     execution = with_timeout(execution, parsed, index.get("entries", []), metadata)
     return parsed_to_run_result(plugin.name, aggregate("rocjitsu", parsed, unverified), execution, metadata=metadata)

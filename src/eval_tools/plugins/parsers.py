@@ -153,32 +153,26 @@ def in_code_object(result: ParseResult, sha256: str) -> ParseResult:
                                           for item in result.findings))
 
 
-def _race_pattern(site: str) -> str:
-    """The two instructions of a race site (``consumer@offset<-producer@offset``) by name, or ``""``."""
-    current, arrow, conflict = site.partition("<-")
-    names = [instruction_name(part.rpartition("@")[0]) for part in (current, conflict)]
-    return f"{names[0]}<-{names[1]}" if arrow and all(names) else ""
-
-
 def _loaded_code_objects(text: str) -> tuple[tuple[int, int, int], ...]:
     """(start, end, delta) of each code object the replay launcher found loaded."""
     return tuple((int(base, 16), int(base, 16) + int(size, 16), int(delta))
                  for base, size, delta in _LOADED_RE.findall(text))
 
 
-def _race_site(fields: dict[str, str], raw: str,
-               loaded: Sequence[tuple[int, int, int]] = ()) -> tuple[str, str, bool]:
-    """Where a report's two accesses are, stably across runs of the same code object: (site, offsets, placed).
+def _race_accesses(fields: dict[str, str], raw: str,
+                   loaded: Sequence[tuple[int, int, int]] = ()) -> tuple[list[tuple[str, str, int]], bool]:
+    """A report's accesses, stably across runs of the same code object, and whether they are placed.
 
-    PCs are absolute and move with the load address, so each access is named
-    by its instruction and its offset in the code object it was loaded from
-    (the replay launcher prints where each code object lies). Two copies of
-    one instruction sequence stay apart. ``offsets`` is the site without the
-    instructions' text, which a report without its trace rows lacks: the two
-    offsets alone say which accesses these are. ``placed`` is whether the
-    PCs were read as offsets. Without the launcher's record they stay
-    absolute and differ from run to run: such a report is not compared with
-    a baseline's.
+    The current access comes first, then the conflicting one when the report
+    names it; each is (instruction text or ``?``, place, PC). PCs are absolute
+    and move with the load address, so the place of an access is its offset
+    in the code object it was loaded from (the replay launcher prints where
+    each code object lies). Two copies of one instruction sequence stay
+    apart. The text is ``?`` for a report without its trace rows: the two
+    offsets alone say which accesses these are. Without the launcher's
+    record the places stay absolute PCs (not placed) and differ from run to
+    run: such a report is not compared with a baseline's. No access at all
+    for a report without a program counter.
     """
     def pc(name: str, pattern: re.Pattern[str]) -> Optional[int]:
         value = _int_field(fields, name)
@@ -189,18 +183,14 @@ def _race_site(fields: dict[str, str], raw: str,
     current, conflict = pc("consumer_pc", _CURRENT_PC_RE), pc("producer_pc", _CONFLICT_PC_RE)
     rows = {int(row.group(1), 16): " ".join(row.group(2).split()) for row in _TRACE_ROW_RE.finditer(raw)}
     if current is None:
-        return "?", "?", False
+        return [], False
     pcs = [current] if conflict is None else [current, conflict]
     region = next((item for item in loaded if all(item[0] <= value < item[1] for value in pcs)), None)
 
     def where(value: int) -> str:
         return f"@{value - region[2]:#x}" if region is not None else f"@pc={value:#x}"
 
-    site, offsets = rows.get(current, "?") + where(current), where(current)
-    if conflict is not None:
-        site += f"<-{rows.get(conflict, '?')}{where(conflict)}"
-        offsets += f"<-{where(conflict)}"
-    return site, offsets, region is not None
+    return [(rows.get(value, "?"), where(value), value) for value in pcs], region is not None
 
 
 def _int_field(fields: dict[str, str], name: str) -> Optional[int]:
@@ -263,8 +253,17 @@ def parse_rocjitsu(
         memory = fields.get("type", "unknown")
         reg, wave, lane = _int_field(fields, "reg"), _int_field(fields, "wave"), _int_field(fields, "lane")
         hazard = _RACE_KIND_RE.search(raw)
-        site, offsets, placed = _race_site(fields, raw, loaded)
+        accesses, placed = _race_accesses(fields, raw, loaded)
         hazard_name = hazard.group(1) if hazard else ""
+        # The report's own order: the current access, then the conflicting one.
+        site = "<-".join(text + place for text, place, _ in accesses) or "?"
+        # What the baseline comparison reads. A write-after-write is the same
+        # defect whichever of its two stores a run saw second, so the pair is
+        # named in one order.
+        compared = sorted(accesses, key=lambda access: access[2]) if hazard_name == "WAW" else accesses
+        offsets = "<-".join(place for _, place, _ in compared)
+        names = [instruction_name(text) for text, _, _ in compared]
+        pattern = "<-".join(names) if len(names) == 2 and all(names) else ""
         # The wave on the other side of the race, when the report names it.
         against = (found.group(1) if (found := _CONFLICT_WAVE_RE.search(raw)) is not None else None)
         # Where the report saw the race: the workgroup, wave and lane, the byte
@@ -313,7 +312,7 @@ def parse_rocjitsu(
                     # does a report whose PCs stayed absolute (the runtime did
                     # not say where the code object was loaded): they differ
                     # from run to run, so they are not a place in it.
-                    **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site or not placed else {
+                    **({BASELINE_EXCUSABLE: False} if len(accesses) < 2 or not placed else {
                         # The baseline comparison matches on the hazard and
                         # the two accesses' offsets (and the kind of memory
                         # and wait counter). rocJITsu reports a race once, in
@@ -329,8 +328,8 @@ def parse_rocjitsu(
                         # The same hazard between the same instructions, for a
                         # candidate whose code lies at other offsets.
                         **({BASELINE_PATTERN: " ".join(part for part in (
-                            hazard_name, memory.lower(), fields.get("counter") or "",
-                            _race_pattern(site)) if part)} if _race_pattern(site) else {}),
+                            hazard_name, memory.lower(), fields.get("counter") or "", pattern) if part)}
+                           if pattern else {}),
                     }),
                 },
             )

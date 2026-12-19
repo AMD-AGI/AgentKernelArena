@@ -848,7 +848,7 @@ class VoltaPlugin:
                 unverified.append(f"{entry.get('directory')}: {problem}"[:600])
             else:
                 repeats += 1
-        metadata = {**v3_tools._metadata(index, parsed, captured), "volta_version": index.get("volta_version"),
+        metadata = {**v3_tools._metadata(index, parsed, manifest), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1), "repeated_launches": repeats}
         # When time limits left no launch with a verdict (in both layouts), the
         # tool timed out: that blocks a baseline promotion.

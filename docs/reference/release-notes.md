@@ -41,9 +41,12 @@ This topic summarizes the features available in each AgentKernelArena release. F
   alone it leaves its kernel unverified, and next to placed hazards those
   are findings no baseline excuses. Nor is a rocJITsu report whose program
   counters could not be read as offsets in its code object (a runtime
-  without the loader extension). A result whose candidate was excused
-  through the baseline should be evaluated again; a result without a gate
-  finding is not affected.
+  without the loader extension, or a task's own launcher outside the
+  schema-v3 lane). A result whose candidate was excused
+  through the baseline should be evaluated again, and so should one that
+  Waitcheck left unverified for an empty diagnostic record (the hazards
+  next to it are now findings); any other result without a gate finding is
+  not affected.
   `baseline_check` records the findings on both sides with what they were
   matched on. The default tool images are rebuilt on first use (their label
   covers `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>`

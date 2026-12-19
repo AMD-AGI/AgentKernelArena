@@ -210,8 +210,8 @@ def _assignment(candidate: tuple, baseline: tuple, baseline_objects: tuple = ())
 
     A finding in a code object the baseline ran too is the baseline's only
     in that code object, where nothing moved: ``baseline_objects`` are the
-    code objects the tool analysed in the baseline run, with or without a
-    finding, next to those of its findings.
+    code objects of the baseline run's capture inventory (loaded or
+    launched, with or without a finding), next to those of its findings.
 
     Whether every finding can have one is decided by a maximum matching, so
     it does not depend on the order of the reports. The search tries the
@@ -780,8 +780,9 @@ class EvalToolManager:
             # counts each site of a kernel and code object once.
             check["distinct_findings"] = len(theirs)
             check["findings"] = [_unit_identity(unit) for unit in theirs[:_LISTED_FINDINGS]]
-            # The code objects the baseline run analysed (a v3 tool lists
-            # them): a candidate finding in one of them did not move.
+            # The code objects the baseline run had (a v3 tool lists its
+            # capture inventory): a candidate finding in one of them did not
+            # move.
             objects = baseline.metadata.get("code_objects")
             assigned = _assignment(result.findings, baseline.findings,
                                    tuple(objects) if isinstance(objects, (list, tuple)) else ())

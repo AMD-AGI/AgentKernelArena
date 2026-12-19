@@ -152,10 +152,12 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     candidate that keeps one of the baseline's code objects and reports the
     hazard between another pair of the same instructions in it has a
     finding the baseline's run lacks, and is blocked. The schema-v3 tools
-    list the code objects a run analysed (`code_objects` in the tool's
-    result), with or without a finding in them: the code objects Waitcheck
-    read, and the ones whose launches rocJITsu and Volta replayed. A module
-    the baseline run loaded and never launched is not code those two ran.
+    list a run's capture inventory (`code_objects` in the tool's result):
+    every module the run loaded and every code object it launched, with or
+    without a finding in it, also one the tool skipped or failed on. A
+    module the baseline run loaded and never launched is in the list,
+    though rocJITsu and Volta do not replay it: a candidate that launches
+    it has no baseline finding there to match.
   - **Without a place.** A finding with neither kernel, location nor pattern
     (a page fault, an allocator-sensitive output, a CSAN race) takes a
     baseline finding of its kind. Not the other way round: a baseline
@@ -177,17 +179,22 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   - **rocJITsu**: the kind of memory, the hazard (`RAW`, `WAR`, `WAW`), the
     wait counter of a register hazard, and the offsets of the two accesses
     in their code object, which the replay launcher reads from where the
-    runtime loaded it. The location also names the workgroup, wave and
+    runtime loaded it. The current access comes first, except for a
+    write-after-write, whose two stores are named in the order of their
+    offsets: they are the same defect whichever a run saw second. The
+    location also names the workgroup, wave and
     lane, the LDS byte or register, the wave on the other side of the race
     and the instructions' text; these are not part of the site. rocJITsu
     reports a race from whichever workgroup reached it first, and that
     differs between two runs of one code object: three runs of an unchanged
     FlyDSL baseline named workgroups 10, 46 and 2 for the same hazard. On a
-    runtime that does not say where a code object was loaded, a report
-    keeps its absolute PCs, which differ from run to run. Such a report
-    cannot be compared: it is a finding no baseline excuses, and in a
-    baseline it excuses nothing (any pair of the same instructions in the
-    code object would have its pattern).
+    run whose log does not say where the code object was loaded (a runtime
+    without the loader extension, or a task's own launcher outside the
+    schema-v3 lane, which does not print it), a report keeps its absolute
+    PCs, which differ from run to run. Such a report cannot be compared: it
+    is a finding no baseline excuses, and in a baseline it excuses nothing
+    (any pair of the same instructions in the code object would have its
+    pattern).
   - **Waitcheck**: the wait counter and the offsets of both instructions,
     the one that uses a result and the one that produced it. The location
     is the using instruction alone, which several missing waits share when
@@ -233,14 +240,23 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   defect matches in a changed code object without the instructions' names:
   a candidate instruction at the position a baseline Volta run stopped at,
   doing the same thing to the same register or offset, matches the
-  baseline's abort. A tool that does not list the code objects its
-  baseline run analysed (anything but the schema-v3 lanes and the rocJITsu
-  replay of one capsule) lets a finding move into a code object the
-  baseline ran without a finding in it. A candidate that adds or removes a
+  baseline's abort. A tool that does not list its baseline run's code
+  objects (anything but the schema-v3 lanes and the rocJITsu replay of one
+  capsule) lets a finding move into a code object the baseline ran without
+  a finding in it. A candidate that launches a module the baseline loaded
+  and never launched is blocked on a rocJITsu or Volta finding in it,
+  also one the baseline has in the code it did launch. A candidate that
+  adds or removes a
   barrier renumbers the ones after it, and is blocked on a generation
-  violation the baseline has at one of those. On a runtime without the
-  loader extension no rocJITsu report can be placed, so a candidate with a
-  race is blocked on a task whose baseline has the same race.
+  violation the baseline has at one of those. Where the run's log does
+  not say where the code object was loaded (a runtime without the loader
+  extension, a task's own launcher), no rocJITsu report can be placed, so a
+  candidate with a race is blocked on a task whose baseline has the same
+  race. A read and a write that race are a read-after-write or a
+  write-after-read by which of them the run saw second; a run that saw them
+  in the other order would report another hazard, which the baseline's
+  does not excuse (three runs of an unchanged FlyDSL baseline reported the
+  same hazards in the same order).
   On a task whose baseline has a finding without a place (it faults with
   the caching allocators off), that tool cannot block a candidate's finding
   of the same kind; the other gates still apply.
