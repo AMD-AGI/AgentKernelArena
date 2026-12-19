@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
@@ -12,7 +11,6 @@ from ..adapters.rocjitsu_replay import (
     validate_replay_identity,
 )
 from ..contracts import (
-    BASELINE_OBJECT,
     ArtifactKind,
     CapabilityCheck,
     CapabilityState,
@@ -343,8 +341,6 @@ class RocJitsuPlugin:
                 "dispatch_attested": dispatch_seen,
                 "replay_result_attested": replay_pass_seen,
                 "capsule_attested": capsule_attested,
-                # The one code object this run replayed, for the baseline comparison.
-                "code_objects": [capsule.code_object.sha256],
             }
         else:
             expected_kernel = context.options.get("expected_kernel")
@@ -364,12 +360,6 @@ class RocJitsuPlugin:
         )
         artifacts = [report_path] if report_path.is_file() else []
         if aot_adapter is not None:
-            # A report of the capsule's kernel is in the capsule's code object,
-            # whose digest was verified above: the baseline comparison matches
-            # a report without its instructions' text only within one code object.
-            parsed = replace(parsed, findings=tuple(
-                replace(item, metadata={**dict(item.metadata), BASELINE_OBJECT: capsule.code_object.sha256})
-                if item.kernel == expected_kernel else item for item in parsed.findings))
             replay_dir = Path(context.artifact_dir) / "rocjitsu-replay"
             artifacts.extend(
                 path

@@ -259,11 +259,14 @@ def parse_rocjitsu(
         site = "<-".join(text + place for text, place, _ in accesses) or "?"
         # What the baseline comparison reads. A write-after-write is the same
         # defect whichever of its two stores a run saw second, so the pair is
-        # named in one order.
-        compared = sorted(accesses, key=lambda access: access[2]) if hazard_name == "WAW" else accesses
-        offsets = "<-".join(place for _, place, _ in compared)
-        names = [instruction_name(text) for text, _, _ in compared]
-        pattern = "<-".join(names) if len(names) == 2 and all(names) else ""
+        # named in one order: the site by the stores' offsets, and the pattern
+        # by their names, since another build can lay the two stores out the
+        # other way round.
+        unordered = hazard_name == "WAW"
+        offsets = "<-".join(place for _, place, _ in (sorted(accesses, key=lambda access: access[2])
+                                                      if unordered else accesses))
+        names = [instruction_name(text) for text, _, _ in accesses]
+        pattern = "<-".join(sorted(names) if unordered else names) if len(names) == 2 and all(names) else ""
         # The wave on the other side of the race, when the report names it.
         against = (found.group(1) if (found := _CONFLICT_WAVE_RE.search(raw)) is not None else None)
         # Where the report saw the race: the workgroup, wave and lane, the byte

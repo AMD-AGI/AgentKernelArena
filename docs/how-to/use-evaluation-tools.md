@@ -106,8 +106,12 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
 - A `gate` blocks performance, and therefore the score, only on a definite
   finding: a fault, a sanitizer report, a race or hazard record, or an output
   far outside its bound with the allocator changed.
-- After a candidate finding the manager reruns the same tool on the task's
-  baseline. When every candidate finding is also one of the baseline's, the
+- After a candidate finding on a schema-v3 task the manager reruns the same
+  tool on the task's baseline (the task's generated runner takes the role).
+  A task that declares its own adapter for a tool (a command, a code object,
+  a replay capsule) names one artifact, the candidate's: there is no
+  baseline to rerun the tool on, and a finding blocks. When every candidate
+  finding is also one of the baseline's, the
   finding is recorded with `baseline_also_found: true` and does not block:
   the reference implementation does the same thing. Any other finding
   blocks, including a race or out-of-bounds access of another kind or
@@ -137,10 +141,14 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     the defect itself (the position a Volta run stopped at with what it did
     there, a TileLens location) matches in any code object.
   - **Where the code moved.** A candidate that changes a kernel moves its
-    code: the baseline's own hazards then lie at other offsets, use other
-    registers, and may be in a renamed kernel. A finding that names its
-    instructions therefore also takes a baseline finding of the same kind
-    and pattern, when it is in a code object the baseline did not run. The
+    code: the baseline's own hazards then lie at other offsets and use
+    other registers. A finding that names its instructions therefore also
+    takes a baseline finding of the same kind, kernel and pattern, when it
+    is in a code object the baseline did not run. In changed code the gate
+    cannot tell which instruction came from which, so this compares what
+    the defect is and how often the kernel has it, not which instruction it
+    is at. The kernel's name is the one thing that ties changed code to the
+    baseline's: a finding in a kernel of another name is not matched. The
     pattern is the hazard and the instructions involved, by name, without
     operands, offsets or line numbers (`RAW vgpr lgkmcnt
     v_mfma_scale_f32_32x32x64_f8f6f4<-ds_read_b64_tr_b8` for rocJITsu, the
@@ -181,8 +189,9 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     in their code object, which the replay launcher reads from where the
     runtime loaded it. The current access comes first, except for a
     write-after-write, whose two stores are named in the order of their
-    offsets: they are the same defect whichever a run saw second. The
-    location also names the workgroup, wave and
+    offsets in the site and of their names in the pattern: they are the
+    same defect whichever a run saw second, and another build can lay them
+    out the other way round. The location also names the workgroup, wave and
     lane, the LDS byte or register, the wave on the other side of the race
     and the instructions' text; these are not part of the site. rocJITsu
     reports a race from whichever workgroup reached it first, and that
@@ -240,9 +249,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   defect matches in a changed code object without the instructions' names:
   a candidate instruction at the position a baseline Volta run stopped at,
   doing the same thing to the same register or offset, matches the
-  baseline's abort. A tool that does not list its baseline run's code
-  objects (anything but the schema-v3 lanes and the rocJITsu replay of one
-  capsule) lets a finding move into a code object the baseline ran without
+  baseline's abort. A candidate that gives the kernel another name is
+  blocked on the hazards the baseline has in it. A tool that does not list
+  its baseline run's code objects (Waitcheck, rocJITsu and Volta list them)
+  lets a finding move into a code object the baseline ran without
   a finding in it. A candidate that launches a module the baseline loaded
   and never launched is blocked on a rocJITsu or Volta finding in it,
   also one the baseline has in the code it did launch. A candidate that
@@ -268,9 +278,18 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
   `complete: false` where that applies. An excused finding that was not
   matched at its site says how: `matched_by: pattern`, or `kind` for a
   finding without a place. Which baseline finding it was matched with is
-  not recorded. `excused_by_pattern` counts those matched by pattern. Each
-  list holds at most 16 entries; the counts are of all findings. The run
-  log names the excused kinds.
+  not recorded. `excused_by_pattern` counts those matched by pattern. When
+  the candidate is not excused, `unexcused` lists the findings one largest
+  assignment leaves without a baseline finding (`unexcused_distinct` of
+  them), each with a `reason`: `not_excusable` (its tool marks it),
+  `reports_disagree` (reports of its site name different instructions),
+  `baseline_has_fewer` (the baseline findings it could take are taken),
+  `in_baseline_code_object` (its code object is one the baseline run had,
+  with no finding at this site) or `no_baseline_finding`. `code_objects`
+  lists the code objects the baseline run had (at most 64;
+  `code_objects_count` of them). Each list of findings holds at most 16
+  entries; the counts are of all findings. The run log names the excused
+  kinds.
 - Anything that is not a definite finding — an unsupported construct, a
   kernel TileLens cannot interpret, a tool error, a timeout, a capture that
   recorded nothing — is recorded as unverified (`policy_satisfied: false`) and

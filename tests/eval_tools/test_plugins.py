@@ -678,11 +678,6 @@ END_RACE
 
     assert result.finding == FindingStatus.FOUND
     assert result.findings_count == 1
-    # The race is the capsule kernel's, in the capsule's verified code object: the baseline comparison
-    # matches a report without its instructions' text only within one code object.
-    digest = result.metadata["code_object_sha256"]
-    assert result.findings[0].metadata["baseline_object"] == digest
-    assert result.metadata["code_objects"] == [digest]
 
 
 def test_rocjitsu_current_stderr_race_is_not_hidden_by_clean_file(tmp_path):

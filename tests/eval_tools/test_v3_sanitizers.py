@@ -291,19 +291,21 @@ def test_a_candidate_whose_code_moved_is_matched_by_pattern_one_for_one():
     from src.eval_tools.manager import _baseline_reports_every, _moved_findings
 
     baseline = (_race("mfma@0x2db0<-read@0x2b6c"), _race("mfma@0x2ef0<-read@0x2bd4"))
-    # The same two hazards in a kernel laid out differently, and renamed.
-    moved = (_race("mfma@0x2d00<-read@0x2abc", kernel="renamed"), _race("mfma@0x2d90<-read@0x2af4", kernel="renamed"))
+    # The same two hazards in the kernel laid out differently.
+    moved = (_race("mfma@0x2d00<-read@0x2abc"), _race("mfma@0x2d90<-read@0x2af4"))
     assert _moved_findings(moved, baseline) == moved
+    # In a kernel of another name they are not the baseline's kernel moved: the name is what ties changed
+    # code to the baseline's.
+    assert not _baseline_reports_every((_race("mfma@0x2d00<-read@0x2abc", kernel="other"),), baseline)
     # One of them at its old place, the other moved.
     assert _moved_findings((baseline[0], moved[1]), baseline) == (moved[1],)
     # Fewer than the baseline: the candidate removed one.
     assert _baseline_reports_every(moved[:1], baseline)
     # More of the pattern than the baseline has: the candidate added one.
-    assert not _baseline_reports_every(moved + (_race("mfma@0x2e00<-read@0x2b00", kernel="renamed"),), baseline)
+    assert not _baseline_reports_every(moved + (_race("mfma@0x2e00<-read@0x2b00"),), baseline)
     assert not _baseline_reports_every(baseline + moved[:1], baseline)
     # The same report twice (two lanes of one site) is one finding of the pattern.
-    assert _baseline_reports_every(moved + (_race("mfma@0x2d00<-read@0x2abc", kernel="renamed", where="wg=(3,0,0)"),),
-                                   baseline)
+    assert _baseline_reports_every(moved + (_race("mfma@0x2d00<-read@0x2abc", where="wg=(3,0,0)"),), baseline)
     # Another hazard between the same instructions, another kind of race, or
     # other instructions: the baseline's findings do not cover it.
     assert not _baseline_reports_every((_race("mfma@0x2d00<-read@0x2abc", "WAR vgpr lgkmcnt v_mfma<-ds_read"),), baseline)
@@ -595,9 +597,12 @@ def test_a_finding_without_a_place_takes_a_baseline_finding_of_its_kind():
     assert _baseline_reports_every((baseline[0], unlocated()), baseline + (unlocated(),))
     # Not the other way round: a finding with a place needs one at its place.
     assert not _baseline_reports_every(baseline, (unlocated(),))
-    # One that names its instructions is matched on them.
-    assert _baseline_reports_every((unlocated("RAW vgpr lgkmcnt v_mfma<-ds_read"),), baseline)
-    assert not _baseline_reports_every((unlocated("RAW vgpr lgkmcnt v_mfma<-buffer_load"),), baseline)
+    # One that names its instructions is matched on them, in its kernel: a finding its tool could not
+    # attribute to a kernel is not the baseline's in kernel k.
+    named = unlocated("RAW vgpr lgkmcnt v_mfma<-ds_read")
+    assert _baseline_reports_every((named,), (named,))
+    assert not _baseline_reports_every((named,), baseline)
+    assert not _baseline_reports_every((unlocated("RAW vgpr lgkmcnt v_mfma<-buffer_load"),), (named,))
 
 
 @dataclass
@@ -635,6 +640,11 @@ def test_the_baseline_check_records_findings_excused_by_pattern(tmp_path, patter
     if allowed:
         assert check["excused_distinct"] == 1 and check["excused"][0]["matched_by"] == "pattern"
         assert check["excused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
+        assert "unexcused" not in check
+    else:
+        # A block can be read from the record: the finding left without a baseline finding, and why.
+        assert check["unexcused_distinct"] == 1 and check["unexcused"][0]["reason"] == "no_baseline_finding"
+        assert check["unexcused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
 
 
 def test_the_baseline_inventory_keeps_a_module_that_was_loaded_and_never_launched():
@@ -670,6 +680,56 @@ def test_the_baseline_check_reads_the_code_objects_the_baseline_ran(tmp_path, ca
         workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
         artifact_root=tmp_path / "reports")
     assert report.decision.allowed is allowed
+    # The record carries what decided it: the code objects the baseline run had, and for a block the reason.
+    check = report.evaluations[0].result.metadata["baseline_check"]
+    assert check["code_objects"] == sorted(captured) and check["code_objects_count"] == len(captured)
+    assert [item["reason"] for item in check.get("unexcused", [])] == ([] if allowed else ["in_baseline_code_object"])
+
+
+def test_the_reasons_a_finding_is_left_without_a_baseline_finding():
+    from src.eval_tools.manager import _compare
+
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64),)
+    moved = _race("mfma@0x2d00<-read@0x2abc", code_object="c" * 64)
+
+    def reasons(candidate, objects=()):
+        compared = _compare(candidate, baseline, objects)
+        assert compared.assigned is None
+        return [(unit.site[0].rpartition("site=")[2], reason) for unit, reason in compared.unexcused]
+
+    # Two findings of the pattern where the baseline has one: one of them is left over.
+    assert reasons((moved, _race("mfma@0x2e00<-read@0x2b00", code_object="c" * 64))) == [
+        ("mfma@0x2e00<-read@0x2b00", "baseline_has_fewer")]
+    # A finding in a code object the baseline run had is compared at its site only.
+    assert reasons((moved,), ("c" * 64,)) == [("mfma@0x2d00<-read@0x2abc", "in_baseline_code_object")]
+    # Another kernel, or other instructions: the baseline has nothing for it.
+    assert reasons((_race("mfma@0x2d00<-read@0x2abc", kernel="other", code_object="c" * 64),)) == [
+        ("mfma@0x2d00<-read@0x2abc", "no_baseline_finding")]
+    # A finding its tool marks is never excused, whatever the baseline has.
+    assert reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64, excusable=False),)) == [
+        ("mfma@0x2db0<-read@0x2b6c", "not_excusable")]
+    # Reports of one site that name different instructions.
+    assert reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64),
+                    _race("mfma@0x2db0<-read@0x2b6c", "RAW vgpr lgkmcnt v_mfma<-buffer_load", code_object="b" * 64))) == [
+        ("mfma@0x2db0<-read@0x2b6c", "reports_disagree")]
+    assert _compare(baseline, baseline).unexcused == []
+
+
+def test_a_task_that_declares_its_own_adapter_has_no_baseline_to_rerun_on(tmp_path):
+    # Outside schema v3 a tool analyses the one artifact the task names, the candidate's: rerunning it "on
+    # the baseline" would find the candidate's own finding again and excuse it.
+    registry = ToolRegistry()
+    registry.register(RolePlugin(found_for=("candidate", "baseline")))
+    runtime = EchoRuntime()
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    declared = {key: value for key, value in v3_config().items() if key != "contract"}
+    report = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=declared, config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = report.evaluations[0].result
+    assert runtime.commands == [("lane", "candidate")]
+    assert report.decision.allowed is False and "baseline_check" not in result.metadata
+    assert not result.metadata.get(BASELINE_ALSO_FOUND)
 
 
 @pytest.mark.parametrize("found_for,baseline_kind,allowed,shared", [

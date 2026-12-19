@@ -279,20 +279,33 @@ def test_rocjitsu_keeps_two_hazards_between_the_same_accesses_apart():
     assert sites[0] == sites[1] == ["lds,RAW,site=@0x11728<-@0x1171c", "lds,WAR,site=@0x11728<-@0x1171c"]
 
 
+# Two stores of different widths to one LDS byte, from two waves.
+_WAW_LDS_RACE = """[rocjitsu] Kernel dispatch: "transpose_lds" symbol="_Z13transpose_ldsPKiPi"
+RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=write reg=508 wave=0 lane=0 \
+wg=0,0,0 conflict=unknown
+Race on LDS byte 508 [workgroup (0, 0, 0), wave 0, lane 0]: write-after-write (WAW).
+  Current access: write at PC 0x73aee4951728.
+  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.
+  ==>  0x73aee495171c  ds_write_b32 v0, v1  ; <-- wave 1
+  ==>  0x73aee4951728  ds_write_b64 v1, v[2:3] offset:504  ; <-- wave 0 lane 0
+END_RACE
+"""
+
+
 def test_rocjitsu_names_a_write_after_write_pair_in_one_order():
     from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE, ExecutionRecord
-    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
     from src.eval_tools.plugins.base import parsed_to_run_result
     from src.eval_tools.plugins.parsers import in_code_object
 
     stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
     first, second = "0x73aee4951728", "0x73aee495171c"
 
-    def findings(report: str):
-        parsed = in_code_object(parse_rocjitsu(stdout, "", 0, attested=True, report_text=report), "c" * 64)
+    def findings(report: str, code_object: str = "c" * 64):
+        parsed = in_code_object(parse_rocjitsu(stdout, "", 0, attested=True, report_text=report), code_object)
         return parsed_to_run_result("rocjitsu", parsed, ExecutionRecord(command=("rocjitsu",), returncode=0)).findings
 
-    def swapped(report: str) -> str:
+    def swapped(report: str, first: str = first, second: str = second) -> str:
         # The same two accesses, seen in the other order: the PCs of the two access lines change places.
         lines = []
         for line in report.splitlines():
@@ -303,21 +316,33 @@ def test_rocjitsu_names_a_write_after_write_pair_in_one_order():
             lines.append(line)
         return "\n".join(lines) + "\n"
 
-    waw = _CURRENT_LDS_RACE.replace("read-after-write (RAW)", "write-after-write (WAW)")
-    assert waw != _CURRENT_LDS_RACE and swapped(waw) != waw
-    one, other = findings(waw), findings(swapped(waw))
+    assert swapped(_WAW_LDS_RACE) != _WAW_LDS_RACE
+    one, other = findings(_WAW_LDS_RACE), findings(swapped(_WAW_LDS_RACE))
     # Two stores that race are the same defect whichever of them a run saw second.
     assert one[0].locations != other[0].locations
     assert one[0].metadata[BASELINE_SITE] == other[0].metadata[BASELINE_SITE] == "lds,WAW,site=@0x1171c<-@0x11728"
-    assert one[0].metadata[BASELINE_PATTERN] == other[0].metadata[BASELINE_PATTERN] == "WAW lds ds_write_b32<-ds_read_b32"
+    assert one[0].metadata[BASELINE_PATTERN] == other[0].metadata[BASELINE_PATTERN] == "WAW lds ds_write_b32<-ds_write_b64"
     assert _baseline_reports_every(other, one) and _baseline_reports_every(one, other)
+    # Another build has the two stores elsewhere and the other way round (the wide one first): the site is
+    # another, the pattern the same, so the race is the baseline's moved, whichever store that build's run
+    # saw second.
+    low, high = "0x73aee4951800", "0x73aee4951810"
+    rebuilt = (_WAW_LDS_RACE.replace(second, low).replace(first, high)
+               .replace("ds_write_b32 v0, v1", "@WIDE@").replace("ds_write_b64 v1, v[2:3] offset:504", "ds_write_b32 v4, v5")
+               .replace("@WIDE@", "ds_write_b64 v6, v[8:9] offset:504"))
+    for report in (rebuilt, swapped(rebuilt, high, low)):
+        moved = findings(report, "d" * 64)
+        assert moved[0].metadata[BASELINE_SITE] == "lds,WAW,site=@0x11800<-@0x11810"
+        assert moved[0].metadata[BASELINE_PATTERN] == "WAW lds ds_write_b32<-ds_write_b64"
+        assert _moved_findings(moved, one) == moved
     # A store racing with another partner is another pair.
-    partner = findings(waw.replace(f"at PC {second}, wave 1", "at PC 0x73aee4951730, wave 1"))
+    partner = findings(_WAW_LDS_RACE.replace(f"at PC {second}, wave 1", "at PC 0x73aee4951730, wave 1"))
     assert partner[0].metadata[BASELINE_SITE] == "lds,WAW,site=@0x11728<-@0x11730"
     assert not _baseline_reports_every(partner, one)
     # A read after a write keeps its direction: which access came second is what the hazard is.
     raw, back = findings(_CURRENT_LDS_RACE), findings(swapped(_CURRENT_LDS_RACE))
     assert raw[0].metadata[BASELINE_SITE] == "lds,RAW,site=@0x11728<-@0x1171c"
+    assert raw[0].metadata[BASELINE_PATTERN] == "RAW lds ds_read_b32<-ds_write_b32"
     assert back[0].metadata[BASELINE_SITE] == "lds,RAW,site=@0x1171c<-@0x11728"
     assert not _baseline_reports_every(back, raw)
 

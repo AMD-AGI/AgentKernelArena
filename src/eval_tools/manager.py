@@ -35,12 +35,15 @@ from .contracts import (
     ToolRunResult,
 )
 from .registry import ToolRegistry
+from .task_declarations import is_v3_task
 from .task_profile import resolve_task_profile
 
 
 BASELINE_ALSO_FOUND = "baseline_also_found"
 # Findings listed per side in a baseline check record.
 _LISTED_FINDINGS = 16
+# Code objects of the baseline run listed in a baseline check record.
+_LISTED_OBJECTS = 64
 
 
 def _finding_signature(finding: Any) -> tuple[str, str | None, tuple[str, ...]]:
@@ -139,15 +142,17 @@ def _at_its_site(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) ->
 
 
 def _moved(candidate: _Unit, baseline: _Unit, retained: frozenset[str]) -> bool:
-    """The baseline finding elsewhere in changed code: same kind and pattern, in code the baseline did not run.
+    """The baseline finding elsewhere in changed code: same kind, kernel and pattern, in code the baseline did not run.
 
     A baseline finding from an incomplete list stands only where it is. In a
     code object the baseline ran too (``retained``) nothing moved, so a
-    finding there is the baseline's only at its site.
+    finding there is the baseline's only at its site. The kernel's name is
+    the one thing that ties changed code to the baseline's: a finding in a
+    kernel of another name is not the baseline's kernel laid out differently.
     """
     if candidate.conflicted or baseline.conflicted or candidate.pattern is None or not baseline.complete:
         return False
-    if (candidate.kind, candidate.pattern) != (baseline.kind, baseline.pattern):
+    if (candidate.kind, candidate.kernel, candidate.pattern) != (baseline.kind, baseline.kernel, baseline.pattern):
         return False
     return candidate.code_object is None or candidate.code_object not in retained
 
@@ -195,16 +200,40 @@ def _matching(edges: list[list[int]], owner: dict[int, int]) -> dict[int, int]:
     return owner
 
 
-def _assignment(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) -> list[tuple[_Unit, str]] | None:
-    """How each candidate finding is one of the baseline's (``site``, ``pattern`` or ``kind``), or ``None``.
+@dataclass(frozen=True)
+class _Comparison:
+    """A candidate's findings against its baseline's.
+
+    - ``assigned``: how each candidate finding is one of the baseline's
+      (``site``, ``pattern`` or ``kind``), or ``None`` when one is not.
+    - ``unexcused``: the candidate findings one largest assignment leaves
+      without a baseline finding, each with the reason.
+    - ``retained``: the code objects the baseline run had.
+    """
+
+    assigned: list[tuple[_Unit, str]] | None
+    unexcused: list[tuple[_Unit, str]]
+    retained: frozenset[str]
+
+
+# Why a candidate finding has no baseline finding, as recorded in a baseline check.
+NOT_EXCUSABLE = "not_excusable"                       # its tool marks it: its location does not name the defect
+REPORTS_DISAGREE = "reports_disagree"                 # reports of its site name different instructions
+BASELINE_HAS_FEWER = "baseline_has_fewer"             # the baseline findings it could take are all taken
+IN_BASELINE_CODE_OBJECT = "in_baseline_code_object"   # code the baseline ran: none at this site there
+NO_BASELINE_FINDING = "no_baseline_finding"           # none of its kind, kernel and site or pattern
+
+
+def _compare(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) -> _Comparison:
+    """Compare a candidate's findings with its baseline's.
 
     Every candidate finding needs a baseline finding of its own; a baseline
     finding excuses one. The baseline finding is
 
     - the one at the same kind, kernel and site (``_at_its_site``); or
     - because the candidate's code is laid out differently (other offsets
-      and registers, a renamed kernel), one of the same kind and pattern, for
-      a finding in a code object the baseline did not run (``_moved``); or
+      and registers), one of the same kind, kernel and pattern, for a
+      finding in a code object the baseline did not run (``_moved``); or
     - for a finding with neither kernel, site nor pattern (a page fault, a
       CSAN race), one of the same kind.
 
@@ -222,21 +251,32 @@ def _assignment(candidate: tuple, baseline: tuple, baseline_objects: tuple = ())
     ``BASELINE_EXCUSABLE: False`` (its location does not name the defect, or
     its list is incomplete) is never excused.
     """
-    if any((item.metadata or {}).get(BASELINE_EXCUSABLE) is False for item in candidate):
-        return None
     ours, theirs = _units(candidate), _units(baseline)
     retained = frozenset(str(item) for item in baseline_objects if item) | frozenset(
         unit.code_object for unit in theirs if unit.code_object)
+    marked = [(unit, NOT_EXCUSABLE) for unit in ours if not unit.complete]
+    if marked:
+        return _Comparison(None, marked, retained)
     here = [[index for index, other in enumerate(theirs) if _at_its_site(unit, other, retained)] for unit in ours]
     elsewhere = [[index for index, other in enumerate(theirs)
                   if index not in here[position] and (_moved(unit, other, retained) or _of_its_kind(unit, other))]
                  for position, unit in enumerate(ours)]
-    owner = _matching([first + second for first, second in zip(here, elsewhere)], _matching(here, {}))
-    if len(owner) < len(ours):
-        return None
+    edges = [first + second for first, second in zip(here, elsewhere)]
+    owner = _matching(edges, _matching(here, {}))
     taken = {position: index for index, position in owner.items()}
-    return [(unit, "kind" if _placeless(unit) else "site" if taken[position] in here[position] else "pattern")
-            for position, unit in enumerate(ours)]
+    if len(owner) < len(ours):
+        return _Comparison(None, [
+            (unit, REPORTS_DISAGREE if unit.conflicted else BASELINE_HAS_FEWER if edges[position]
+             else IN_BASELINE_CODE_OBJECT if unit.code_object in retained else NO_BASELINE_FINDING)
+            for position, unit in enumerate(ours) if position not in taken], retained)
+    return _Comparison(
+        [(unit, "kind" if _placeless(unit) else "site" if taken[position] in here[position] else "pattern")
+         for position, unit in enumerate(ours)], [], retained)
+
+
+def _assignment(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) -> list[tuple[_Unit, str]] | None:
+    """How each candidate finding is one of the baseline's (``site``, ``pattern`` or ``kind``), or ``None``."""
+    return _compare(candidate, baseline, baseline_objects).assigned
 
 
 def _moved_findings(candidate: tuple, baseline: tuple, baseline_objects: tuple = ()) -> tuple | None:
@@ -708,6 +748,12 @@ class EvalToolManager:
                 and tool_plan.role == ToolRole.GATE
                 and result.finding == FindingStatus.FOUND
                 and plugin.baseline_check
+                # Only a schema-v3 task has a baseline to rerun on: its
+                # generated runner takes the role. A task that declares its
+                # own adapter (a command, a code object, a replay capsule)
+                # names one artifact, the candidate's; rerunning the tool on
+                # it would find the candidate's own finding again.
+                and is_v3_task(context.task_config)
             ):
                 result = self._baseline_check(plugin, tool_plan, context, root, plan.fingerprint, result)
             evaluations.append(ToolEvaluation(capability=capability, result=result))
@@ -733,10 +779,10 @@ class EvalToolManager:
         fingerprint: str,
         result: ToolRunResult,
     ) -> ToolRunResult:
-        """Rerun a gate tool on the task's baseline after a candidate finding.
+        """Rerun a gate tool on a schema-v3 task's baseline after a candidate finding.
 
         A finding the baseline shares (same kind, kernel and site, or the same
-        kind between the same instructions where the code moved) is a
+        kind between the same instructions of the kernel where the code moved) is a
         property of the task: its reference implementation does the same. It
         is recorded but does not block the candidate. The baseline run is otherwise identical: same tool,
         runtime, options and timeout, in a fresh artifact directory.
@@ -784,8 +830,18 @@ class EvalToolManager:
             # capture inventory): a candidate finding in one of them did not
             # move.
             objects = baseline.metadata.get("code_objects")
-            assigned = _assignment(result.findings, baseline.findings,
-                                   tuple(objects) if isinstance(objects, (list, tuple)) else ())
+            compared = _compare(result.findings, baseline.findings,
+                                tuple(objects) if isinstance(objects, (list, tuple)) else ())
+            assigned = compared.assigned
+            # What decided the comparison, so a block can be read from the
+            # record: the code objects the baseline run had, and each
+            # candidate finding left without a baseline finding with why.
+            check["code_objects"] = sorted(compared.retained)[:_LISTED_OBJECTS]
+            check["code_objects_count"] = len(compared.retained)
+            if compared.unexcused:
+                check["unexcused"] = [{**_unit_identity(unit), "reason": reason}
+                                      for unit, reason in compared.unexcused[:_LISTED_FINDINGS]]
+                check["unexcused_distinct"] = len(compared.unexcused)
             if assigned is not None:
                 metadata[BASELINE_ALSO_FOUND] = True
                 # The candidate findings this excuses, once each, so a report

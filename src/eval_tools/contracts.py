@@ -835,7 +835,9 @@ class ToolPlugin(Protocol):
     name: str
     version: str
     # Whether the manager reruns this tool on the task's baseline after a
-    # candidate finding under the ``gated`` policy.
+    # candidate finding under the ``gated`` policy. Only on a schema-v3
+    # task, whose generated runner takes the role (``aka_role``): a task
+    # that declares its own adapter names one artifact, the candidate's.
     baseline_check: bool
 
     def assess(

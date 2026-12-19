@@ -27,9 +27,9 @@ This topic summarizes the features available in each AgentKernelArena release. F
     reads the result alone), and the Volta witnesses between one pair of
     instructions as one finding;
   - matches a candidate that changed the kernel, so that the baseline's
-    hazards lie at other offsets, by the hazard and the names of the
-    instructions involved; in a code object the baseline ran too, a finding
-    matches only at its site;
+    hazards lie at other offsets, by the kernel's name, the hazard and the
+    names of the instructions involved; in a code object the baseline ran
+    too, a finding matches only at its site;
   - lets each baseline finding excuse one candidate finding, counted per
     site and code object.
 
@@ -47,8 +47,13 @@ This topic summarizes the features available in each AgentKernelArena release. F
   Waitcheck left unverified for an empty diagnostic record (the hazards
   next to it are now findings); any other result without a gate finding is
   not affected.
+  The rerun on the baseline now happens for schema-v3 tasks only. For a
+  task that declares its own adapter (a command, a code object, a replay
+  capsule) the rerun analysed the same artifact again, the candidate's, and
+  so excused every finding; such a finding now blocks.
   `baseline_check` records the findings on both sides with what they were
-  matched on. The default tool images are rebuilt on first use (their label
+  matched on, and for a blocked candidate the findings left without a
+  baseline finding with the reason. The default tool images are rebuilt on first use (their label
   covers `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>`
   is used as it is, with a warning. The tools themselves are unchanged.
 
