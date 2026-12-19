@@ -1,0 +1,68 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the Nemotron-H 8B squared-ReLU MLP (Transformers NemotronHMLP) in bfloat16.
+  The forward is out = relu(pre)^2 @ w_down^T with pre = x @ w_up^T, x [n_tokens, 4096], the up-projection w_up
+  [21504, 4096] (up_proj.weight) and the down-projection w_down [4096, 21504] (down_proj.weight), no biases. Given
+  grad_out [n_tokens, 4096], with h = relu(pre)^2, grad_h = grad_out @ w_down and grad_pre = 2 * relu(pre) * grad_h,
+  the outputs are grad_x = grad_pre @ w_up, grad_w_up = grad_pre^T @ x and grad_w_down = grad_out^T @ h, all bfloat16.
+  Nothing the forward saved is given: pre is recomputed from x.
+operator: {name: ff_a16w16_ungated_backward, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Model width.}
+    intermediate_size: {kind: const, value: 21504, description: Width of the up projection.}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel and per-token scales, hot tokens, spikes in 4 channels
+    w_up:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(4096) with a per-row spread
+    w_down:
+      kind: tensor
+      shape: [hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: normal, mean: 0.0, std: 0.006819309069874762}  # 1/sqrt(21504)
+    grad_out:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: std 2^-20, a hot token's row its scale squared (576 or 6400) times smaller
+  outputs:
+    grad_x: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_w_up: {shape: [intermediate_size, hidden_size], dtype: bfloat16}
+    grad_w_down: {shape: [hidden_size, intermediate_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/models/nemotron_h/modeling_nemotron_h.py
+      - src/transformers/activations.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of NemotronHMLP.forward (modeling_nemotron_h.py lines 649-650 of the class at lines 639-650) as a
+      function of the input, the module's two weights and the output gradient, with nn.Linear calls written as
+      F.linear and ACT2FN["relu2"] (ReLUSquaredActivation.forward, activations.py lines 211-214) inlined. run()
+      recomputes up_proj and the squared ReLU h, not the down projection's output, which the backward does not read;
+      it forms the down projection's gradients grad_h = grad_out @ w_down and grad_w_down = grad_out^T @ h as
+      autograd's matrix-product backward does, takes grad_x and grad_w_up with torch.autograd.grad from h, and copies
+      the three gradients into the preallocated outputs.
+compare:
+  grad_x: {bound: baseline_relative, k: 5, max_violation_fraction: 0.000002}
+  grad_w_up: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00001}
+  grad_w_down: {bound: baseline_relative, k: 7, max_violation_fraction: 0.000005}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

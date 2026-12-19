@@ -1,0 +1,79 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the GLM-5.3-Flash dense-layer SwiGLU MLP with clamped gate and up projections
+  (Transformers Glm5NextTextMLP, layers 0-2) in bfloat16. The forward is out = (silu(min(gate, 10)) * clamp(up, -10,
+  10)) @ w_down with gate = x @ w_up[:12288]^T and up = x @ w_up[12288:]^T, x [n_tokens, 4096], the stacked weight
+  w_up [24576, 4096] (gate_proj.weight over up_proj.weight) and the down-projection w_down [12288, 4096] (the transpose
+  of down_proj.weight); the limit 10 is the config's swiglu_limit. Given grad_out [n_tokens, 4096], with gc =
+  min(gate, 10), uc = clamp(up, -10, 10), h = silu(gc) * uc and grad_h = grad_out @ w_down^T, grad_up = grad_h *
+  silu(gc) where |up| <= 10 and 0 elsewhere, grad_gate = grad_h * uc * silu'(gate) where gate <= 10 and 0 elsewhere,
+  and the outputs are grad_x = [grad_gate | grad_up] @ w_up, grad_w_up = [grad_gate | grad_up]^T @ x and grad_w_down
+  = h^T @ grad_out, all bfloat16. Nothing the forward saved is given: gate and up are recomputed from x.
+operator: {name: ff_a16w16_fused_gated_clamped_backward, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Model width.}
+    up_size: {kind: const, value: 24576, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: channel scales, a mean direction, spike tokens; no pre-activation near the limit
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        gate_proj.weight over up_proj.weight. In a case whose id ends in _deepoff, 24 further units (deep-off units)
+        have gate rows pointed against the mean direction of x, so that their gate is about -14 on every token.
+      distribution: {kind: generator}  # inputs.py: 96 units' gate and up rows 16x, 24 gate rows 32x, 192 off and 192 on units
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(12288) with a per-row spread, the clamped, large and on units' rows smaller
+    grad_out:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: std 2^-20 or 2^-8 per draw, spike rows 32x smaller, one row in 8 2^20x smaller, one in 64 zero
+  outputs:
+    grad_x: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_w_up: {shape: [up_size, hidden_size], dtype: bfloat16}
+    grad_w_down: {shape: [intermediate_size, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/models/glm5_next/modeling_glm5_next.py
+      - src/transformers/activations.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of Glm5NextTextMLP.forward (modeling_glm5_next.py lines 98-104 of the class at lines 86-104) as a
+      function of the input, the module's three weights, its swiglu_limit (GLM-5.3-Flash's 10.0, a constant of the
+      task) and the output gradient, with nn.Linear calls written as F.linear and ACT2FN["silu"]
+      (SiLUActivation.forward, activations.py lines 102-103) as F.silu. gate_proj.weight and up_proj.weight are the two
+      halves of the task's stacked w_up and down_proj.weight is the transpose of the task's w_down. run() recomputes
+      the gate and up projections, their clamps and the gated intermediate h (lines 99-104 up to down_proj's input),
+      not the down projection's output, which the backward does not read; it forms the down projection's gradients
+      grad_h = grad_out @ w_down^T and grad_w_down = h^T @ grad_out as autograd's matrix-product backward does, takes
+      grad_x and the gate and up weights' gradients with torch.autograd.grad from h, and copies the gradients into the
+      preallocated outputs (the gate and up weights' gradients into the two halves of grad_w_up).
+compare:
+  grad_x: {bound: baseline_relative, k: 3, max_violation_fraction: 0.0000115}
+  grad_w_up: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00000066}
+  grad_w_down: {bound: baseline_relative, k: 8, max_violation_fraction: 0.0000003}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

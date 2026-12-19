@@ -1,0 +1,54 @@
+schema_version: 3
+description: >-
+  Fused gated feed-forward block in bfloat16 (Qwen3.8-27B's SwiGLU MLP, Transformers Qwen3_5MLP), out =
+  (silu(x @ w_gate^T) * (x @ w_up^T)) @ w_down with x [n_tokens, 5120], the stacked weight w_up [34816, 5120]
+  (gate_proj.weight in rows w_up[:17408] over up_proj.weight in rows w_up[17408:]) and the down-projection
+  w_down [17408, 5120] (the transpose of down_proj.weight). No biases. The output is bfloat16.
+operator: {name: ff_a16w16_fused_gated, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5120, description: Model width.}
+    up_size: {kind: const, value: 34816, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: channel scales, a mean direction, 4 outlier channels
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(5120) with gate/up row spreads, 34 gate rows 32x and 272 5x larger
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(17408) with a per-row spread, the 34 large units' rows 4x smaller
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_5/modeling_qwen3_5.py
+    license: Apache-2.0
+    modifications: >-
+      Qwen3_5MLP.forward (lines 827-829 of the class at lines 816-829) as a function of the input and the module's
+      three weights, with nn.Linear calls written as F.linear and ACT2FN["silu"] as F.silu. gate_proj.weight and
+      up_proj.weight are passed as the two halves of the task's stacked w_up, down_proj.weight as the transpose of the
+      task's w_down, and run() copies the result into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 6, max_violation_fraction: 0.000005}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

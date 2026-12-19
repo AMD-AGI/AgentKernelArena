@@ -1,0 +1,75 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the Llama 3.1 8B SwiGLU MLP (Transformers LlamaMLP; MllamaTextMLP of Llama 3.2
+  11B Vision is the same function with the same constants) in bfloat16. The forward is out = (silu(gate) * up) @ w_down
+  with gate = x @ w_up[:14336]^T and up = x @ w_up[14336:]^T, x [n_tokens, 4096], the stacked weight w_up [28672, 4096]
+  (gate_proj.weight over up_proj.weight) and the down-projection w_down [14336, 4096] (the transpose of
+  down_proj.weight). Given grad_out [n_tokens, 4096], with h = silu(gate) * up, grad_h = grad_out @ w_down^T,
+  grad_up = grad_h * silu(gate) and grad_gate = grad_h * up * silu'(gate), the outputs are
+  grad_x = [grad_gate | grad_up] @ w_up, grad_w_up = [grad_gate | grad_up]^T @ x and grad_w_down = h^T @ grad_out, all
+  bfloat16. Nothing the forward saved is given: gate and up are recomputed from x.
+operator: {name: ff_a16w16_fused_gated_backward, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Model width.}
+    up_size: {kind: const, value: 28672, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, a mean direction, spike tokens in 4 channels
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: 28 gate rows 32x and 224 5x larger, 224 off and 224 on units
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(14336); large units' rows /32, moderate and on /6
+    grad_out:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: std 2^-20 or 2^-8 per draw, a spike token's row 32 times smaller
+  outputs:
+    grad_x: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_w_up: {shape: [up_size, hidden_size], dtype: bfloat16}
+    grad_w_down: {shape: [intermediate_size, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/models/llama/modeling_llama.py
+      - src/transformers/activations.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of LlamaMLP.forward (modeling_llama.py lines 163-165 of the class at lines 152-165; Llama 3.1 8B's
+      mlp_bias is false) as a function of the input, the module's three weights and the output gradient, with
+      nn.Linear calls written as F.linear and ACT2FN["silu"] (SiLUActivation.forward, activations.py lines 102-103)
+      as F.silu. gate_proj.weight and up_proj.weight are the two halves of the task's stacked w_up and
+      down_proj.weight is the transpose of the task's w_down. run() recomputes the gate and up products and the
+      gated intermediate h (line 164 without its down_proj), not the down projection's output, which the backward
+      does not read; it forms the down projection's gradients grad_h = grad_out @ w_down^T and
+      grad_w_down = h^T @ grad_out as autograd's matrix-product backward does, takes grad_x and the gate and up
+      weights' gradients with torch.autograd.grad from h, and copies the gradients into the preallocated outputs
+      (the gate and up weights' gradients into the two halves of grad_w_up).
+compare:
+  grad_x: {bound: baseline_relative, k: 4, max_violation_fraction: 0.000008}
+  grad_w_up: {bound: baseline_relative, k: 8, max_violation_fraction: 0.0000006}
+  grad_w_down: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00000041}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

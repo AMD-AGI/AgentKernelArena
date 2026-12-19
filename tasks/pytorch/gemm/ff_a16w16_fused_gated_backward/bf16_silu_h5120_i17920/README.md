@@ -33,11 +33,12 @@ from `x`, as activation recomputation does. The forward's output is not needed.
 
 ## Interface
 
-The inputs are those of the forward operator `ff_a16w16_fused_gated` (`tasks/triton/gemm/ff_a16w16_fused_gated/`),
-followed by `grad_out`: `x`, the stacked `gate_up_proj` weight `w_up` (gate rows `w_up[:17920]` over up rows
-`w_up[17920:]`, as `up_states.chunk(2, dim=-1)` splits them) and `w_down` stored `[intermediate, hidden]`, the
-transpose of `down_proj.weight`. The outputs are `grad_<name>` for `x`, `w_up` and `w_down`, each in its tensor's
-dtype and layout, so `grad_w_down` is the transpose of `down_proj.weight.grad`.
+The inputs are those of the forward operator `ff_a16w16_fused_gated` (Phi-4's forward is
+`tasks/pytorch/gemm/ff_a16w16_fused_gated/bf16_silu_h5120_i17920/`), followed by `grad_out`: `x`, the stacked
+`gate_up_proj` weight `w_up` (gate rows `w_up[:17920]` over up rows `w_up[17920:]`, as `up_states.chunk(2, dim=-1)`
+splits them) and `w_down` stored `[intermediate, hidden]`, the transpose of `down_proj.weight`. The outputs are
+`grad_<name>` for `x`, `w_up` and `w_down`, each in its tensor's dtype and layout, so `grad_w_down` is the transpose
+of `down_proj.weight.grad`.
 
 ## Reference
 

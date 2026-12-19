@@ -1,0 +1,56 @@
+schema_version: 3
+description: >-
+  Forward of the Nemotron-H 8B squared-ReLU MLP (Transformers NemotronHMLP) in bfloat16: out = relu(x @ w_up^T)^2 @
+  w_down^T, x [n_tokens, 4096], the up-projection w_up [21504, 4096] (up_proj.weight) and the down-projection
+  w_down [4096, 21504] (down_proj.weight), no biases. The output is bfloat16.
+operator: {name: ff_a16w16_ungated, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Model width.}
+    intermediate_size: {kind: const, value: 21504, description: Width of the up projection.}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Stands for the block's RMS norm output: per-channel scales and 4 outlier channels; one token in 512 (at least
+        two) is a hot token whose row is scaled by 24 or 80, except in cases whose id ends in _cold, which have none.
+    w_up:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(4096) with a per-row spread, 42 rows 32x larger
+    w_down:
+      kind: tensor
+      shape: [hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(21504), the 42 large units' columns 96x smaller
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/models/nemotron_h/modeling_nemotron_h.py
+      - src/transformers/activations.py
+    license: Apache-2.0
+    modifications: >-
+      NemotronHMLP.forward (modeling_nemotron_h.py lines 649-650 of the class at lines 639-650) as a function of the
+      input and the module's two weights, with nn.Linear calls written as F.linear and ACT2FN["relu2"]
+      (ReLUSquaredActivation.forward, activations.py lines 211-214) inlined. run() copies the result into the
+      preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 6, max_violation_fraction: 0.00002}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
