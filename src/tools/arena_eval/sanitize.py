@@ -418,6 +418,9 @@ def _bounds_patch(state: dict):
         if not stray.any():
             return None
         state["violation_count"] += int(stray.sum())
+        # Every stray access counts, listed below or not: a list shorter than
+        # this count is only its beginning.
+        state["violation_records"] = state.get("violation_records", 0) + 1
         if len(state["violations"]) < BOUNDS_MAX_RECORDS:
             address = int(addresses[stray].flat[0])
             below = int(np.searchsorted(starts, np.uint64(address), side="right")) - 1 if starts.size else -1
@@ -464,8 +467,8 @@ def bounds(contract, role: str) -> dict:
         raise evaluate.ActionFailure(f"The bounds lane checks Triton, not {implementation.language}", "unsupported")
     _require_env({"TRITON_INTERPRET": "1"})
     device = evaluate._device()
-    state = {"violations": [], "violation_count": 0, "launches": 0, "kernel": None, "starts": None, "ends": None,
-             "root": implementation.root}
+    state = {"violations": [], "violation_count": 0, "violation_records": 0, "launches": 0, "kernel": None,
+             "starts": None, "ends": None, "root": implementation.root}
     unpatch = _bounds_patch(state)
     # Kernels execute in the CPU interpreter, which the GPU launch audit cannot
     # observe; the call keeps its integrity check and ran audited in correctness.
@@ -477,15 +480,28 @@ def bounds(contract, role: str) -> dict:
         _run_once(contract, call, case, device)
         row["status"] = "PASS"
     except _BoundsStop:
-        pass
-    except Exception as exc:
-        error = f"{type(exc).__name__}: {exc}"[:2000]
+        # The run ended at this access: what the kernel does after it was not seen.
+        state["stopped_early"] = True
+    except BaseException as exc:
+        # Nor after anything else that ends it (a stop the interpreter
+        # wrapped in an error of its own, a failure in a later launch, an
+        # exit or an interrupt the role raised): the stray accesses listed so
+        # far are those of a run that did not finish, and they are still
+        # reported.
+        state["stopped_early"] = True
+        try:
+            error = f"{type(exc).__name__}: {exc}"[:2000]
+        except BaseException:  # what it was raised with cannot be printed
+            error = type(exc).__name__
     finally:
         unpatch()
     if check is not None:
         check("sanitize")
+    # ``violations`` lists the first stray accesses; ``violation_records`` counts
+    # them all, so a reader can tell a whole list from the beginning of one.
     metadata = {"case": case.case_id, "launches": state["launches"], "violations": state["violations"],
-                "violation_count": state["violation_count"]}
+                "violation_count": state["violation_count"], "violation_records": state["violation_records"],
+                "stopped_early": bool(state.get("stopped_early"))}
     if state["violation_count"]:
         row.update(status="FAIL", failure_kind="out_of_bounds")
         return _report(role, "FAIL", [row], "bounds", metadata,
@@ -521,6 +537,8 @@ def _confirm_bounds(role: str) -> dict:
     status = {"out_of_bounds": "confirmed"}.get(report.get("failure_kind"),
                                                  "reproduced_nothing" if report.get("status") == "PASS" else "error")
     return {"status": status, "violation_count": int(metadata.get("violation_count") or 0),
+            "violation_records": metadata.get("violation_records"),
+            "stopped_early": bool(metadata.get("stopped_early")),
             "violations": (metadata.get("violations") or [])[:BOUNDS_MAX_RECORDS],
             "launches": metadata.get("launches"),
             "error": None if status in ("confirmed", "reproduced_nothing") else (report.get("reason") or "")[:1500]}

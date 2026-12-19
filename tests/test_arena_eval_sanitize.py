@@ -296,7 +296,7 @@ def test_bounds_checks_active_accesses_against_the_launch_buffers(monkeypatch):
         assert builder.create_masked_load(ptrs, interpreter.TensorHandle(np.array([True, True, True]), "int1"),
                                           None, None, False) == "loaded"
         assert calls[-1] == ("load", [True, True, False])
-        assert state["violation_count"] == 1
+        assert state["violation_count"] == 1 and state["violation_records"] == 1
         record = state["violations"][0]
         assert record["op"] == "load" and record["bytes"] == 4 and record["address"] == hex(base + 16)
         assert record["nearest_buffer"] == {"buffer_bytes": 16, "offset": 16}
@@ -308,6 +308,15 @@ def test_bounds_checks_active_accesses_against_the_launch_buffers(monkeypatch):
         with pytest.raises(sanitize._BoundsStop):
             builder.create_atomic_cas(ptrs, None, None, None, None)
         assert state["launches"] == 1
+
+        # Only the first stray accesses are listed; every one is counted, so a
+        # reader can tell a whole list from the beginning of one.
+        assert state["violation_records"] == 3 == len(state["violations"])
+        stray = interpreter.TensorHandle(np.array([False, False, True]), "int1")
+        for _ in range(sanitize.BOUNDS_MAX_RECORDS):
+            builder.create_masked_store(ptrs, None, stray, None)
+        assert len(state["violations"]) == sanitize.BOUNDS_MAX_RECORDS
+        assert state["violation_records"] == 3 + sanitize.BOUNDS_MAX_RECORDS
     finally:
         unpatch()
     assert type(interpreter.interpreter_builder).create_masked_load is original_load
@@ -335,3 +344,76 @@ def test_a_tilelens_finding_is_confirmed_only_by_a_concrete_violation(monkeypatc
     confirmation = sanitize._confirm_bounds("candidate")
     assert seen["argv"][-3:] == ["candidate", "sanitize", "bounds"] and seen["env"]["TRITON_INTERPRET"] == "1"
     assert confirmation["status"] == status and confirmation["violation_count"] == count
+
+
+class _Unprintable:
+    def __str__(self):
+        raise RuntimeError("no text")
+
+
+@pytest.mark.parametrize("ending,stopped,status", [
+    (None, False, "FAIL"),
+    (sanitize._BoundsStop("atomic_cas"), True, "FAIL"),
+    # A stop the interpreter wrapped in an error of its own, or any other error after a stray access.
+    (RuntimeError("interpreter: _BoundsStop('atomic_cas')"), True, "FAIL"),
+    # An exit the role asked for: the accesses seen before it are still reported.
+    (SystemExit(1), True, "FAIL"),
+    # Also when what it exits with cannot be printed.
+    (SystemExit(_Unprintable()), True, "FAIL"),
+    # An interrupt the role raises ends the run like an exit.
+    (KeyboardInterrupt(), True, "FAIL"),
+])
+def test_a_bounds_run_that_did_not_finish_says_so(monkeypatch, ending, stopped, status):
+    class Implementation:
+        language, root = "triton", "solution"
+
+    class Case:
+        case_id = "small"
+
+        def identity(self):
+            return {"test_case_id": self.case_id}
+
+    class Contract:
+        def implementation(self, role):
+            return Implementation()
+
+    held = {}
+    monkeypatch.setattr(sanitize, "_require_env", lambda required: dict(required))
+    monkeypatch.setattr(evaluate, "_device", lambda: "cpu")
+    monkeypatch.setattr(sanitize, "_bounds_patch", lambda state: held.update(state=state) or (lambda: None))
+    monkeypatch.setattr(sanitize, "_load_role", lambda contract, role, enforce: (object(), None, None))
+    monkeypatch.setattr(sanitize, "smallest_case", lambda contract: Case())
+
+    def run_once(contract, call, case, device):
+        state = held["state"]
+        state["launches"] += 1
+        state["violation_count"] += 1
+        state["violation_records"] += 1
+        state["violations"].append({"op": "store"})
+        if ending is not None:
+            raise ending
+
+    monkeypatch.setattr(sanitize, "_run_once", run_once)
+    report = sanitize.bounds(Contract(), "candidate")
+    assert report["status"] == status and report["failure_kind"] == "out_of_bounds"
+    assert report["metadata"]["violation_records"] == 1 and report["metadata"]["stopped_early"] is stopped
+
+
+def test_a_confirmation_says_whether_its_list_is_whole(monkeypatch):
+    # The concrete run lists its first stray accesses only. Its count of all of them, and whether it stopped
+    # at one, travel with the list: the gate excuses a finding only from a whole list.
+    def confirmation(**metadata):
+        stdout = evaluate.PREFIX + json.dumps({"status": "FAIL", "failure_kind": "out_of_bounds",
+                                               "metadata": {"violation_count": 40, **metadata}})
+        monkeypatch.setattr(sanitize.subprocess, "run", lambda argv, **kwargs: subprocess.CompletedProcess(
+            argv, 1, stdout=stdout + "\n", stderr=""))
+        return sanitize._confirm_bounds("candidate")
+
+    listed = [{"op": "store"}] * 20
+    cut = confirmation(violations=listed, violation_records=20, stopped_early=True)
+    assert len(cut["violations"]) == sanitize.BOUNDS_MAX_RECORDS
+    assert cut["violation_records"] == 20 and cut["stopped_early"] is True
+    whole = confirmation(violations=listed[:2], violation_records=2)
+    assert whole["violation_records"] == 2 == len(whole["violations"]) and whole["stopped_early"] is False
+    # A report without the count (an older runner) does not say its list is whole.
+    assert confirmation(violations=listed[:2])["violation_records"] is None

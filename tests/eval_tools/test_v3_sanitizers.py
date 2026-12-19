@@ -13,6 +13,7 @@ from src.eval_tools.adapters.aka_v3_capsules import build_capsule, code_object_t
 from src.eval_tools.adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from src.eval_tools.config import PLAN_SCHEMA_VERSION, EvalToolsConfig, build_evaluation_plan
 from src.eval_tools.contracts import (
+    BASELINE_EXCUSABLE,
     CapabilityCheck,
     CapabilityState,
     EvaluationPolicy,
@@ -29,7 +30,7 @@ from src.eval_tools.contracts import (
     ToolRunResult,
 )
 from src.eval_tools.manager import BASELINE_ALSO_FOUND, EvalToolManager, evaluate_policy
-from src.eval_tools.plugins import aka_v3, get_plugin, v3_tools
+from src.eval_tools.plugins import aka_v3, get_plugin, v3_lanes, v3_tools
 from src.eval_tools.registry import ToolRegistry
 from src.eval_tools.task_profile import resolve_task_profile
 
@@ -245,6 +246,503 @@ class EchoRuntime:
         return ExecutionRecord(command=invocation.command, returncode=0)
 
 
+def _race(site: str, pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read", *, where: str = "wg=(0,0,0)",
+          kernel: str = "k", kind: str = "vgpr-race", code_object: str = "", excusable: bool = True) -> Finding:
+    """A race finding as the rocJITsu parser builds it: ``where`` is the part of the location a run decides."""
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
+
+    metadata = {"kernel": kernel, BASELINE_SITE: f"vgpr,counter=lgkmcnt,site={site}"}
+    if pattern:
+        metadata[BASELINE_PATTERN] = pattern
+    if code_object:
+        metadata[BASELINE_OBJECT] = code_object
+    if not excusable:
+        metadata[BASELINE_EXCUSABLE] = False
+    return Finding(kind=kind, severity=FindingSeverity.ERROR, message="race", locations=(f"{where},site={site}",),
+                   metadata=metadata)
+
+
+def _witness(pair: str, byte: str, pattern: str = "VR1@conflict between `ds_write_b32` and `ds_read_b32`", *,
+             complete: bool = True, code_object: str = "") -> Finding:
+    """A Volta witness: its site is the pair of instructions, its location also names the byte."""
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
+
+    metadata = {"kernel": "k", BASELINE_SITE: pair, BASELINE_PATTERN: pattern,
+                **({} if complete else {BASELINE_EXCUSABLE: False}),
+                **({BASELINE_OBJECT: code_object} if code_object else {})}
+    return Finding(kind="volta-lds_race", severity=FindingSeverity.ERROR, message="conflict",
+                   locations=(f"{pair} at {byte}",), metadata=metadata)
+
+
+def test_a_baseline_race_first_seen_in_another_workgroup_is_the_same_race():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c", where="wg=(10,0,0)"),
+                _race("mfma@0x2ef0<-read@0x2bd4", where="wg=(10,0,0)"))
+    # An unchanged candidate: the same two races, reported from another workgroup.
+    candidate = (_race("mfma@0x2db0<-read@0x2b6c", where="wg=(15,0,0)"),
+                 _race("mfma@0x2ef0<-read@0x2bd4", where="wg=(46,0,0)"))
+    assert [item.locations for item in candidate] != [item.locations for item in baseline]
+    assert _baseline_reports_every(candidate, baseline) and _moved_findings(candidate, baseline) == ()
+    # A site the baseline does not have, in a finding without a pattern, is a new race.
+    assert not _baseline_reports_every(candidate + (_race("mfma@0x3000<-read@0x2c00", None),), baseline)
+
+
+def test_a_candidate_whose_code_moved_is_matched_by_pattern_one_for_one():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c"), _race("mfma@0x2ef0<-read@0x2bd4"))
+    # The same two hazards in the kernel laid out differently.
+    moved = (_race("mfma@0x2d00<-read@0x2abc"), _race("mfma@0x2d90<-read@0x2af4"))
+    assert _moved_findings(moved, baseline) == moved
+    # In a kernel of another name they are not the baseline's kernel moved: the name is what ties changed
+    # code to the baseline's.
+    assert not _baseline_reports_every((_race("mfma@0x2d00<-read@0x2abc", kernel="other"),), baseline)
+    # One of them at its old place, the other moved.
+    assert _moved_findings((baseline[0], moved[1]), baseline) == (moved[1],)
+    # Fewer than the baseline: the candidate removed one.
+    assert _baseline_reports_every(moved[:1], baseline)
+    # More of the pattern than the baseline has: the candidate added one.
+    assert not _baseline_reports_every(moved + (_race("mfma@0x2e00<-read@0x2b00"),), baseline)
+    assert not _baseline_reports_every(baseline + moved[:1], baseline)
+    # The same report twice (two lanes of one site) is one finding of the pattern.
+    assert _baseline_reports_every(moved + (_race("mfma@0x2d00<-read@0x2abc", where="wg=(3,0,0)"),), baseline)
+    # Another hazard between the same instructions, another kind of race, or
+    # other instructions: the baseline's findings do not cover it.
+    assert not _baseline_reports_every((_race("mfma@0x2d00<-read@0x2abc", "WAR vgpr lgkmcnt v_mfma<-ds_read"),), baseline)
+    assert not _baseline_reports_every((_race("mfma@0x2d00<-read@0x2abc", kind="lds-race"),), baseline)
+    assert not _baseline_reports_every((_race("read@0x2198<-load@0x1e08", "RAW vgpr lgkmcnt ds_read<-buffer_load lds"),),
+                                       baseline)
+    # A moved finding its tool marks as not naming its defect is never excused.
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    unnamed = replace(moved[0], metadata={**moved[0].metadata, BASELINE_EXCUSABLE: False})
+    assert not _baseline_reports_every((unnamed,), baseline)
+    # A baseline finding without a pattern covers only its own site.
+    assert not _baseline_reports_every(moved[:1], (_race("mfma@0x2db0<-read@0x2b6c", None),))
+
+
+def test_a_baseline_finding_excuses_one_candidate_finding():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_race("mfma@0x80<-read@0x60", code_object="b" * 64),)
+    # Two results used by one instruction are two missing waits: one baseline finding does not cover both.
+    assert not _baseline_reports_every((_race("mfma@0x90<-read@0x70"), _race("mfma@0x90<-read@0x78")), baseline)
+    # The baseline's finding matched at its site is not there again for a moved one.
+    assert not _baseline_reports_every((baseline[0], _race("mfma@0x90<-read@0x70")), baseline)
+    # At the baseline's site, but between other instructions (other code lies there in a changed code
+    # object): the site match needs the same pattern, and the baseline has no finding of this one.
+    other = _race("mfma@0x80<-read@0x60", "RAW vgpr lgkmcnt v_mfma<-buffer_load")
+    assert not _baseline_reports_every((other,), baseline)
+    assert not _baseline_reports_every((other, _race("mfma@0x90<-read@0x70")), baseline)
+    # A report that names no instructions (its trace rows are missing) is the baseline's finding at the same
+    # site of the same code object, and no one's in another code object: other code can lie there.
+    assert _moved_findings((_race("mfma@0x80<-read@0x60", None, code_object="b" * 64),), baseline) == ()
+    assert not _baseline_reports_every((_race("mfma@0x80<-read@0x60", None, code_object="c" * 64),), baseline)
+    assert not _baseline_reports_every((_race("mfma@0x80<-read@0x60", None),), baseline)
+    # The other way round: the baseline's report lacks them.
+    bare = (_race("mfma@0x80<-read@0x60", None, code_object="b" * 64),)
+    assert _baseline_reports_every(baseline, bare) and not _baseline_reports_every((other,), bare)
+
+
+def test_the_same_site_in_two_code_objects_is_two_findings():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    site = "mfma@0x2db0<-read@0x2b6c"
+    one = (_race(site, code_object="b" * 64),)
+    two = (_race(site, code_object="c" * 64), _race(site, code_object="d" * 64))
+    # Two candidate code objects that export the kernel, each with the race: the baseline has it in one.
+    assert not _baseline_reports_every(two, one)
+    # The baseline has it in two code objects as well.
+    assert _moved_findings(two, (_race(site, code_object="b" * 64), _race(site, code_object="e" * 64))) == ()
+    # Launches of one code object repeat its report: one finding.
+    assert _moved_findings((two[0], _race(site, code_object="c" * 64, where="wg=(9,0,0)")), one) == ()
+    # Fewer code objects than the baseline.
+    assert _baseline_reports_every(one, two)
+
+
+def test_within_one_code_object_nothing_moved():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_race("mfma@0x11728<-read@0x1171c", code_object="b" * 64),)
+    elsewhere = "mfma@0x11748<-read@0x1173c"
+    # The candidate runs the baseline's own code object and reports the hazard between another pair of the same
+    # instructions: that is not the baseline's finding at another offset, it is one the baseline's run lacks.
+    assert not _baseline_reports_every((_race(elsewhere, code_object="b" * 64),), baseline)
+    # In a changed code object the offsets differ because the code moved.
+    assert _moved_findings((_race(elsewhere, code_object="c" * 64),), baseline) == (_race(elsewhere, code_object="c" * 64),)
+    # Another workgroup at the baseline's own pair stays the baseline's.
+    assert _moved_findings((_race("mfma@0x11728<-read@0x1171c", code_object="b" * 64, where="wg=(7,0,0)"),), baseline) == ()
+
+
+def test_a_finding_in_code_the_baseline_ran_does_not_borrow_from_another_code_object():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    a, b, c = "a" * 64, "b" * 64, "c" * 64
+    x, y, z = "mfma@0x100<-read@0x80", "mfma@0x200<-read@0x180", "mfma@0x300<-read@0x280"
+    baseline = (_race(x, code_object=a), _race(y, code_object=b))
+    # The candidate changed the first code object (its finding moved) and kept the second, where it now has
+    # the hazard at another site: that one is not the first object's finding moved, though the counts agree.
+    assert not _baseline_reports_every((_race(x, code_object=c), _race(z, code_object=b)), baseline)
+    # Kept as it was, the second object's finding is at its site and the first one's moved.
+    moved = _race(z, code_object=c)
+    assert _moved_findings((moved, _race(y, code_object=b)), baseline) == (moved,)
+    # A code object the baseline ran without a finding in it is the baseline's code too: a v3 tool lists
+    # what its run captured.
+    only = (_race(x, code_object=a),)
+    assert not _baseline_reports_every((_race(z, code_object=b),), only, (a, b))
+    assert _baseline_reports_every((_race(z, code_object=b),), only, (a,))
+    assert _baseline_reports_every((_race(z, code_object=c),), only, (a, b))
+    # Nor is a finding in a kept code object another code object's because the offsets happen to agree.
+    assert not _baseline_reports_every((_race(x, code_object=b),), only, (a, b))
+    assert not _baseline_reports_every((_race(x, code_object=b), _race(y, code_object=b)), baseline)
+    assert _baseline_reports_every((_race(x, code_object=c),), only, (a, b))
+
+
+def test_a_report_that_could_not_be_placed_is_not_compared():
+    from src.eval_tools.manager import _baseline_reports_every
+
+    b = "b" * 64
+    placed = (_race("mfma@0x100<-read@0x80", code_object=b),)
+    # The runtime did not say where the code object was loaded: the report's PCs are absolute and differ from
+    # run to run. The parser marks such a report as not naming its defect. Any pair of the same instructions
+    # in the code object would have its pattern, so it is not the baseline's by pattern either.
+    absolute = _race("mfma@pc=0x7f0000000100<-read@pc=0x7f0000000080", code_object=b, excusable=False)
+    assert not _baseline_reports_every((absolute,), placed)
+    # Nor does it excuse anything in a baseline: not the placed report of its own code object, not one in
+    # changed code, not a report at the same absolute address.
+    assert not _baseline_reports_every(placed, (absolute,))
+    assert not _baseline_reports_every((_race("mfma@0x140<-read@0xc0", code_object="c" * 64),), (absolute,))
+    assert not _baseline_reports_every((absolute,), (absolute,))
+    # Two reports of one race, one placed and one not, do not make two baseline findings to spend.
+    two = (_race("mfma@0x140<-read@0xc0", code_object="c" * 64), _race("mfma@0x180<-read@0x100", code_object="c" * 64))
+    assert not _baseline_reports_every(two, placed + (absolute,))
+
+
+def test_a_bare_site_says_nothing_about_another_code_object():
+    from src.eval_tools.manager import _baseline_reports_every
+
+    site = "mfma@0x80<-read@0x60"
+    # Two reports without their trace rows at the same offsets of two code objects: the offsets alone do
+    # not say that the same instructions lie there.
+    assert not _baseline_reports_every((_race(site, None, code_object="c" * 64),),
+                                       (_race(site, None, code_object="b" * 64),))
+    assert _baseline_reports_every((_race(site, None, code_object="b" * 64),),
+                                   (_race(site, None, code_object="b" * 64, where="wg=(4,0,0)"),))
+    # A site that describes the defect itself (where a Volta run stopped and what it did there, a TileLens
+    # location) is the finding's location, and matches in a changed code object.
+    def stopped(code_object: str) -> Finding:
+        return Finding(kind="volta-pending_read", severity=FindingSeverity.ERROR, message="stopped",
+                       locations=("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load",),
+                       metadata={"kernel": "k", "baseline_object": code_object})
+
+    assert _baseline_reports_every((stopped("c" * 64),), (stopped("b" * 64),))
+
+
+def test_reports_of_one_site_that_name_different_instructions_match_nothing():
+    from itertools import permutations
+
+    from src.eval_tools.manager import _baseline_reports_every, _units
+
+    site, b = "mfma@0x80<-read@0x60", "b" * 64
+    one = _race(site, "RAW vgpr lgkmcnt v_mfma<-ds_read", code_object=b)
+    other = _race(site, "RAW vgpr lgkmcnt v_mfma<-buffer_load", code_object=b, where="wg=(1,0,0)")
+    assert [unit.conflicted for unit in _units((one, other))] == [True]
+    # Whichever report comes first: the finding is not the baseline's one or the other.
+    for reports in permutations((one, other)):
+        assert not _baseline_reports_every(reports, (one,))
+        assert not _baseline_reports_every(reports, (other,))
+        assert not _baseline_reports_every((one,), reports)
+        # The record shows the same report of the finding either way.
+        assert _units(reports)[0].finding is one
+
+
+def test_the_matching_moves_an_earlier_match_to_cover_every_finding():
+    from itertools import permutations, product
+
+    from src.eval_tools.manager import _assignment, _baseline_reports_every, _matching
+
+    # The first finding can take either baseline finding and takes the first; the second can take only that
+    # one. A search that never moves an earlier match leaves the second without one.
+    assert _matching([[0, 1], [0]], {}) == {0: 1, 1: 0}
+    # The same when the first match was made in the same-site pass.
+    assert _matching([[0, 1], [0]], _matching([[0], []], {})) == {0: 1, 1: 0}
+    # Against a search over every assignment, for every graph of three findings a side in which an edge is
+    # absent, a same-site edge or another edge.
+    for kinds in product((0, 1, 2), repeat=9):
+        here = [[b for b in range(3) if kinds[3 * c + b] == 1] for c in range(3)]
+        every = [[b for b in range(3) if kinds[3 * c + b]] for c in range(3)]
+        # Any matching is part of an assignment of all three, so the largest is the best of those.
+        best = max(sum(order[c] in every[c] for c in range(3)) for order in permutations(range(3)))
+        owner = _matching(every, _matching(here, {}))
+        assert len(owner) == best and all(b in every[c] for b, c in owner.items()), kinds
+        # One baseline finding each: no candidate finding holds two.
+        assert len(set(owner.values())) == len(owner), kinds
+
+    # In the rule itself. The candidate's first finding (by order) is in changed code at the site of the
+    # baseline's first, and could also be its second, moved. The candidate's second is in the baseline's own
+    # first code object, where only that object's finding at the site excuses it: the first has to give way.
+    a, c, e = "a" * 64, "c" * 64, "e" * 64
+    baseline = (_race("mfma@0x100<-read@0x80", code_object=c), _race("mfma@0x200<-read@0x180", code_object=e))
+    candidate = (_race("mfma@0x100<-read@0x80", code_object=a), _race("mfma@0x100<-read@0x80", code_object=c))
+    for ours in permutations(candidate):
+        for theirs in permutations(baseline):
+            assigned = _assignment(ours, theirs)
+            assert assigned is not None
+            assert {unit.code_object: how for unit, how in assigned} == {a: "pattern", c: "site"}
+    assert not _baseline_reports_every(candidate, baseline[:1])
+
+
+def test_another_report_of_one_instruction_pair_is_the_same_race():
+    from src.eval_tools.manager import _moved_findings
+
+    site = "ds_read@0x1728<-ds_write@0x171c"
+    baseline = (_race(site, "RAW lds ds_read<-ds_write", kind="lds-race", where="wg=(0,0,0),lds=508,against_wave=1"),)
+    # rocJITsu names a race by the first access it saw: another byte, lane or opposing wave of the same two
+    # instructions is not another defect in the code.
+    again = _race(site, "RAW lds ds_read<-ds_write", kind="lds-race", where="wg=(0,0,0),lds=512,against_wave=3")
+    assert _moved_findings((baseline[0], again), baseline) == ()
+
+
+def test_the_witnesses_between_one_pair_of_instructions_are_one_finding():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_witness("lines 348 and 352", "0x100"), _witness("lines 348 and 352", "0x101"))
+    # The kernel moved: the same conflict between the same instructions at other lines.
+    moved = (_witness("lines 360 and 364", "0x100"), _witness("lines 360 and 364", "0x101"))
+    assert _moved_findings(moved, baseline) == moved[:1]
+    # One pair kept, and a conflict between another pair of instructions of the same names: the baseline has
+    # one pair, however many bytes it lists for it.
+    assert not _baseline_reports_every((baseline[0], _witness("lines 368 and 372", "0x100")), baseline)
+    assert not _baseline_reports_every(moved + (_witness("lines 368 and 372", "0x100"),), baseline)
+    # Another byte between the baseline's own instructions is the same missing synchronization.
+    assert _moved_findings(baseline + (_witness("lines 348 and 352", "0x102"),), baseline) == ()
+    # The pair in two candidate code objects, a byte each, where the baseline has it in one.
+    two = (_witness("lines 348 and 352", "0x100", code_object="c" * 64),
+           _witness("lines 348 and 352", "0x101", code_object="d" * 64))
+    assert not _baseline_reports_every(two, tuple(replace(item, metadata={**item.metadata, "baseline_object": "b" * 64})
+                                                  for item in baseline))
+    # Two baseline pairs of a pattern cover two candidate pairs, whatever each lists.
+    pairs = baseline + (_witness("lines 400 and 404", "0x200"),)
+    assert _baseline_reports_every((baseline[0], _witness("lines 420 and 424", "0x300"),
+                                    _witness("lines 420 and 424", "0x301")), pairs)
+
+
+def test_an_incomplete_baseline_list_excuses_only_what_it_lists():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    b, c = "b" * 64, "c" * 64
+    listed = _witness("lines 348 and 352", "0x100", complete=False, code_object=b)
+    complete = _witness("lines 348 and 352", "0x100", code_object=b)
+    # The witness the baseline lists, at its site in its code object.
+    assert _moved_findings((complete,), (listed,)) == ()
+    # Not where the tool names no code object: there the finding has no place of its own to stand at.
+    assert not _baseline_reports_every((_witness("lines 348 and 352", "0x100"),),
+                                       (_witness("lines 348 and 352", "0x100", complete=False),))
+    # The same conflict at other lines: the baseline's list was cut short, so it stands only where it is.
+    elsewhere = _witness("lines 360 and 364", "0x100", code_object=b)
+    assert not _baseline_reports_every((elsewhere,), (listed,))
+    # Whichever report of the pair comes first, a complete one next to an incomplete one adds nothing.
+    assert not _baseline_reports_every((elsewhere,), (complete, listed))
+    assert not _baseline_reports_every((elsewhere,), (listed, complete))
+    # And the candidate's own incomplete list is never excused.
+    assert not _baseline_reports_every((listed,), (complete,))
+    # A listed witness matched where it is leaves a complete finding of the pattern for a moved one.
+    other = _witness("lines 400 and 404", "0x200", code_object=b)
+    assert _moved_findings((complete, _witness("lines 420 and 424", "0x200", code_object=c)), (listed, other)) == (
+        _witness("lines 420 and 424", "0x200", code_object=c),)
+    # Where it is means in its own code object: the same lines and instructions of a changed code object are
+    # that object's, and what the baseline's list left out is unknown.
+    kept = _witness("lines 348 and 352", "0x100", complete=False, code_object=b)
+    assert _moved_findings((_witness("lines 348 and 352", "0x100", code_object=b),), (kept,)) == ()
+    assert not _baseline_reports_every((_witness("lines 348 and 352", "0x100", code_object=c),), (kept,))
+    assert _baseline_reports_every((_witness("lines 348 and 352", "0x100", code_object=c),),
+                                   (_witness("lines 348 and 352", "0x100", code_object=b),))
+
+
+def test_the_assignment_does_not_depend_on_the_order_of_the_reports():
+    from itertools import permutations
+
+    from src.eval_tools.manager import _baseline_reports_every
+
+    site = "mfma@0x80<-read@0x60"
+    # The report without instruction text can only be the baseline's finding in its own code object; the named
+    # one can be either. Tried in the wrong order, the first takes what the second needs.
+    baseline = (_race(site, code_object="b" * 64), _race(site, code_object="c" * 64))
+    candidate = (_race(site, code_object="d" * 64), _race(site, None, code_object="b" * 64))
+    assert all(_baseline_reports_every(ours, theirs)
+               for ours in permutations(candidate) for theirs in permutations(baseline))
+    # A finding at its own site and a moved one that could take the same baseline finding.
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64), _race("mfma@0x2ef0<-read@0x2bd4",
+                                                                                 code_object="b" * 64))
+    candidate = (_race("mfma@0x2d00<-read@0x2abc", code_object="c" * 64),
+                 _race("mfma@0x2db0<-read@0x2b6c", code_object="c" * 64))
+    assert all(_baseline_reports_every(ours, theirs)
+               for ours in permutations(candidate) for theirs in permutations(baseline))
+    assert not any(_baseline_reports_every(ours + (_race("mfma@0x2e00<-read@0x2b00", code_object="c" * 64),), theirs)
+                   for ours in permutations(candidate) for theirs in permutations(baseline))
+
+
+def test_a_finding_without_a_place_takes_a_baseline_finding_of_its_kind():
+    from src.eval_tools.contracts import BASELINE_PATTERN
+    from src.eval_tools.manager import _assignment, _baseline_reports_every
+
+    def unlocated(pattern=None):
+        return Finding(kind="vgpr-race", severity=FindingSeverity.ERROR, message="race",
+                       metadata={BASELINE_PATTERN: pattern} if pattern else {})
+
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c"),)
+    # A finding with no kernel, location or pattern (a page fault) matches a baseline finding of its kind.
+    assert _baseline_reports_every((unlocated(),), baseline)
+    # It is recorded as matched by kind, also when the baseline's finding has no place either.
+    assert [how for _, how in _assignment((unlocated(),), baseline)] == ["kind"]
+    assert [how for _, how in _assignment((unlocated(),), (unlocated(),))] == ["kind"]
+    # It takes that finding: the baseline's one finding does not also cover a copy of itself.
+    assert not _baseline_reports_every((baseline[0], unlocated()), baseline)
+    assert _baseline_reports_every((baseline[0], unlocated()), baseline + (unlocated(),))
+    # Not the other way round: a finding with a place needs one at its place.
+    assert not _baseline_reports_every(baseline, (unlocated(),))
+    # One that names its instructions is matched on them, in its kernel: a finding its tool could not
+    # attribute to a kernel is not the baseline's in kernel k.
+    named = unlocated("RAW vgpr lgkmcnt v_mfma<-ds_read")
+    assert _baseline_reports_every((named,), (named,))
+    assert not _baseline_reports_every((named,), baseline)
+    assert not _baseline_reports_every((unlocated("RAW vgpr lgkmcnt v_mfma<-buffer_load"),), (named,))
+
+
+@dataclass
+class MovedRacePlugin(RolePlugin):
+    """The baseline's race at one offset, the candidate's at another (its kernel was laid out differently)."""
+
+    pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read"
+
+    candidate_object: str = ""
+    baseline_objects: tuple = ()
+
+    def parse(self, context, execution):
+        baseline = execution.command[-1] == "baseline"
+        site = "mfma@0x2db0<-read@0x2b6c" if baseline else "mfma@0x2d00<-read@0x2abc"
+        return ToolRunResult(tool=self.name, execution=ExecutionStatus.COMPLETED, finding=FindingStatus.FOUND,
+                             findings=(_race(site, self.pattern, code_object="" if baseline else self.candidate_object),),
+                             metadata={"code_objects": list(self.baseline_objects)} if baseline else {})
+
+
+@pytest.mark.parametrize("pattern,allowed", [("RAW vgpr lgkmcnt v_mfma<-ds_read", True), (None, False)])
+def test_the_baseline_check_records_findings_excused_by_pattern(tmp_path, pattern, allowed):
+    registry = ToolRegistry()
+    registry.register(MovedRacePlugin(pattern=pattern))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    report = EvalToolManager(registry, EchoRuntime()).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = report.evaluations[0].result
+    check = result.metadata["baseline_check"]
+    assert report.decision.allowed is allowed and bool(result.metadata.get(BASELINE_ALSO_FOUND)) is allowed
+    assert check.get("excused_by_pattern") == (1 if allowed else None)
+    # The record names what the comparison matched on, once per finding.
+    assert check["distinct_findings"] == 1 and check["findings"][0].get("pattern") == pattern
+    assert check["findings"][0]["site"] == "vgpr,counter=lgkmcnt,site=mfma@0x2db0<-read@0x2b6c"
+    if allowed:
+        assert check["excused_distinct"] == 1 and check["excused"][0]["matched_by"] == "pattern"
+        assert check["excused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
+        assert "unexcused" not in check
+    else:
+        # A block can be read from the record: the finding left without a baseline finding, and why.
+        assert check["unexcused_distinct"] == 1 and check["unexcused"][0]["reason"] == "no_baseline_finding"
+        assert check["unexcused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
+
+
+def test_the_baseline_inventory_keeps_a_module_that_was_loaded_and_never_launched():
+    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.plugins import v3_tools
+
+    a, b, c = "a" * 64, "b" * 64, "c" * 64
+    # The baseline run loaded modules a and b and launched b only (a replay tool has nothing to say about a).
+    manifest = {"code_objects": [{"code_object": "a.hsaco", "sha256": a}, {"code_object": "b.hsaco", "sha256": b}],
+                "launches": [{"directory": "launch-00", "hsaco_sha256": b}, {"directory": "launch-01", "hsaco_sha256": b}]}
+    assert v3_tools.captured_code_objects(manifest) == [a, b]
+    assert v3_tools._metadata({}, [], manifest)["code_objects"] == [a, b] and "code_objects" not in v3_tools._metadata({}, [])
+    # A launched code object that is in no module list is in the inventory too.
+    assert v3_tools.captured_code_objects({"code_objects": [], "launches": manifest["launches"]}) == [b]
+    baseline = (_race("mfma@0x180<-read@0x100", code_object=b),)
+    # The candidate launches the module the baseline only loaded and has a race of the same pattern there:
+    # that is code the baseline had, with no finding of the baseline's in it, not the race of b moved.
+    assert not _baseline_reports_every((_race("mfma@0x380<-read@0x300", code_object=a),), baseline,
+                                       tuple(v3_tools.captured_code_objects(manifest)))
+    # In a code object the baseline did not have, the race moved.
+    assert _baseline_reports_every((_race("mfma@0x380<-read@0x300", code_object=c),), baseline,
+                                   tuple(v3_tools.captured_code_objects(manifest)))
+
+
+@pytest.mark.parametrize("captured,allowed", [(("b" * 64,), False), (("a" * 64,), True), ((), True)])
+def test_the_baseline_check_reads_the_code_objects_the_baseline_ran(tmp_path, captured, allowed):
+    # The candidate's finding is in code object b at another site than the baseline's. When the baseline run
+    # captured b too, nothing moved there.
+    registry = ToolRegistry()
+    registry.register(MovedRacePlugin(candidate_object="b" * 64, baseline_objects=captured))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    report = EvalToolManager(registry, EchoRuntime()).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    assert report.decision.allowed is allowed
+    # The record carries what decided it: the code objects the baseline run had, and for a block the reason.
+    check = report.evaluations[0].result.metadata["baseline_check"]
+    assert check["code_objects"] == sorted(captured) and check["code_objects_count"] == len(captured)
+    assert [item["reason"] for item in check.get("unexcused", [])] == ([] if allowed else ["in_baseline_code_object"])
+
+
+def test_the_reasons_a_finding_is_left_without_a_baseline_finding():
+    from src.eval_tools.manager import _compare
+
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64),)
+    moved = _race("mfma@0x2d00<-read@0x2abc", code_object="c" * 64)
+
+    def reasons(candidate, objects=()):
+        compared = _compare(candidate, baseline, objects)
+        assert compared.assigned is None
+        return [(unit.site[0].rpartition("site=")[2], reason) for unit, reason in compared.unexcused]
+
+    # Two findings of the pattern where the baseline has one: one of them is left over.
+    assert reasons((moved, _race("mfma@0x2e00<-read@0x2b00", code_object="c" * 64))) == [
+        ("mfma@0x2e00<-read@0x2b00", "baseline_has_fewer")]
+    # A finding in a code object the baseline run had is compared at its site only.
+    assert reasons((moved,), ("c" * 64,)) == [("mfma@0x2d00<-read@0x2abc", "in_baseline_code_object")]
+    # Another kernel, or other instructions: the baseline has nothing for it.
+    assert reasons((_race("mfma@0x2d00<-read@0x2abc", kernel="other", code_object="c" * 64),)) == [
+        ("mfma@0x2d00<-read@0x2abc", "no_baseline_finding")]
+    # A finding its tool marks is never excused, whatever the baseline has.
+    assert reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64, excusable=False),)) == [
+        ("mfma@0x2db0<-read@0x2b6c", "not_excusable")]
+    # The others are still compared: one more that the baseline lacks is listed next to the marked one, and
+    # one the baseline has is not.
+    assert sorted(reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64, excusable=False),
+                           _race("mfma@0x2d00<-read@0x2abc", kernel="other", code_object="c" * 64)))) == [
+        ("mfma@0x2d00<-read@0x2abc", "no_baseline_finding"), ("mfma@0x2db0<-read@0x2b6c", "not_excusable")]
+    assert reasons((_race("mfma@0x2e00<-read@0x2b00", code_object="d" * 64, excusable=False), moved)) == [
+        ("mfma@0x2e00<-read@0x2b00", "not_excusable")]
+    # Reports of one site that name different instructions.
+    assert reasons((_race("mfma@0x2db0<-read@0x2b6c", code_object="b" * 64),
+                    _race("mfma@0x2db0<-read@0x2b6c", "RAW vgpr lgkmcnt v_mfma<-buffer_load", code_object="b" * 64))) == [
+        ("mfma@0x2db0<-read@0x2b6c", "reports_disagree")]
+    assert _compare(baseline, baseline).unexcused == []
+
+
+def test_a_task_that_declares_its_own_adapter_has_no_baseline_to_rerun_on(tmp_path):
+    # Outside schema v3 a tool analyses the one artifact the task names, the candidate's: rerunning it "on
+    # the baseline" would find the candidate's own finding again and excuse it.
+    registry = ToolRegistry()
+    registry.register(RolePlugin(found_for=("candidate", "baseline")))
+    runtime = EchoRuntime()
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    declared = {key: value for key, value in v3_config().items() if key != "contract"}
+    report = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=declared, config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = report.evaluations[0].result
+    assert runtime.commands == [("lane", "candidate")]
+    assert report.decision.allowed is False and "baseline_check" not in result.metadata
+    assert not result.metadata.get(BASELINE_ALSO_FOUND)
+
+
 @pytest.mark.parametrize("found_for,baseline_kind,allowed,shared", [
     (("candidate",), "fault", False, False),
     (("candidate", "baseline"), "fault", True, True),
@@ -269,8 +767,12 @@ def test_a_gate_finding_is_rechecked_on_the_baseline(tmp_path, found_for, baseli
         assert check["finding"] == ("found" if "baseline" in found_for else "clean")
         if "baseline" in found_for:
             assert check["findings"] == [{"kind": baseline_kind}]
-        # The excused candidate findings are listed only when they are excused.
-        assert check.get("excused") == ([{"kind": "fault"}] if shared else None)
+        # The excused candidate findings are listed only when they are excused. One with no place says
+        # that only its kind was matched.
+        assert check.get("excused") == ([{"kind": "fault", "matched_by": "kind"}] if shared else None)
+        # A finding the baseline run leaves is named with the reason, whether that run found something
+        # else or nothing.
+        assert check.get("unexcused") == (None if shared else [{"kind": "fault", "reason": "no_baseline_finding"}])
     else:
         assert runtime.commands == [("lane", "candidate")]
 
@@ -457,6 +959,294 @@ def test_page_fault_guard_judges_a_mixed_report_by_its_cases(tmp_path):
     assert errors.finding == FindingStatus.INCONCLUSIVE and errors.execution == ExecutionStatus.TOOL_ERROR
 
 
+def _guard_report(role: str, *cases) -> ExecutionRecord:
+    return execution(report("page_fault_guard", "FAIL", role=role, failure_kind="mixed",
+                            reason=f"{len(cases)} cases failed", cases=list(cases)), returncode=1)
+
+
+def test_page_fault_guard_keeps_both_findings_of_a_role_that_faults_and_changes_outputs(tmp_path):
+    faulted = {"test_case_id": "m2", "status": "FAIL", "failure_kind": "execution_error",
+               "metadata": {"error": "AcceleratorError: CUDA error: an illegal memory access was encountered"}}
+    gross = _mismatch_case(peak_bound_multiple=50.0)
+    both = _parse("page_fault_guard", tmp_path, _guard_report("candidate", gross, faulted))
+    assert [item.kind for item in both.findings] == ["gpu-memory-fault", "allocator-sensitive-output"]
+    # Next to the fault the changed outputs are no whole picture of the run: only they are marked.
+    assert [item.metadata.get(BASELINE_EXCUSABLE) for item in both.findings] == [None, False]
+    # The same next to a fault the process itself printed.
+    printed = replace(_guard_report("candidate", gross), stderr="Memory access fault by GPU node-2 on address 0x7f")
+    assert [item.kind for item in _parse("page_fault_guard", tmp_path, printed).findings] == [
+        "gpu-memory-fault", "allocator-sensitive-output"]
+    # A marginal mismatch next to a fault is no second finding.
+    assert [item.kind for item in _parse("page_fault_guard", tmp_path, _guard_report(
+        "candidate", _mismatch_case(), faulted)).findings] == ["gpu-memory-fault"]
+
+    runs = iter(range(100))
+
+    def decide(candidate, baseline=(faulted,)):
+        registry = ToolRegistry()
+        registry.register(get_plugin("page_fault_guard"))
+        runtime = LaneRuntime(candidate=_guard_report("candidate", *candidate),
+                              baseline=_guard_report("baseline", *baseline))
+        config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated",
+                                                                    "enabled": ["page_fault_guard"]}})
+        outcome = EvalToolManager(registry, runtime).evaluate(
+            workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+            artifact_root=tmp_path / f"reports-{next(runs)}")
+        return outcome.decision.allowed, outcome.evaluations[0].result.metadata["baseline_check"]
+
+    # A baseline that only faults excuses the candidate's fault, not its changed outputs.
+    allowed, check = decide([faulted])
+    assert allowed is True and check["excused"] == [{"kind": "gpu-memory-fault", "matched_by": "kind"}]
+    allowed, check = decide([gross, faulted])
+    assert allowed is False
+    assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "complete": False,
+                                   "reason": "not_excusable"}]
+    # A baseline that faults and changes outputs excuses a fault and nothing else: its changed outputs
+    # stand next to a fault, so a candidate that only changes outputs has no baseline finding to take.
+    allowed, check = decide([faulted], baseline=[gross, faulted])
+    assert allowed is True and check["excused"] == [{"kind": "gpu-memory-fault", "matched_by": "kind"}]
+    allowed, check = decide([gross], baseline=[gross, faulted])
+    assert allowed is False
+    assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "reason": "no_baseline_finding"}]
+    allowed, check = decide([gross, faulted], baseline=[gross, faulted])
+    assert allowed is False
+    assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "complete": False,
+                                   "reason": "not_excusable"}]
+    # Without a fault on either side the changed outputs are the baseline's.
+    assert decide([gross], baseline=[gross])[0] is True
+
+
+FAULT_LINE = "Memory access fault by GPU node-2 on address 0x7f"
+
+
+@pytest.mark.parametrize("fields", [
+    {"cases": [None]},
+    {"cases": "m1"},
+    {"cases": [{"status": "FAIL", "failure_kind": ["numerical_mismatch"], "metadata": "x"}]},
+    {"cases": [{"status": "FAIL", "failure_kind": "numerical_mismatch", "metrics": ["x"]}]},
+    {"cases": [{"status": "FAIL", "metrics": {"calls": [None, {"outputs": ["x"]}]}}]},
+    {"failure_kind": ["mixed"]},
+    {"metadata": {"environment": "x"}},
+])
+def test_page_fault_guard_keeps_a_printed_fault_whatever_the_report_holds(tmp_path, fields):
+    # A report next to the fault is read for a second finding. Whatever stands in it, the fault stays a finding.
+    stdout = report("page_fault_guard", "FAIL", **{"failure_kind": "execution_error", "reason": "x", **fields})
+    result = _parse("page_fault_guard", tmp_path, execution(stdout, stderr=FAULT_LINE, returncode=1))
+    assert result.finding == FindingStatus.FOUND and result.findings[0].kind == "gpu-memory-fault"
+
+    registry = ToolRegistry()
+    registry.register(get_plugin("page_fault_guard"))
+    clean = execution(report("page_fault_guard", role="baseline", metadata={"environment": dict(aka_v3.NO_CACHING)}))
+    runtime = LaneRuntime(candidate=execution(stdout, stderr=FAULT_LINE, returncode=1), baseline=clean)
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    assert outcome.decision.allowed is False
+
+
+def test_page_fault_guard_does_not_excuse_a_fault_next_to_a_report_it_cannot_use(tmp_path, monkeypatch):
+    def marked(record):
+        result = _parse("page_fault_guard", tmp_path, record)
+        assert result.finding == FindingStatus.FOUND
+        assert [item.kind for item in result.findings] == ["gpu-memory-fault"]
+        return result.findings[0].metadata.get(BASELINE_EXCUSABLE) is False
+
+    # A process that ended at the fault leaves no report, or did not end: the fault is all it says.
+    assert not marked(execution(stderr=FAULT_LINE, returncode=-6))
+    assert not marked(execution(stderr=FAULT_LINE, timed_out=True))
+    # A second report, a line that is no report, another action's: the output may say more than the fault.
+    line = report("page_fault_guard", "FAIL", failure_kind="execution_error", reason="x")
+    assert marked(execution(line + "\n" + line, stderr=FAULT_LINE, returncode=1))
+    assert marked(execution(PREFIX + "{", stderr=FAULT_LINE, returncode=1))
+    assert marked(execution(line.replace('"sanitize"', '"correctness"'), stderr=FAULT_LINE, returncode=1))
+    # A report of another lane, or one with an entry of another shape.
+    assert marked(execution(line.replace('"lane": "page_fault_guard"', '"lane": "bounds"'), stderr=FAULT_LINE,
+                            returncode=1))
+    assert marked(execution(report("page_fault_guard", "FAIL", failure_kind="execution_error", cases=[None]),
+                            stderr=FAULT_LINE, returncode=1))
+    assert not marked(execution(line, stderr=FAULT_LINE, returncode=1))
+    # So does a report whose reading fails.
+    monkeypatch.setattr(v3_lanes, "_failure_text", lambda report, read=None: 1 / 0)
+    assert marked(execution(line, stderr=FAULT_LINE, returncode=1))
+    with pytest.raises(ZeroDivisionError):  # without a fault there is nothing to keep
+        _parse("page_fault_guard", tmp_path, execution(line, returncode=1))
+
+    registry = ToolRegistry()
+    registry.register(get_plugin("page_fault_guard"))
+    faulted = execution(stderr=FAULT_LINE, returncode=-6)
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+
+    def decide(candidate, name):
+        outcome = EvalToolManager(registry, LaneRuntime(candidate=candidate, baseline=faulted)).evaluate(
+            workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+            artifact_root=tmp_path / name)
+        return outcome.decision.allowed, outcome.evaluations[0].result.metadata["baseline_check"]
+
+    # A baseline that faults excuses a candidate that only faults, not one whose report cannot be used.
+    assert decide(faulted, "same")[0] is True
+    for name, stdout in (("second", line + "\n" + line),
+                         ("lane", line.replace('"lane": "page_fault_guard"', '"lane": "bounds"'))):
+        allowed, check = decide(execution(stdout, stderr=FAULT_LINE, returncode=1), name)
+        assert allowed is False
+        assert check["unexcused"] == [{"kind": "gpu-memory-fault", "complete": False, "reason": "not_excusable"}]
+
+
+def test_page_fault_guard_keeps_a_fault_that_only_the_decoded_report_names(tmp_path):
+    # The fault stands in the report's reason alone, and a metric next to it cannot be read as a number.
+    case = _mismatch_case(peak_bound_multiple=10 ** 350)
+    stdout = report("page_fault_guard", "FAIL", failure_kind="numerical_mismatch", cases=[case],
+                    reason="CUDA error: an illegal memory access was encountered")
+    stdout = stdout.replace("illegal memory", "illegal\\u0020memory")
+    assert aka_v3.fault_excerpt(stdout) is None and "e+" not in stdout
+    result = _parse("page_fault_guard", tmp_path, execution(stdout, returncode=1))
+    assert result.finding == FindingStatus.FOUND
+    assert [item.kind for item in result.findings] == ["gpu-memory-fault", "allocator-sensitive-output"]
+
+
+@pytest.mark.parametrize("tool,fields,kind", [
+    ("csan", {"failure_kind": "data_race", "metadata": {"races": [None, {"a": 1}]}}, "stream-data-race"),
+    ("csan", {"failure_kind": "data_race", "metadata": {"races": "x"}}, "stream-data-race"),
+    # The races are as CSAN prints them; a case row next to them is no mapping.
+    ("csan", {"failure_kind": "data_race", "metadata": {"races": ["race"]}, "cases": [None]}, "stream-data-race"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "cases": [None], "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "stopped_early": False,
+        "violations": [{"op": "store", "kernel": "k", "location": ["kernel.py:27"]}]}}}, "out-of-bounds"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 2, "violations": [None, {"op": "store", "location": 7}]}}},
+     "out-of-bounds"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "violations": {"op": "store"}}}}, "out-of-bounds"),
+    # The count agrees with the access records that are left once the other entry is skipped.
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "violations": [{"op": "store", "kernel": "k"}, None]}}},
+     "out-of-bounds"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "violations": [{"op": "store", "kernel": ["k"]}]}}},
+     "out-of-bounds"),
+])
+def test_a_finding_report_with_entries_of_another_shape_is_still_a_finding(tmp_path, tool, fields, kind):
+    # What a judge skipped it does not take for absent: the report may say more than was read, so its
+    # findings are not excused by a baseline's.
+    result = _parse(tool, tmp_path, execution(report(tool, "FAIL", reason="x", **fields), returncode=1))
+    assert result.finding == FindingStatus.FOUND and {item.kind for item in result.findings} == {kind}
+    assert all(item.metadata.get(BASELINE_EXCUSABLE) is False for item in result.findings)
+
+
+def _decide(tmp_path, tool, candidate, baseline, name="reports"):
+    registry = ToolRegistry()
+    registry.register(get_plugin(tool))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": [tool]}})
+    outcome = EvalToolManager(registry, LaneRuntime(candidate=candidate, baseline=baseline)).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / name)
+    return outcome.decision.allowed
+
+
+def test_a_baseline_report_of_another_shape_excuses_nothing(tmp_path):
+    # The findings read from such a baseline report are marked like a candidate's, and a marked baseline
+    # finding without a code object has no place of its own to stand at.
+    access = {"op": "store", "kernel": "k", "address": "0x2000", "bytes": 4, "lanes": 1, "location": ["kernel.py:27"]}
+
+    def bounds(role, violations):
+        confirmation = {"status": "confirmed", "violation_records": 1, "stopped_early": False,
+                        "violations": violations}
+        return execution(report("tilelens", "FAIL", role=role, failure_kind="out_of_bounds",
+                                metadata={"confirmation": confirmation}), returncode=1)
+
+    assert _decide(tmp_path, "tilelens", bounds("candidate", [access]), bounds("baseline", [access]), "t1") is True
+    assert _decide(tmp_path, "tilelens", bounds("candidate", [access]), bounds("baseline", [access, None]),
+                   "t2") is False
+
+    def race(role, races, cases=()):
+        return execution(report("csan", "FAIL", role=role, failure_kind="data_race", metadata={"races": races},
+                                cases=list(cases)), returncode=1)
+
+    assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race"]), "c1") is True
+    assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race", None]), "c2") is False
+    assert _decide(tmp_path, "csan", race("candidate", ["race"]), race("baseline", ["race"], cases=[None]),
+                   "c3") is False
+
+    def mismatch(role, *multiples):
+        return execution(report("page_fault_guard", "FAIL", role=role, failure_kind="numerical_mismatch",
+                                cases=[_mismatch_case(peak_bound_multiple=multiple) for multiple in multiples]),
+                         returncode=1)
+
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 50.0),
+                   "p1") is True
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 10 ** 350),
+                   "p2") is False
+    # A metric that cannot be read counts also behind a case that is gross by itself.
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0),
+                   mismatch("baseline", 50.0, 10 ** 350), "p3") is False
+    assert _decide(tmp_path, "page_fault_guard", mismatch("candidate", 50.0), mismatch("baseline", 50.0, 60.0),
+                   "p4") is True
+
+
+def test_a_tilelens_location_of_another_shape_is_kept_and_not_excused(tmp_path):
+    def found(location):
+        confirmation = {"status": "confirmed", "violation_records": 1, "stopped_early": False,
+                        "violations": [{"op": "store", "kernel": "k", "location": location}]}
+        result = _parse("tilelens", tmp_path, execution(report(
+            "tilelens", "FAIL", failure_kind="out_of_bounds", reason="x",
+            metadata={"confirmation": confirmation}), returncode=1))
+        return result.findings[0]
+
+    whole = found(["kernel.py:27 run: store"])
+    assert "kernel.py:27 run: store" in whole.locations[0] and BASELINE_EXCUSABLE not in whole.metadata
+    for location in ({"kernel.py:27": None}, "kernel.py:27", ["kernel.py:27", 3]):
+        finding = found(location)
+        assert "kernel.py:27" in finding.locations[0] and finding.metadata[BASELINE_EXCUSABLE] is False
+
+
+class CutRuntime(EchoRuntime):
+    """Marks the output of each role in ``cut`` as cut at the worker's byte limit."""
+
+    def __init__(self, *cut):
+        super().__init__()
+        self.cut = cut
+
+    def execute(self, invocation, context):
+        record = super().execute(invocation, context)
+        if invocation.command[-1] not in self.cut:
+            return record
+        return replace(record, metadata={"execution": {"stdout": {"truncated": True}, "stderr": {"truncated": False}}})
+
+
+@pytest.mark.parametrize("cut,commands,reason", [
+    # The candidate's findings are those of the beginning of its output: the baseline is not asked.
+    (("candidate",), [("lane", "candidate")], "candidate_output_truncated"),
+    # Findings from the beginning of the baseline's output excuse nothing.
+    (("baseline",), [("lane", "candidate"), ("lane", "baseline")], None),
+])
+def test_a_run_whose_output_was_cut_short_is_not_compared(tmp_path, cut, commands, reason):
+    registry = ToolRegistry()
+    registry.register(RolePlugin(found_for=("candidate", "baseline")))
+    runtime = CutRuntime(*cut)
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = outcome.evaluations[0].result
+    assert runtime.commands == commands
+    assert outcome.decision.allowed is False and not result.metadata.get(BASELINE_ALSO_FOUND)
+    check = result.metadata["baseline_check"]
+    assert check["truncated_streams"] == ["stdout"] and check.get("reason") == reason
+    assert "excused" not in check and "unexcused" not in check
+
+
+def test_a_clean_baseline_verdict_from_a_cut_output_is_no_verdict(tmp_path):
+    registry = ToolRegistry()
+    registry.register(RolePlugin(found_for=("candidate",)))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    outcome = EvalToolManager(registry, CutRuntime("baseline")).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    check = outcome.evaluations[0].result.metadata["baseline_check"]
+    assert outcome.decision.allowed is False
+    assert check["finding"] == "inconclusive" and check["truncated_streams"] == ["stdout"]
+
+
 @pytest.mark.parametrize("stdout", [
     "",
     report("page_fault_guard") + "\nprinted after the report",
@@ -484,10 +1274,26 @@ def test_tilelens_verdicts(tmp_path):
     violation = {"op": "Load", "tensor": "x", "address": "0x10", "location": ["kernel.py:18"]}
     concrete = {"op": "store", "kernel": "k", "address": "0x2000", "bytes": 4, "lanes": 1,
                 "location": ["solution/kernel.py:21 k: tl.store(out_ptrs + 1, o)"]}
-    found = _parse("tilelens", tmp_path, execution(report("tilelens", "FAIL", failure_kind="out_of_bounds", metadata={
-        "violations": [violation],
-        "confirmation": {"status": "confirmed", "violation_count": 1, "violations": [concrete]}}), returncode=1))
+    def confirmed(**confirmation):
+        return _parse("tilelens", tmp_path, execution(report(
+            "tilelens", "FAIL", failure_kind="out_of_bounds", metadata={
+                "violations": [violation],
+                "confirmation": {"status": "confirmed", "violation_count": 1, "violations": [concrete],
+                                 **confirmation}}), returncode=1))
+
+    found = confirmed(violation_records=1, stopped_early=False)
     assert found.finding == FindingStatus.FOUND and "kernel.py:21" in found.findings[0].locations[0]
+    # The concrete run lists its first stray accesses. Only a whole list can be compared with a baseline's:
+    # more counted than listed, a run that stopped at a stray access, or no count at all leave it open
+    # what else the role does.
+    assert BASELINE_EXCUSABLE not in found.findings[0].metadata
+    for partial in ({"violation_records": 2, "stopped_early": False}, {"violation_records": 1, "stopped_early": True},
+                    {}, {"violation_records": True, "stopped_early": False}, {"violation_records": 1},
+                    {"violation_records": 1, "stopped_early": []}):
+        cut = confirmed(**partial)
+        assert cut.finding == FindingStatus.FOUND and cut.findings[0].metadata[BASELINE_EXCUSABLE] is False
+    nowhere = confirmed(violations=[], violation_records=0)
+    assert nowhere.finding == FindingStatus.FOUND and nowhere.findings[0].metadata[BASELINE_EXCUSABLE] is False
     # A symbolic violation that a concrete interpreter run does not reproduce
     # (TileLens over-approximates loop-carried pointers) is unverified.
     for status in ("reproduced_nothing", "error", "timeout"):
@@ -507,6 +1313,69 @@ def test_tilelens_verdicts(tmp_path):
         "approximations": ["Triton inline assembly is approximated"]})))
     assert approximated.finding == FindingStatus.INCONCLUSIVE
     assert _parse("tilelens", tmp_path, execution(report("tilelens"))).finding == FindingStatus.CLEAN
+
+
+def _bounds_report(role: str, lines, *, records=None, stopped=False) -> ExecutionRecord:
+    """A TileLens lane report whose concrete run met one stray store per entry of ``lines``, in that order."""
+    met = [{"op": "store", "kernel": "k", "address": hex(0x2000 + 4 * index), "bytes": 4, "lanes": 1,
+            "location": [f"kernel.py:{line} k: tl.store(out_ptrs + {line}, o)"]} for index, line in enumerate(lines)]
+    confirmation = {"status": "confirmed", "violation_count": len(met), "violations": met[:16],
+                    "violation_records": len(met) if records is None else records, "stopped_early": stopped}
+    return execution(report("tilelens", "FAIL", role=role, failure_kind="out_of_bounds",
+                            metadata={"violations": [], "confirmation": confirmation}), returncode=1)
+
+
+class LaneRuntime(EchoRuntime):
+    """Answers each role's lane with the report given for it."""
+
+    def __init__(self, **reports):
+        super().__init__()
+        self.reports = reports
+
+    def execute(self, invocation, context):
+        self.commands.append(invocation.command)
+        return replace(self.reports[invocation.command[3]], command=invocation.command)
+
+
+@pytest.mark.parametrize("candidate,allowed,reasons", [
+    # The baseline's own stray store, as often as the baseline has it.
+    ([21] * 16, True, []),
+    # One more site, in a list that is whole: that finding has no baseline finding.
+    ([21, 30], False, ["no_baseline_finding"]),
+    # One more site as the seventeenth stray access: the list ends before it, so nothing in it is excused.
+    ([21] * 16 + [30], False, ["not_excusable"]),
+    # The same extra site met second: it is listed, and the list is still only a beginning.
+    ([21, 30] + [21] * 15, False, ["not_excusable", "not_excusable"]),
+])
+def test_a_tilelens_list_that_is_cut_short_is_not_excused(tmp_path, candidate, allowed, reasons):
+    registry = ToolRegistry()
+    registry.register(get_plugin("tilelens"))
+    runtime = LaneRuntime(candidate=_bounds_report("candidate", candidate),
+                          baseline=_bounds_report("baseline", [21] * 16))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["tilelens"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = outcome.evaluations[0].result
+    assert [command[3] for command in runtime.commands] == ["candidate", "baseline"]
+    assert outcome.decision.allowed is allowed and bool(result.metadata.get(BASELINE_ALSO_FOUND)) is allowed
+    check = result.metadata["baseline_check"]
+    assert [item["reason"] for item in check.get("unexcused", [])] == reasons
+    assert check.get("unexcused_distinct", 0) == len(reasons)
+
+
+def test_a_tilelens_run_that_stopped_at_a_stray_access_is_not_excused(tmp_path):
+    registry = ToolRegistry()
+    registry.register(get_plugin("tilelens"))
+    runtime = LaneRuntime(candidate=_bounds_report("candidate", [21], stopped=True),
+                          baseline=_bounds_report("baseline", [21]))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["tilelens"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    assert outcome.decision.allowed is False
+    assert [item["reason"] for item in outcome.evaluations[0].result.metadata["baseline_check"]["unexcused"]] == [
+        "not_excusable"]
 
 
 # -------------------------------------------------- original tools on v3
@@ -623,6 +1492,32 @@ def test_waitcheck_v3_aggregates_one_parse_per_kernel(tmp_path):
     assert found.finding == FindingStatus.FOUND and found.findings[0].kind == "wait-hazard-missing_wait"
     nothing = get_plugin("rocjitsu_waitcheck").parse(_waitcheck_artifacts(tmp_path / "none", []), execution())
     assert nothing.finding == FindingStatus.INCONCLUSIVE
+    # A diagnostic that does not say where it is cannot be compared with a baseline's: the kernel has no
+    # verdict (neither clean nor a finding at an invented offset), which the gate records as unverified.
+    unplaced = {key: value for key, value in hazard.items() if key != "section_offset"}
+    invalid = get_plugin("rocjitsu_waitcheck").parse(
+        _waitcheck_artifacts(tmp_path / "invalid", [_waitcheck_payload(sha, "k", [unplaced])]), execution())
+    assert invalid.finding == FindingStatus.INCONCLUSIVE and not invalid.findings
+    assert invalid.metadata["reason_code"] == "waitcheck_v3_partial"
+    assert "waitcheck_diagnostic_invalid" in invalid.summary
+    # Next to a kernel with a placed hazard, the finding stands.
+    mixed = get_plugin("rocjitsu_waitcheck").parse(
+        _waitcheck_artifacts(tmp_path / "mixed", [_waitcheck_payload(sha, "k", [unplaced]),
+                                                  _waitcheck_payload(sha, "k", [hazard])]), execution())
+    assert mixed.finding == FindingStatus.FOUND and len(mixed.findings) == 1
+    # In one kernel's list, too: the placed hazard is a finding. With the list not all placed, no baseline
+    # excuses it.
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from src.eval_tools.manager import _baseline_reports_every
+    together = get_plugin("rocjitsu_waitcheck").parse(
+        _waitcheck_artifacts(tmp_path / "together", [_waitcheck_payload(sha, "k", [hazard, unplaced])]), execution())
+    assert together.finding == FindingStatus.FOUND and len(together.findings) == 1
+    assert together.findings[0].metadata[BASELINE_EXCUSABLE] is False
+    assert BASELINE_EXCUSABLE not in found.findings[0].metadata
+    assert not _baseline_reports_every(together.findings, found.findings)
+    assert _baseline_reports_every(found.findings, together.findings)
+    # The result lists the code objects the run captured, for the baseline comparison.
+    assert found.metadata["code_objects"] == clean.metadata["code_objects"] == [sha]
 
 
 def test_waitcheck_v3_accepts_one_analyzed_kernel_of_a_multi_kernel_code_object(tmp_path):
@@ -777,7 +1672,8 @@ def _rocjitsu_artifacts(tmp_path: Path, *, replay: str):
     loaded = ReplayCapsule.load(capsule, verify_files=True)
     capsule_sha = hashlib.sha256(capsule.read_bytes()).hexdigest()
     (capture / "capture.json").write_text(json.dumps({
-        "schema_version": 1, "code_objects": [],
+        # A module the run loaded and never launched, next to the launched one.
+        "schema_version": 1, "code_objects": [{"code_object": "unused.hsaco", "sha256": "f" * 64, "kernels": ["unused"]}],
         "launches": [{"directory": "launch-00", "kernel_name": "copy_kernel",
                       "hsaco_sha256": loaded.code_object.sha256}], "skipped": []}))
     log_lines = ['[rocjitsu] Kernel dispatch: "copy_kernel"',
@@ -800,6 +1696,8 @@ def test_rocjitsu_v3_reports_a_race_only_from_a_replay_that_reproduced_the_gpu(t
     assert exact.finding == FindingStatus.FOUND and exact.findings[0].kind == "lds-race"
     assert exact.metadata["replay_outputs"] == {"exact": 1, "differs": 0, "incomplete": 0}
     assert exact.metadata["unattested_races"] == []
+    # The run's capture inventory: the launched code object and the module that was only loaded.
+    assert exact.metadata["code_objects"] == sorted([exact.findings[0].metadata["baseline_object"], "f" * 64])
     # A replay whose outputs differ from the GPU's took another path somewhere;
     # its race is kept as a signal, not reported as a finding.
     differs = get_plugin("rocjitsu").parse(_rocjitsu_artifacts(tmp_path / "differs", replay="differs"), execution())

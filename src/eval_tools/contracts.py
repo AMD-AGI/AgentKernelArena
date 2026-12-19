@@ -523,6 +523,28 @@ class ExecutionRecord:
 # A finding metadata key: ``False`` when the finding's location does not name
 # its defect, so no baseline finding excuses it.
 BASELINE_EXCUSABLE = "baseline_excusable"
+# Finding metadata keys for the baseline comparison (see
+# ``manager._assignment``).
+# ``BASELINE_SITE``: what makes two reports the same finding, for a tool whose
+# location also carries what differs between two runs of the same code (the
+# workgroup a race was first seen in), lists one defect several times (a
+# witness per byte and thread) or leaves out part of the defect (the
+# instruction whose result is used). The comparison matches on it in place of
+# the location. A site without a pattern is a bare place in the code object
+# (offsets, with nothing about the code there): it is compared only within
+# one code object.
+# ``BASELINE_PATTERN``: what the defect is without where it is (its hazard and
+# the instructions involved, without operands or offsets), for a finding that
+# names its instructions; it matches a baseline finding of the same kind and
+# pattern where the code moved: in a code object the baseline did not run.
+# ``BASELINE_OBJECT``: the code object the finding is in (its SHA-256). A
+# finding at the same site in two code objects counts twice on its side, so
+# two candidate code objects do not share one baseline finding; and within a
+# code object the baseline ran too nothing moved, so only the same site
+# matches.
+BASELINE_SITE = "baseline_site"
+BASELINE_PATTERN = "baseline_pattern"
+BASELINE_OBJECT = "baseline_object"
 
 
 @dataclass(frozen=True)
@@ -813,7 +835,9 @@ class ToolPlugin(Protocol):
     name: str
     version: str
     # Whether the manager reruns this tool on the task's baseline after a
-    # candidate finding under the ``gated`` policy.
+    # candidate finding under the ``gated`` policy. Only on a schema-v3
+    # task, whose generated runner takes the role (``aka_role``): a task
+    # that declares its own adapter names one artifact, the candidate's.
     baseline_check: bool
 
     def assess(
@@ -831,6 +855,9 @@ class ToolPlugin(Protocol):
 __all__ = [
     "ArtifactKind",
     "BASELINE_EXCUSABLE",
+    "BASELINE_OBJECT",
+    "BASELINE_PATTERN",
+    "BASELINE_SITE",
     "CapabilityCheck",
     "CapabilityState",
     "EvaluationPlan",

@@ -11,6 +11,66 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- The sanitizer gate no longer blocks a candidate for a hazard its task's
+  baseline has, and compares findings one for one
+  ([Gate and signal roles](../how-to/use-evaluation-tools.md#gate-and-signal-roles)).
+  The comparison "does the baseline report the same finding" matched a
+  rocJITsu finding on its whole location, which names the workgroup the race
+  was first seen in. That differs between two runs of the same code, so on a
+  task whose baseline has a rocJITsu finding in a kernel of several
+  workgroups, every candidate was blocked, the unchanged baseline included
+  (found on `flydsl/attention/flash_attention_fwd/fp8_causal_gqa_h64_kv8_d128`).
+  The new comparison:
+
+  - identifies a rocJITsu finding by the offsets of its two accesses, a
+    Waitcheck finding by both of its instructions (it used the one that
+    reads the result alone), and the Volta witnesses between one pair of
+    instructions as one finding;
+  - matches a candidate that changed the kernel, so that the baseline's
+    hazards lie at other offsets, by the kernel's name, the hazard and the
+    names of the instructions involved; in a code object the baseline ran
+    too, a finding matches only at its site;
+  - lets each baseline finding excuse one candidate finding, counted per
+    site and code object.
+
+  This is stricter than before in places. A candidate with more findings
+  than the baseline is blocked where the old rule compared sets of
+  locations: the same site in a second code object, a second missing wait at
+  one instruction, a Volta conflict between another pair of instructions. A
+  Waitcheck diagnostic without an offset is no longer placed at offset 0:
+  alone it leaves its kernel unverified, and next to placed hazards those
+  are findings no baseline excuses. Nor is a rocJITsu report whose program
+  counters could not be read as offsets in its code object (a runtime
+  without the loader extension, or a task's own launcher outside the
+  schema-v3 lane). A result whose candidate was excused
+  through the baseline should be evaluated again, and so should one that
+  Waitcheck left unverified for an empty diagnostic record (the hazards
+  next to it are now findings); any other result without a gate finding is
+  not affected.
+  The rerun on the baseline now happens for schema-v3 tasks only. For a
+  task that declares its own adapter (a command, a code object, a replay
+  capsule) the rerun analysed the same artifact again, the candidate's, and
+  so excused every finding; such a finding now blocks.
+  TileLens lists the first 16 stray accesses of its concrete run. A
+  candidate with more than that was compared by those 16 alone, so a
+  seventeenth at a new place was excused with them; the run now counts
+  every stray access, and a candidate whose list is not whole, or whose
+  run ended in an error or in an exit the role asked for, is not excused.
+  The page-fault guard reported only the fault of a role that faults in
+  one case and returns changed outputs in another; it now reports both,
+  and a baseline that only faults does not excuse the changed outputs, nor
+  a fault next to a report that cannot be used. Changed outputs next to a
+  fault are not excused, and in a baseline they excuse nothing. A finding
+  judged from a report with an entry of another shape than the runner
+  writes is not excused, and in a baseline it excuses nothing. A tool run
+  whose output was cut at the worker's byte limit is not compared with the
+  baseline.
+  `baseline_check` records the findings on both sides with what they were
+  matched on, and for a blocked candidate the findings left without a
+  baseline finding with the reason. The default tool images are rebuilt on first use (their label
+  covers `src/eval_tools`); an image named with `AKA_EVAL_TOOL_IMAGE_<TOOL>`
+  is used as it is, with a warning. The tools themselves are unchanged.
+
 - The Codex launcher asks for full access with two configuration overrides
   (`sandbox_mode="danger-full-access"`, `approval_policy="on-request"`) in place
   of `--dangerously-bypass-approvals-and-sandbox`. The flag also sets the

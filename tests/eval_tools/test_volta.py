@@ -105,10 +105,137 @@ def test_every_distinct_conflict_is_its_own_finding():
     assert len(judged_result(judge(read_log(log, code, ())), "k").findings) == 2
 
 
+def test_a_witness_pattern_names_the_conflict_and_its_instructions_without_positions():
+    from src.eval_tools.plugins.volta import finding_pattern
+
+    assert finding_pattern(
+        "VR1@WriteRead conflict at Shared 0x4010 between `line +179: buffer_load_dwordx4 v1, s[12:15], s28 offen lds`"
+        " (async op 16) and `line +243: ds_read_b128 v[26:29], v3 offset:15360` (async op 24)") == (
+        "VR1@WriteRead conflict at Shared # between `buffer_load_dwordx4 lds` and `ds_read_b128`")
+    assert finding_pattern("VR2@generation 0 of barrier 0 is not separated from generation 1: `line 18: s_barrier`"
+                           " (generation 0), `line 20: ds_write_b32 v1, v2` (t1)") == (
+        "VR2@generation # of barrier 0 is not separated from generation #: `s_barrier`, `ds_write_b32`")
+    # The position a run stopped at names no instruction: only the same position matches it.
+    assert finding_pattern("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
+    # A location cut inside an instruction names it only in part.
+    assert finding_pattern("VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2` (t3) and "
+                           "`line 360: ds_read_b") == ""
+    # A global address, as an array and offset or masked (it moves with the allocation layout), is no part of it.
+    between = " between `line 9: global_store_dword v1, v2, s[0:1]` (t0) and `line +12: global_load_dword v3, v4` (t1)"
+    assert finding_pattern("VR1@WriteRead conflict at Global a0+0x10" + between) == finding_pattern(
+        "VR1@WriteRead conflict at Global 0x?" + between) == (
+        "VR1@WriteRead conflict at Global # between `global_store_dword` and `global_load_dword`")
+
+
+def test_a_witness_site_is_its_instructions_without_the_byte_and_the_threads():
+    from src.eval_tools.plugins.volta import finding_site
+
+    first = ("VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2` (async op 1) and "
+             "`line 352: ds_read_b32 v0, v0` (async op 2)")
+    # Another byte, other threads: the same pair of instructions.
+    assert finding_site(first) == finding_site(first.replace("0x100", "0x101").replace("async op 2", "t7")) == (
+        "VR1@WriteRead conflict at Shared # between `line 348: ds_write_b32 v1, v2` and `line 352: ds_read_b32 v0, v0`")
+    # Another line is another site.
+    assert finding_site(first.replace("line 352", "line 372")) != finding_site(first)
+    assert finding_site("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
+    # A generation violation says which barrier of the kernel it is about: two barriers between the same
+    # instructions are two sites. The generations are instances of it, and are left out. The pattern keeps
+    # the barrier too: a violation at one barrier is not the baseline's at another, wherever the code lies.
+    from src.eval_tools.plugins.volta import finding_pattern
+    epoch = ("VR2@generation 3 of barrier 0 is not separated from generation 4: `line 40: ds_write_b32 v1, v2` "
+             "(generation 3), `line 44: ds_read_b32 v0, v0` (generation 4)")
+    assert finding_site(epoch) == finding_site(epoch.replace("generation 3", "generation 5")) == (
+        "VR2@generation # of barrier 0 is not separated from generation #: `line 40: ds_write_b32 v1, v2`, "
+        "`line 44: ds_read_b32 v0, v0`")
+    assert finding_site(epoch.replace("barrier 0", "barrier 1")) != finding_site(epoch)
+    assert finding_pattern(epoch) == (
+        "VR2@generation # of barrier 0 is not separated from generation #: `ds_write_b32`, `ds_read_b32`")
+    assert finding_pattern(epoch.replace("barrier 0", "barrier 1")) != finding_pattern(epoch)
+    assert finding_pattern(epoch.replace("generation 3", "generation 5")) == finding_pattern(epoch)
+
+
+def test_violations_at_two_barriers_do_not_excuse_two_at_one_barrier():
+    from src.eval_tools.contracts import BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE, Finding, FindingSeverity
+    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.plugins.volta import finding_pattern, finding_site
+
+    def violation(barrier: int, lines: tuple[int, int], code_object: str) -> Finding:
+        location = (f"VR2@generation 0 of barrier {barrier} is not separated from generation 1: "
+                    f"`line {lines[0]}: ds_write_b32 v1, v2` (generation 0), `line {lines[1]}: ds_read_b32 v0, v0` (t1)")
+        return Finding(kind="volta-barrier_epoch", severity=FindingSeverity.ERROR, message="epoch",
+                       locations=(location,),
+                       metadata={"kernel": "k", BASELINE_SITE: finding_site(location),
+                                 BASELINE_PATTERN: finding_pattern(location), BASELINE_OBJECT: code_object})
+
+    b, c = "b" * 64, "c" * 64
+    baseline = (violation(0, (40, 44), b), violation(1, (40, 44), b))
+    # The candidate's code changed. It has the baseline's two violations, one at each barrier, at other lines.
+    assert _baseline_reports_every((violation(0, (50, 54), c), violation(1, (50, 54), c)), baseline)
+    # Two pairs of instructions at one barrier are not those two: the second barrier's violation is gone and
+    # the first barrier has one the baseline lacks.
+    assert not _baseline_reports_every((violation(0, (50, 54), c), violation(0, (60, 64), c)), baseline)
+    assert not _baseline_reports_every((violation(0, (40, 44), c), violation(0, (60, 64), c)), baseline)
+
+
+def test_a_conflict_in_a_kernel_that_moved_matches_the_baseline_by_pattern():
+    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings, _units
+    from src.eval_tools.plugins.base import parsed_to_run_result
+
+    def findings(conflicts: str):
+        log, code = volta_log({"memory-conflict freedom": conflicts})
+        return parsed_to_run_result("volta", judged_result(judge(read_log(log, code, ())), "k"), execution()).findings
+
+    baseline = findings(_READ_AFTER_WRITE)
+    assert baseline[0].metadata[BASELINE_PATTERN] == (
+        "VR1@WriteRead conflict at Shared # between `ds_write_b32` and `ds_read_b32`")
+    assert baseline[0].metadata[BASELINE_SITE] == (
+        "VR1@WriteRead conflict at Shared # between `line 348: ds_write_b32 v1, v2` and "
+        "`line 352: ds_read_b32 v0, v0`")
+    # The same conflict after the candidate changed the code before it: other
+    # lines and registers, another LDS offset.
+    moved = _READ_AFTER_WRITE.replace("line 348: ds_write_b32 v1, v2", "line 361: ds_write_b32 v7, v6").replace(
+        "line 352: ds_read_b32 v0, v0", "line 367: ds_read_b32 v6, v6").replace("addr: 256", "addr: 512")
+    assert findings(moved)[0].locations != baseline[0].locations
+    assert _moved_findings(findings(moved), baseline) == findings(moved)
+    # A second pair of instructions of the pattern, which the baseline has once, is the candidate's own.
+    second = moved.replace("addr: 512", "addr: 768").replace("line 367", "line 380")
+    assert len(findings(moved + second)) == 2 and not _baseline_reports_every(findings(moved + second), baseline)
+    # So is a conflict between other instructions.
+    other = moved.replace("ds_read_b32 v6, v6", "ds_read_b64 v6, v6")
+    assert not _baseline_reports_every(findings(other), baseline)
+    # Two witnesses between the baseline's instructions (two bytes) are one finding: they do not pay for a
+    # conflict between another pair, which the candidate adds next to the one it keeps.
+    two_bytes = findings(_READ_AFTER_WRITE + _READ_AFTER_WRITE.replace("addr: 256", "addr: 257"))
+    assert len(two_bytes) == 2 and len(_units(two_bytes)) == 1
+    added = _READ_AFTER_WRITE + _READ_AFTER_WRITE.replace("line 348", "line 368").replace("line 352", "line 372")
+    assert len(findings(added)) == 2 and not _baseline_reports_every(findings(added), two_bytes)
+    # Nor do they pay for the pair moved twice.
+    twice = moved + moved.replace("line 361", "line 381").replace("line 367", "line 387")
+    assert not _baseline_reports_every(findings(twice), two_bytes)
+    # Both witnesses, moved together, are the baseline's; so is a third byte between its own instructions.
+    both_moved = (moved + moved.replace("addr: 512", "addr: 513"))
+    assert _baseline_reports_every(findings(both_moved), two_bytes)
+    third = _READ_AFTER_WRITE + _READ_AFTER_WRITE.replace("addr: 256", "addr: 258")
+    assert _moved_findings(findings(third), two_bytes) == ()
+
+
 def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_unexcusable():
-    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    from dataclasses import replace
+
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE, BASELINE_OBJECT, BASELINE_PATTERN, BASELINE_SITE
     from src.eval_tools.manager import _baseline_reports_every
     from src.eval_tools.plugins.base import parsed_to_run_result
+
+    b, c = "b" * 64, "c" * 64
+
+    def placed(items, code_object):
+        return tuple(replace(item, metadata={**item.metadata, BASELINE_OBJECT: code_object}) for item in items)
+
+    def findings(conflicts: str, code_object: str = b):
+        log, code = volta_log({"memory-conflict freedom": conflicts})
+        return placed(parsed_to_run_result("volta", judged_result(judge(read_log(log, code, ())), "k"),
+                                           execution()).findings, code_object)
 
     log, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE + "      ... (125 more)\n"})
     verdicts = judge(read_log(log, code, ()))
@@ -116,12 +243,32 @@ def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_u
     assert [item.status for item in verdicts if item.rule == "lds_race"] == ["rejected", "unchecked"]
     parsed = judged_result(verdicts, "k")
     assert [item.metadata.get(BASELINE_EXCUSABLE) for item in parsed.findings] == [False]
-    findings = parsed_to_run_result("volta", parsed, execution()).findings
+    unplaced = parsed_to_run_result("volta", parsed, execution()).findings
+    cut = placed(unplaced, b)
     # With the list incomplete, even a baseline listing the same conflict does not excuse it.
-    assert not _baseline_reports_every(findings, findings)
-    listed, code = volta_log({"memory-conflict freedom": _READ_AFTER_WRITE})
-    listed = parsed_to_run_result("volta", judged_result(judge(read_log(listed, code, ())), "k"), execution()).findings
-    assert _baseline_reports_every(listed, findings) and not listed[0].metadata.get(BASELINE_EXCUSABLE) is False
+    assert not _baseline_reports_every(cut, cut)
+    listed = findings(_READ_AFTER_WRITE)
+    assert BASELINE_EXCUSABLE not in listed[0].metadata and _baseline_reports_every(listed, cut)
+    # Its own code object is where an incomplete list stands: without one it excuses nothing.
+    assert not _baseline_reports_every(tuple(replace(item, metadata={
+        key: value for key, value in item.metadata.items() if key != BASELINE_OBJECT}) for item in listed), unplaced)
+    # The listed witness says where it is and between which instructions, like a complete one: the incomplete
+    # list excuses that conflict where it is, not one that moved (what was cut off could be the moved one's).
+    assert cut[0].metadata[BASELINE_SITE] == listed[0].metadata[BASELINE_SITE]
+    assert cut[0].metadata[BASELINE_PATTERN] == listed[0].metadata[BASELINE_PATTERN]
+    elsewhere = findings(_READ_AFTER_WRITE.replace("line 348", "line 361").replace("line 352", "line 367"), c)
+    assert not _baseline_reports_every(elsewhere, cut) and _baseline_reports_every(elsewhere, listed)
+    # A conflict the cut list names stays matched where it is while another, between other instructions of a
+    # rule whose list is complete, moves.
+    other = ("VR1@WriteRead conflict at Shared 0x200 between `line 400: ds_write_b64 v1, v2` (async op 1) and "
+             "`line 404: ds_read_b64 v0, v0` (async op 2)")
+    from tests.eval_tools.test_v3_sanitizers import _witness
+    kept = _witness(listed[0].metadata[BASELINE_SITE], "0x100", listed[0].metadata[BASELINE_PATTERN], code_object=b)
+    partial = _witness(listed[0].metadata[BASELINE_SITE], "0x100", listed[0].metadata[BASELINE_PATTERN],
+                       complete=False, code_object=b)
+    whole = _witness("pair 400/404", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`", code_object=b)
+    moved = _witness("pair 420/424", "0x200", "VR1@conflict between `ds_write_b64` and `ds_read_b64`", code_object=c)
+    assert other and _baseline_reports_every((kept, moved), (partial, whole))
     # A failure that names no witness would match any other one: unverified.
     bare, code = volta_log({"memory-conflict freedom": ""})
     assert statuses(bare, code)["lds_race"] == "unchecked"

@@ -43,6 +43,8 @@ from ..adapters.aka_v3_capsules import launch_code_object_sha256
 from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from ..contracts import (
     BASELINE_EXCUSABLE,
+    BASELINE_PATTERN,
+    BASELINE_SITE,
     CapabilityCheck,
     CapabilityState,
     ToolCapability,
@@ -64,6 +66,7 @@ from .base import (
     ready_check,
     sidecar_path,
 )
+from .parsers import in_code_object, instruction_name
 
 ARRAY_ALIGNMENT = 1 << 32
 _CHECK = re.compile(r"^  (\S.*?) \([^()\n]*\)\s+(PASS|FAIL|UNKNOWN)\n((?: {6}.*\n)*)", re.MULTILINE)
@@ -428,17 +431,102 @@ def _with_kernel_lines(verdicts: tuple[Verdict, ...], start: int) -> tuple[Verdi
                  if item.site else item for item in verdicts)
 
 
+_WITNESS_QUOTED = re.compile(r"`([^`]*)`")
+_WITNESS_LINE = re.compile(r"^line [+-]?\d+: ")
+_WITNESS_THREAD = re.compile(r" \((?:t\d+|async op \d+|generation \d+)\)")
+# An address, an offset or a count: 0x100, a masked global (0x?), an array offset (a0+0x10), a generation.
+_WITNESS_NUMBER = re.compile(r"(?<![\w?])(?:a\d+\+)?(?:0x[0-9a-fA-F?]+|\d+)(?![\w?])")
+
+
+_WITNESS_BARRIER = re.compile(r"(\bbarrier \d+\b)")
+
+
+def _witness(location: str) -> tuple[str, list[str], list[str]] | None:
+    """A witness location as its rule, the text around its instructions and the instructions.
+
+    The text is without the byte and the threads behind the accesses (numbers
+    masked, thread tags removed). The number of a barrier stays: it says
+    which barrier of the kernel a generation violation is about, where the
+    generations are instances of it. ``None`` for a location that names no
+    instruction (the position a run stopped at), or one cut inside an
+    instruction, which names it only in part.
+    """
+    rule, at, witness = location.partition("@")
+    pieces = _WITNESS_QUOTED.split(witness)   # text, instruction, text, instruction, ..., text
+    if not at or len(pieces) < 3 or location.count("`") % 2:
+        return None
+
+    def masked(piece: str) -> str:
+        return "".join(part if index % 2 else _WITNESS_NUMBER.sub("#", part)
+                       for index, part in enumerate(_WITNESS_BARRIER.split(_WITNESS_THREAD.sub("", piece))))
+
+    return rule + at, [masked(piece) for piece in pieces[::2]], pieces[1::2]
+
+
+def _joined(prefix: str, texts: list[str], instructions: list[str]) -> str:
+    return prefix + "".join(text + (f"`{instructions[index]}`" if index < len(instructions) else "")
+                            for index, text in enumerate(texts))
+
+
+def finding_site(location: str) -> str:
+    """The instructions a witness lies between: its location without the byte and the threads.
+
+    Volta lists a witness per byte and per pair of threads, so one pair of
+    instructions can have several: they are one defect in the code, the
+    missing synchronization between the two. Violations at two barriers of
+    the kernel are two, also between the same instructions. ``""`` for a
+    location that names no instruction.
+    """
+    parts = _witness(location)
+    return "" if parts is None else _joined(*parts)
+
+
+def finding_pattern(location: str) -> str:
+    """What a witness shows without where: its rule and conflict, and each instruction by name.
+
+    ``""`` for a location that names no instruction (the position a run
+    stopped at): only the same position matches it. Line numbers, operands,
+    addresses, offsets and the threads behind the accesses are left out, so a
+    candidate whose kernel was laid out differently has the same pattern for
+    the same conflict between the same instructions. The number of a barrier
+    stays: a violation at one barrier is not the baseline's at another.
+    """
+    parts = _witness(location)
+    if parts is None:
+        return ""
+    names = [instruction_name(_WITNESS_LINE.sub("", item)) for item in parts[2]]
+    return _joined(parts[0], parts[1], names) if all(names) else ""
+
+
+def _comparison_keys(item: Verdict) -> dict[str, str]:
+    """``BASELINE_SITE`` and ``BASELINE_PATTERN`` of a rejection whose witness names its instructions.
+
+    The site is the pair of instructions with their lines, so the witnesses
+    between one pair are one finding in the baseline comparison. A rejection
+    that names no instruction has neither and matches only at its location.
+    """
+    location = finding_location(item)
+    site, pattern = finding_site(location), finding_pattern(location)
+    return {**({BASELINE_SITE: site} if site else {}), **({BASELINE_PATTERN: pattern} if pattern else {})}
+
+
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
-    # The baseline comparison matches on kind, kernel and location, so the
-    # location names the defect, not just its rule: a baseline defect must not
-    # excuse a different one of the same rule in the candidate.
+    # The baseline comparison matches on kind, kernel and site (the pair of
+    # instructions a witness lies between, or the location), so the location
+    # names the defect, not just its rule: a baseline defect must not excuse
+    # a different one of the same rule in the candidate. Where the
+    # candidate's code moved it matches on the pattern (the same conflict
+    # between the same instructions), one baseline pair for each of its own.
+    # A witness from a list Volta cut short is marked: in a candidate it is
+    # never excused, and in a baseline it stands only where it is.
     rejected = [item for item in verdicts if item.status == "rejected"]
     if rejected:
         findings = tuple(
             FindingRecord(kind=f"volta-{item.rule}", message=f"Volta VR{item.number} {item.rule}: {item.detail}"[:2000],
                           kernel=kernel, location=finding_location(item),
                           metadata={"rule": f"VR{item.number}", "detail": item.detail[:2000],
-                                    **({} if item.excusable else {BASELINE_EXCUSABLE: False})})
+                                    **({} if item.excusable else {BASELINE_EXCUSABLE: False}),
+                                    **_comparison_keys(item)})
             for item in rejected)
         return ParseResult(FINDING, findings, "volta_rejected", attested=True)
     unchecked = [item for item in verdicts if item.status == "unchecked"]
@@ -749,7 +837,7 @@ class VoltaPlugin:
             if result is None:
                 unverified.append(f"{entry['directory']} {problem}"[:600])
                 continue
-            parsed.append(result)
+            parsed.append(in_code_object(result, capsule.code_object.sha256))
             verified[entry["directory"]] = (key, extents)
         # A launch identical to an analysed one, at the same addresses, has
         # its verdict: it is covered, and its findings are not counted twice.
@@ -760,7 +848,7 @@ class VoltaPlugin:
                 unverified.append(f"{entry.get('directory')}: {problem}"[:600])
             else:
                 repeats += 1
-        metadata = {**v3_tools._metadata(index, parsed), "volta_version": index.get("volta_version"),
+        metadata = {**v3_tools._metadata(index, parsed, manifest), "volta_version": index.get("volta_version"),
                     "analysis_seconds": round(seconds, 1), "repeated_launches": repeats}
         # When time limits left no launch with a verdict (in both layouts), the
         # tool timed out: that blocks a baseline promotion.
@@ -775,6 +863,7 @@ class VoltaPlugin:
         return parsed_to_run_result(self.name, result, execution, metadata=metadata)
 
 
-__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "judge", "judged_result",
+__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "finding_pattern",
+           "finding_site", "judge", "judged_result",
            "kernel_line", "read_log",
            "volta_engine"]

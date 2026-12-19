@@ -50,7 +50,7 @@ from .base import (
     ready_check,
     sidecar_path,
 )
-from .parsers import parse_rocjitsu, parse_waitcheck, rocjitsu_dispatch_kernels
+from .parsers import in_code_object, parse_rocjitsu, parse_waitcheck, rocjitsu_dispatch_kernels
 
 V3_ENTRYPOINT = "/opt/aka-eval-tools/src/eval_tools/adapters/aka_v3_entrypoint.py"
 SUPPORTED_ARCH = "gfx950"
@@ -395,10 +395,28 @@ def with_timeout(execution, parsed: list[ParseResult], entries: list, metadata: 
     return execution
 
 
-def _metadata(index: dict | None, parsed: list[ParseResult]) -> dict:
+def captured_code_objects(manifest: dict | None) -> list[str]:
+    """The SHA-256 of every code object in a run's capture inventory, with or without a finding in it.
+
+    That is every module the run loaded and every code object it launched,
+    also one the tool then skipped or failed on, and a module that was
+    loaded and never launched (which rocJITsu and Volta do not replay). The
+    baseline comparison reads the baseline run's list: a candidate finding
+    in one of these code objects is in code the baseline had too, where
+    nothing moved, so it is the baseline's only at its site in that code
+    object. A candidate that launches a module the baseline only loaded has
+    no baseline finding there to match.
+    """
+    entries = [item for key in ("code_objects", "launches") for item in (manifest or {}).get(key) or []
+               if isinstance(item, dict)]
+    return sorted({str(item.get("sha256") or "") or launch_code_object_sha256(item) for item in entries} - {""})
+
+
+def _metadata(index: dict | None, parsed: list[ParseResult], manifest: dict | None = None) -> dict:
     return {"adapter": aka_v3.ADAPTER, "analyzed": len(parsed),
             "skipped": list((index or {}).get("skipped") or [])[:8],
-            "language": (index or {}).get("language")}
+            "language": (index or {}).get("language"),
+            **({} if manifest is None else {"code_objects": captured_code_objects(manifest)})}
 
 
 def waitcheck_parse(plugin, context: ToolContext, execution):
@@ -424,7 +442,7 @@ def waitcheck_parse(plugin, context: ToolContext, execution):
                                       expected_target=SUPPORTED_ARCH, expected_kernel=entry["kernel_name"],
                                       expected_entry=int(entry["kernel_entry"]),
                                       expected_discovered=int(entry.get("kernels_in_code_object", 1))))
-    metadata = _metadata(index, parsed)
+    metadata = _metadata(index, parsed, manifest)
     execution = with_timeout(execution, parsed, index.get("entries", []), metadata)
     return parsed_to_run_result(plugin.name, aggregate("waitcheck", parsed, unverified), execution, metadata=metadata)
 
@@ -487,8 +505,8 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
         # Only reports of the capsule's kernel count: the replay launcher's
         # own HIP calls can dispatch ROCm helpers (a fill), which rocJITsu
         # instruments too.
-        result = parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report,
-                                only_kernel=kernel)
+        result = in_code_object(parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report,
+                                               only_kernel=kernel), capsule.code_object.sha256)
         everything = parse_rocjitsu(log, "", entry["returncode"], attested=attested, report_text=report)
         helpers.extend(f"{entry['directory']} {item.kernel}: {item.kind} {item.location}"
                        for item in everything.findings if item.kernel != kernel)
@@ -502,7 +520,7 @@ def rocjitsu_parse(plugin, context: ToolContext, execution):
             result = ParseResult(INCONCLUSIVE, reason_code="rocjitsu_v3_replay_output_differs",
                                  details=f"{entry['directory']} {kernel}: the replay's outputs differ from the GPU's")
         parsed.append(result)
-    metadata = {**_metadata(index, parsed), "replay_outputs": replays, "unattested_races": unattested[:16],
+    metadata = {**_metadata(index, parsed, manifest), "replay_outputs": replays, "unattested_races": unattested[:16],
                 "other_kernel_races": helpers[:16]}
     execution = with_timeout(execution, parsed, index.get("entries", []), metadata)
     return parsed_to_run_result(plugin.name, aggregate("rocjitsu", parsed, unverified), execution, metadata=metadata)
