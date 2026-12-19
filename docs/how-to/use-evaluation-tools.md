@@ -172,7 +172,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     finding without a place does not excuse a candidate finding that has
     one. A role that faults in one case and returns changed outputs in
     another has both findings of the page-fault guard, and a baseline that
-    only faults excuses the first alone.
+    only faults excuses the first alone. A fault the process printed is a
+    finding whatever its report holds. Next to a report that cannot be
+    used (a second report, a line that is no report) it is not excused:
+    a process that ended at the fault leaves no report at all.
   - **Never excused.** A finding its tool marks as not naming its defect: a
     rocJITsu report with no program counter, without the conflicting
     access (a baseline race on the same byte and lane may come from other
@@ -249,9 +252,10 @@ a semantic comparison; set `evaluation_tools.tools.<tool>.role` to override):
     candidate that copies the baseline reports the same location. The
     concrete run lists its first 16 stray accesses and counts all of them
     (`violation_records`). A candidate whose list is not whole (more
-    counted than listed, a run that ended in an error or at a stray atomic
-    compare-and-swap, or a report without the count) is not excused: an
-    access at another place can be among those it does not list.
+    counted than listed, a run that ended in an error, in an exit the role
+    asked for or at a stray atomic compare-and-swap, or a report without
+    the count) is not excused: an access at another place can be among
+    those it does not list.
 
   Known limits, in both directions. A candidate that removes one of the
   baseline's hazards and adds another between the same instructions in

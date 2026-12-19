@@ -351,6 +351,8 @@ def test_a_tilelens_finding_is_confirmed_only_by_a_concrete_violation(monkeypatc
     (sanitize._BoundsStop("atomic_cas"), True, "FAIL"),
     # A stop the interpreter wrapped in an error of its own, or any other error after a stray access.
     (RuntimeError("interpreter: _BoundsStop('atomic_cas')"), True, "FAIL"),
+    # An exit the role asked for: the accesses seen before it are still reported.
+    (SystemExit(1), True, "FAIL"),
 ])
 def test_a_bounds_run_that_did_not_finish_says_so(monkeypatch, ending, stopped, status):
     class Implementation:

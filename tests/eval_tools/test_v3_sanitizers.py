@@ -30,7 +30,7 @@ from src.eval_tools.contracts import (
     ToolRunResult,
 )
 from src.eval_tools.manager import BASELINE_ALSO_FOUND, EvalToolManager, evaluate_policy
-from src.eval_tools.plugins import aka_v3, get_plugin, v3_tools
+from src.eval_tools.plugins import aka_v3, get_plugin, v3_lanes, v3_tools
 from src.eval_tools.registry import ToolRegistry
 from src.eval_tools.task_profile import resolve_task_profile
 
@@ -993,6 +993,90 @@ def test_page_fault_guard_keeps_both_findings_of_a_role_that_faults_and_changes_
     allowed, check = decide(gross, faulted)
     assert allowed is False
     assert check["unexcused"] == [{"kind": "allocator-sensitive-output", "reason": "no_baseline_finding"}]
+
+
+FAULT_LINE = "Memory access fault by GPU node-2 on address 0x7f"
+
+
+@pytest.mark.parametrize("fields", [
+    {"cases": [None]},
+    {"cases": "m1"},
+    {"cases": [{"status": "FAIL", "failure_kind": ["numerical_mismatch"], "metadata": "x"}]},
+    {"cases": [{"status": "FAIL", "failure_kind": "numerical_mismatch", "metrics": ["x"]}]},
+    {"cases": [{"status": "FAIL", "metrics": {"calls": [None, {"outputs": ["x"]}]}}]},
+    {"failure_kind": ["mixed"]},
+    {"metadata": {"environment": "x"}},
+])
+def test_page_fault_guard_keeps_a_printed_fault_whatever_the_report_holds(tmp_path, fields):
+    # A report next to the fault is read for a second finding. Whatever stands in it, the fault stays a finding.
+    stdout = report("page_fault_guard", "FAIL", **{"failure_kind": "execution_error", "reason": "x", **fields})
+    result = _parse("page_fault_guard", tmp_path, execution(stdout, stderr=FAULT_LINE, returncode=1))
+    assert result.finding == FindingStatus.FOUND and result.findings[0].kind == "gpu-memory-fault"
+
+    registry = ToolRegistry()
+    registry.register(get_plugin("page_fault_guard"))
+    clean = execution(report("page_fault_guard", role="baseline", metadata={"environment": dict(aka_v3.NO_CACHING)}))
+    runtime = LaneRuntime(candidate=execution(stdout, stderr=FAULT_LINE, returncode=1), baseline=clean)
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    outcome = EvalToolManager(registry, runtime).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    assert outcome.decision.allowed is False
+
+
+def test_page_fault_guard_does_not_excuse_a_fault_next_to_a_report_it_cannot_use(tmp_path, monkeypatch):
+    def marked(record):
+        result = _parse("page_fault_guard", tmp_path, record)
+        assert result.finding == FindingStatus.FOUND
+        assert [item.kind for item in result.findings] == ["gpu-memory-fault"]
+        return result.findings[0].metadata.get(BASELINE_EXCUSABLE) is False
+
+    # A process that ended at the fault leaves no report, or did not end: the fault is all it says.
+    assert not marked(execution(stderr=FAULT_LINE, returncode=-6))
+    assert not marked(execution(stderr=FAULT_LINE, timed_out=True))
+    # A second report, a line that is no report, another action's: the output may say more than the fault.
+    line = report("page_fault_guard", "FAIL", failure_kind="execution_error", reason="x")
+    assert marked(execution(line + "\n" + line, stderr=FAULT_LINE, returncode=1))
+    assert marked(execution(PREFIX + "{", stderr=FAULT_LINE, returncode=1))
+    assert marked(execution(line.replace('"sanitize"', '"correctness"'), stderr=FAULT_LINE, returncode=1))
+    # So does a report whose reading fails.
+    monkeypatch.setattr(v3_lanes, "_failure_text", lambda report: 1 / 0)
+    assert marked(execution(line, stderr=FAULT_LINE, returncode=1))
+    with pytest.raises(ZeroDivisionError):  # without a fault there is nothing to keep
+        _parse("page_fault_guard", tmp_path, execution(line, returncode=1))
+
+    registry = ToolRegistry()
+    registry.register(get_plugin("page_fault_guard"))
+    faulted = execution(stderr=FAULT_LINE, returncode=-6)
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+
+    def decide(candidate, name):
+        outcome = EvalToolManager(registry, LaneRuntime(candidate=candidate, baseline=faulted)).evaluate(
+            workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+            artifact_root=tmp_path / name)
+        return outcome.decision.allowed, outcome.evaluations[0].result.metadata["baseline_check"]
+
+    # A baseline that faults excuses a candidate that only faults, not one whose report cannot be used.
+    assert decide(faulted, "same")[0] is True
+    allowed, check = decide(execution(line + "\n" + line, stderr=FAULT_LINE, returncode=1), "second")
+    assert allowed is False
+    assert check["unexcused"] == [{"kind": "gpu-memory-fault", "complete": False, "reason": "not_excusable"}]
+
+
+@pytest.mark.parametrize("tool,fields,kind", [
+    ("csan", {"failure_kind": "data_race", "metadata": {"races": [None, {"a": 1}]}}, "stream-data-race"),
+    ("csan", {"failure_kind": "data_race", "metadata": {"races": "x"}}, "stream-data-race"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 2, "violations": [None, {"op": "store", "location": 7}]}}},
+     "out-of-bounds"),
+    ("tilelens", {"failure_kind": "out_of_bounds", "metadata": {"confirmation": {
+        "status": "confirmed", "violation_records": 1, "violations": {"op": "store"}}}}, "out-of-bounds"),
+])
+def test_a_finding_report_with_entries_of_another_shape_is_still_a_finding(tmp_path, tool, fields, kind):
+    result = _parse(tool, tmp_path, execution(report(tool, "FAIL", reason="x", **fields), returncode=1))
+    assert result.finding == FindingStatus.FOUND and {item.kind for item in result.findings} == {kind}
+    if tool == "tilelens":  # an entry that is no access record leaves the list not whole
+        assert all(item.metadata.get(BASELINE_EXCUSABLE) is False for item in result.findings)
 
 
 class CutRuntime(EchoRuntime):

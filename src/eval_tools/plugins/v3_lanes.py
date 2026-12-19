@@ -87,9 +87,22 @@ def _report_or_error(execution, lane: str) -> tuple[dict | None, ParseResult | N
     return report, None
 
 
+def _rows(report: dict) -> list[dict]:
+    """The report's case rows; anything else in their place is not a row."""
+    rows = report.get("cases")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _mapping(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _strings(value) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
 def _failure_text(report: dict) -> str:
-    rows = report.get("cases") or []
-    errors = [str((row.get("metadata") or {}).get("error", "")) for row in rows]
+    errors = [str(_mapping(row.get("metadata")).get("error", "")) for row in _rows(report)]
     return "\n".join([str(report.get("reason", ""))] + errors)
 
 
@@ -145,21 +158,43 @@ class PageFaultGuardPlugin(_LanePlugin):
 
     def judge(self, context: ToolContext, execution) -> ParseResult:
         fault = aka_v3.fault_excerpt(execution.stderr) or aka_v3.fault_excerpt(execution.stdout)
+        try:
+            return self._judge(execution, fault)
+        except Exception:
+            if not fault:
+                raise
+            # The fault the process printed stands whatever its report holds.
+            # A report that cannot be read may say more than the fault, so a
+            # baseline's fault does not excuse this one.
+            return ParseResult(FINDING, (self._printed_fault(fault, whole=False),), "page_fault_guard_fault",
+                               attested=True)
+
+    @staticmethod
+    def _printed_fault(fault: str, *, whole: bool) -> FindingRecord:
+        return FindingRecord(kind="gpu-memory-fault", message="the GPU faulted on an address outside every "
+                             "allocation while the caching allocators were off", raw=fault,
+                             metadata={} if whole else {BASELINE_EXCUSABLE: False})
+
+    def _judge(self, execution, fault: str | None) -> ParseResult:
         report, error = _report_or_error(execution, self.lane)
+        whole = True
         if error is not None:
             if not fault:
                 return error
-            report = {}  # the process ended at the fault: the fault is all it says
+            # A process that ended at the fault leaves no report: the fault is
+            # all it says. A report that is there and cannot be used (a second
+            # one, another action's) may say more.
+            whole = error.reason_code in (f"{self.lane}_timeout", f"{self.lane}_lane_report_missing")
+            report = {}
         failed = bool(report) and report.get("status") != "PASS"
-        kind = report.get("failure_kind")
+        kind = report.get("failure_kind") if isinstance(report.get("failure_kind"), str) else None
         text = _failure_text(report) if failed else ""
         # A role can fault in one case and return other outputs in another:
         # each is a finding of its own, and a baseline that only faults does
         # not excuse the changed outputs.
         findings = []
         if fault:
-            findings.append(FindingRecord(kind="gpu-memory-fault", message="the GPU faulted on an address outside "
-                                          "every allocation while the caching allocators were off", raw=fault))
+            findings.append(self._printed_fault(fault, whole=whole))
         elif failed and aka_v3.FAULT_RE.search(text):
             findings.append(FindingRecord(kind="gpu-memory-fault", message="an illegal device memory access was "
                                           "reported while the caching allocators were off", raw=text[:4000]))
@@ -173,7 +208,7 @@ class PageFaultGuardPlugin(_LanePlugin):
             return ParseResult(FINDING, tuple(findings),
                                "page_fault_guard_fault" if findings[0].kind == "gpu-memory-fault"
                                else "page_fault_guard_allocator_sensitive", attested=True)
-        environment = (report.get("metadata") or {}).get("environment") or {}
+        environment = _mapping(_mapping(report.get("metadata")).get("environment"))
         if report.get("status") == "PASS":
             if any(environment.get(key) != value for key, value in aka_v3.NO_CACHING.items()):
                 return ParseResult(INCONCLUSIVE, reason_code="page_fault_guard_environment_not_attested")
@@ -195,7 +230,8 @@ GROSS_MIN_ELEMENTS = 8
 
 
 def _failed_kinds(report: dict) -> set:
-    return {row.get("failure_kind") for row in report.get("cases") or [] if row.get("status") != "PASS"}
+    return {row.get("failure_kind") if isinstance(row.get("failure_kind"), str) else None
+            for row in _rows(report) if row.get("status") != "PASS"}
 
 
 def _gross_mismatch(report: dict) -> bool:
@@ -208,13 +244,14 @@ def _gross_mismatch(report: dict) -> bool:
     Cases that failed another way (an execution error) are not judged here.
     """
 
-    failing = [row for row in report.get("cases") or [] if row.get("status") != "PASS"
+    failing = [row for row in _rows(report) if row.get("status") != "PASS"
                and row.get("failure_kind", "numerical_mismatch") == "numerical_mismatch"]
     if not failing:
         return True
     for row in failing:
-        calls = ((row.get("metrics") or {}).get("calls")) or []
-        failed = [output for call in calls for output in (call.get("outputs") or {}).values()
+        calls = _mapping(row.get("metrics")).get("calls")
+        failed = [output for call in (calls if isinstance(calls, list) else [])
+                  for output in _mapping(_mapping(call).get("outputs")).values()
                   if isinstance(output, dict) and output.get("passed") is False]
         if not failed:
             return True
@@ -247,10 +284,10 @@ class CsanPlugin(_LanePlugin):
         report, error = _report_or_error(execution, self.lane)
         if error is not None:
             return error
-        metadata = report.get("metadata") or {}
+        metadata = _mapping(report.get("metadata"))
         if report.get("failure_kind") == "data_race":
             finding = FindingRecord(kind="stream-data-race", message="CSAN reported an unsynchronized access "
-                                    "between streams", raw="\n".join(metadata.get("races") or [])[:4000])
+                                    "between streams", raw="\n".join(_strings(metadata.get("races")))[:4000])
             return ParseResult(FINDING, (finding,), "csan_race", attested=True)
         if report.get("status") == "PASS":
             if metadata.get("enabled") is not True:
@@ -296,13 +333,17 @@ class TileLensPlugin(_LanePlugin):
         report, error = _report_or_error(execution, self.lane)
         if error is not None:
             return error
-        metadata = report.get("metadata") or {}
-        confirmation = metadata.get("confirmation") or {}
+        metadata = _mapping(report.get("metadata"))
+        confirmation = _mapping(metadata.get("confirmation"))
         if report.get("failure_kind") == "out_of_bounds":
             if confirmation.get("status") != "confirmed":
                 return ParseResult(INCONCLUSIVE, reason_code="tilelens_unconfirmed",
                                    details="out-of-bounds report without a concrete confirmation")
-            listed = (confirmation.get("violations") or [])[:16]
+            # An entry that is not an access record is dropped; the count
+            # below then says that the list is not whole.
+            violations = confirmation.get("violations")
+            listed = [item for item in (violations if isinstance(violations, list) else [])[:16]
+                      if isinstance(item, dict)]
             records = confirmation.get("violation_records")
             # The concrete run lists its first stray accesses and counts them
             # all. With more counted than listed, or a run that stopped at a
@@ -318,7 +359,7 @@ class TileLensPlugin(_LanePlugin):
                                       f"({item.get('lanes')} lane(s)) outside every argument buffer of "
                                       f"{item.get('kernel')}",
                               kernel=str(item.get("kernel")) if item.get("kernel") else None,
-                              location="; ".join(item.get("location") or [])[:600] or None,
+                              location="; ".join(_strings(item.get("location")))[:600] or None,
                               metadata=marks)
                 for item in listed
             ) or (FindingRecord(kind="out-of-bounds", message="An interpreter run accessed outside every buffer",
