@@ -145,6 +145,8 @@ def test_rocjitsu_race_without_its_conflicting_access_excuses_nothing():
                                              "")
     finding = parse_rocjitsu(stdout, "", 0, attested=True, report_text=current_only).findings[0]
     assert "<-" not in finding.location and finding.metadata[BASELINE_EXCUSABLE] is False
+    # It has no site or pattern for the baseline comparison either.
+    assert "baseline_site" not in finding.metadata and "baseline_pattern" not in finding.metadata
 
 
 def test_rocjitsu_races_in_different_workgroups_are_apart():
@@ -152,8 +154,44 @@ def test_rocjitsu_races_in_different_workgroups_are_apart():
     race = _CURRENT_LDS_RACE.partition("RACE ")[2]
     other = "RACE " + race.replace("wg=0,0,0", "wg=1,0,0")
     result = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE + other)
-    # The same race on another workgroup's LDS is another race, never excused by the first.
+    # The same race on another workgroup's LDS is a report of its own.
     assert [item.location.split(",wave=")[0] for item in result.findings] == ["wg=(0,0,0)", "wg=(1,0,0)"]
+
+
+def test_rocjitsu_baseline_site_leaves_out_where_a_run_first_saw_the_race():
+    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE
+
+    stdout = _loaded(0x73AEE4900000, 0x9000) + _loaded(0x73AEE4940000)
+    first = parse_rocjitsu(stdout, "", 0, attested=True, report_text=_CURRENT_LDS_RACE).findings[0]
+    # rocJITsu reports a race once, from the workgroup, wave and lane that
+    # reached it first; another run of the same code object names others.
+    again = _CURRENT_LDS_RACE.replace("wave=0 lane=0 wg=0,0,0", "wave=2 lane=5 wg=37,0,0").replace(
+        "reg=508", "reg=636").replace("wave 1.", "wave 3.")
+    assert again != _CURRENT_LDS_RACE and "wg=37,0,0" in again
+    second = parse_rocjitsu(stdout, "", 0, attested=True, report_text=again).findings[0]
+    assert second.location.startswith("wg=(37,0,0),wave=2,lane=5,lds=636,against_wave=3,site=")
+    assert first.location != second.location
+    # What the baseline comparison matches on is the two instructions and their offsets.
+    assert first.metadata[BASELINE_SITE] == second.metadata[BASELINE_SITE] == (
+        "lds,site=ds_read_b32 v1, v1 offset:508@0x11728<-ds_write_b32 v0, v1@0x1171c")
+    # And, for code that moved, the hazard between the two instructions by name.
+    assert first.metadata[BASELINE_PATTERN] == second.metadata[BASELINE_PATTERN] == "RAW lds ds_read_b32<-ds_write_b32"
+    assert second.metadata["workgroup"] == "37,0,0" and second.metadata["against_wave"] == "3"
+
+
+def test_rocjitsu_pattern_names_a_load_into_lds_and_needs_both_instructions():
+    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE
+    from src.eval_tools.plugins.parsers import instruction_name
+
+    assert instruction_name("buffer_load_dwordx4 v178, s[16:19], s22 offen lds") == "buffer_load_dwordx4 lds"
+    assert instruction_name("ds_read_b64_tr_b8 v[122:123], v102 offset:2048") == "ds_read_b64_tr_b8"
+    assert instruction_name("?") == instruction_name("") == instruction_name(None) == ""
+    # A register hazard whose trace rows are missing has a site (the two
+    # offsets) but no pattern: only the same offsets match it.
+    register = parse_rocjitsu(_loaded(0x7F00000000), "", 0, attested=True,
+                              report_text=_CURRENT_REGISTER_RACE).findings[0]
+    assert register.metadata[BASELINE_SITE] == "vgpr,counter=vmcnt,site=?@0x1020<-?@0x1000"
+    assert BASELINE_PATTERN not in register.metadata
 
 
 def test_rocjitsu_races_with_different_opposing_waves_are_apart():
@@ -345,6 +383,32 @@ def test_waitcheck_returns_structured_hazard():
     assert result.status == FINDING
     assert result.findings[0].kind == "wait-hazard-wait-counter"
     assert result.findings[0].kernel == "kernel"
+    # A diagnostic that does not name its instructions has no pattern.
+    assert "baseline_pattern" not in result.findings[0].metadata
+
+
+def test_waitcheck_hazard_pattern_names_the_two_instructions_without_operands():
+    from src.eval_tools.contracts import BASELINE_PATTERN
+
+    def diagnostic(offset: int, register: int, **extra) -> dict:
+        return {"code": "wait-counter", "kernel_name": "kernel", "kernel_entry": 64, "section_name": ".text",
+                "section_offset": offset, "counter": 2, "register_index": register,
+                "message": f"missing s_waitcnt lgkmcnt(14) before use of v{register}",
+                "instruction": f"v_mfma_scale_f32_32x32x64_f8f6f4 v[48:63], v[{register - 2}:{register + 5}], v[64:71]",
+                "producer_instruction": f"ds_read_b64_tr_b8 v[{register}:{register + 1}], v102 offset:2048",
+                "producer_section_offset": offset - 580, **extra}
+
+    here = parse_waitcheck_fixture(waitcheck_line(diagnostics=[diagnostic(0x12B0, 122)], passed=False)).findings[0]
+    # The same hazard in a kernel laid out differently: other offsets and registers.
+    moved = parse_waitcheck_fixture(waitcheck_line(diagnostics=[diagnostic(0x1200, 124)], passed=False)).findings[0]
+    assert here.location == ".text+0x12b0" and moved.location == ".text+0x1200"
+    assert here.metadata[BASELINE_PATTERN] == moved.metadata[BASELINE_PATTERN] == (
+        "counter 2 v_mfma_scale_f32_32x32x64_f8f6f4<-ds_read_b64_tr_b8")
+    # The tool's own record cannot set the pattern.
+    forged = parse_waitcheck_fixture(waitcheck_line(
+        diagnostics=[diagnostic(0x1200, 124, baseline_pattern="anything", producer_instruction="")],
+        passed=False)).findings[0]
+    assert BASELINE_PATTERN not in forged.metadata
 
 
 def _coverage_line():

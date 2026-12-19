@@ -12,6 +12,8 @@ from typing import Any, Mapping
 from .config import EvalToolsConfig, RUNTIME_OPTION_KEYS, build_evaluation_plan
 from .contracts import (
     BASELINE_EXCUSABLE,
+    BASELINE_PATTERN,
+    BASELINE_SITE,
     CapabilityCheck,
     CapabilityState,
     EvaluationPlan,
@@ -41,41 +43,77 @@ _LISTED_FINDINGS = 16
 
 
 def _finding_signature(finding: Any) -> tuple[str, str | None, tuple[str, ...]]:
-    kernel = (finding.metadata or {}).get("kernel")
-    return finding.kind, str(kernel) if kernel else None, tuple(finding.locations)
+    """What a finding is matched on at the same place in the code: kind, kernel and site.
+
+    The site is the finding's ``BASELINE_SITE`` when its tool sets one (a
+    location that also says in which workgroup a race was first seen differs
+    between two runs of one code object), and its locations otherwise.
+    """
+    metadata = finding.metadata or {}
+    kernel = metadata.get("kernel")
+    site = metadata.get(BASELINE_SITE)
+    return finding.kind, str(kernel) if kernel else None, (str(site),) if site else tuple(finding.locations)
 
 
-def _baseline_reports_every(candidate: tuple, baseline: tuple) -> bool:
-    """Whether every candidate finding is also one of the baseline's.
+def _finding_pattern(finding: Any) -> tuple[str, str] | None:
+    """A finding's kind and ``BASELINE_PATTERN``, or ``None`` for one that names no instructions."""
+    pattern = (finding.metadata or {}).get(BASELINE_PATTERN)
+    return (finding.kind, str(pattern)) if pattern else None
+
+
+def _moved_findings(candidate: tuple, baseline: tuple) -> tuple | None:
+    """The candidate findings the baseline has elsewhere in its code, or ``None`` when it lacks one.
 
     A finding with a kernel or a location must match a baseline finding in
-    kind, kernel and location. One with neither (a page fault, a CSAN race)
-    matches a baseline finding of the same kind. One its tool marks
-    ``BASELINE_EXCUSABLE: False`` (its location does not name the defect) is
-    never excused.
+    kind, kernel and site. One that does not, because the candidate's code is
+    laid out differently (other offsets and registers, a renamed kernel),
+    matches by pattern: the baseline has findings of the same kind between
+    the same instructions, and at least as many distinct ones of that pattern
+    as the candidate. A finding with neither kernel nor location (a page
+    fault, a CSAN race) matches a baseline finding of the same kind. One its
+    tool marks ``BASELINE_EXCUSABLE: False`` (its location does not name the
+    defect) is never excused.
     """
     signatures = {_finding_signature(item) for item in baseline}
     kinds = {item.kind for item in baseline}
+    moved = []
     for item in candidate:
         if (item.metadata or {}).get(BASELINE_EXCUSABLE) is False:
-            return False
-        kind, kernel, locations = _finding_signature(item)
-        if kernel is None and not locations:
+            return None
+        signature = _finding_signature(item)
+        kind, kernel, site = signature
+        if kernel is None and not site:
             if kind not in kinds:
-                return False
-        elif (kind, kernel, locations) not in signatures:
-            return False
-    return True
+                return None
+        elif signature not in signatures:
+            if _finding_pattern(item) is None:
+                return None
+            moved.append(item)
+    for pattern in {_finding_pattern(item) for item in moved}:
+        # Every distinct finding of the pattern counts, on both sides: a
+        # candidate with more of them than the baseline added one.
+        if len({_finding_signature(item) for item in candidate if _finding_pattern(item) == pattern}) \
+                > len({_finding_signature(item) for item in baseline if _finding_pattern(item) == pattern}):
+            return None
+    return tuple(moved)
+
+
+def _baseline_reports_every(candidate: tuple, baseline: tuple) -> bool:
+    """Whether every candidate finding is also one of the baseline's (see ``_moved_findings``)."""
+    return _moved_findings(candidate, baseline) is not None
 
 
 def _finding_identity(finding: Any) -> dict[str, Any]:
-    """A finding's kind, kernel and locations, as recorded in a baseline check."""
+    """A finding's kind, kernel, locations and pattern, as recorded in a baseline check."""
     identity: dict[str, Any] = {"kind": finding.kind}
     kernel = (finding.metadata or {}).get("kernel")
     if kernel:
         identity["kernel"] = str(kernel)
     if finding.locations:
         identity["locations"] = list(finding.locations)
+    pattern = (finding.metadata or {}).get(BASELINE_PATTERN)
+    if pattern:
+        identity["pattern"] = str(pattern)
     return identity
 
 
@@ -544,7 +582,8 @@ class EvalToolManager:
     ) -> ToolRunResult:
         """Rerun a gate tool on the task's baseline after a candidate finding.
 
-        A finding the baseline shares (same kind, kernel and location) is a
+        A finding the baseline shares (same kind, kernel and site, or the same
+        kind between the same instructions where the code moved) is a
         property of the task: its reference implementation does the same. It
         is recorded but does not block the candidate. The baseline run is otherwise identical: same tool,
         runtime, options and timeout, in a fresh artifact directory.
@@ -576,16 +615,22 @@ class EvalToolManager:
             baseline = None
             check = {"execution": "tool_error", "error": f"{type(exc).__name__}: {exc}"[:2000]}
         metadata = {**dict(result.metadata), "baseline_check": check}
-        # Shared means the baseline reports every candidate finding, in the same
-        # kernel at the same location where the tool locates it; a new race or
-        # out-of-bounds access elsewhere is not excused by an older one.
+        # Shared means the baseline reports every candidate finding: in the same
+        # kernel at the same site, or, where the candidate's code moved, of the
+        # same kind between the same instructions and no more of them. A race
+        # or out-of-bounds access of another kind, or between other
+        # instructions, is not excused by an older one.
         if baseline is not None and baseline.finding == FindingStatus.FOUND:
             check["kinds"] = sorted({item.kind for item in baseline.findings})
             check["findings"] = [_finding_identity(item) for item in baseline.findings[:_LISTED_FINDINGS]]
-            if _baseline_reports_every(result.findings, baseline.findings):
+            moved = _moved_findings(result.findings, baseline.findings)
+            if moved is not None:
                 metadata[BASELINE_ALSO_FOUND] = True
-                # The candidate findings this excuses, so a report shows them.
+                # The candidate findings this excuses, so a report shows them,
+                # and how many of them matched by pattern, not at the same site.
                 check["excused"] = [_finding_identity(item) for item in result.findings[:_LISTED_FINDINGS]]
+                if moved:
+                    check["excused_by_pattern"] = len(moved)
         return replace(result, metadata=metadata)
 
     # ``execute`` reads naturally at evaluator integration sites and remains an

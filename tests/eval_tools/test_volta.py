@@ -105,6 +105,49 @@ def test_every_distinct_conflict_is_its_own_finding():
     assert len(judged_result(judge(read_log(log, code, ())), "k").findings) == 2
 
 
+def test_a_witness_pattern_names_the_conflict_and_its_instructions_without_positions():
+    from src.eval_tools.plugins.volta import finding_pattern
+
+    assert finding_pattern(
+        "VR1@WriteRead conflict at Shared 0x4010 between `line +179: buffer_load_dwordx4 v1, s[12:15], s28 offen lds`"
+        " (async op 16) and `line +243: ds_read_b128 v[26:29], v3 offset:15360` (async op 24)") == (
+        "VR1@WriteRead conflict at Shared # between `buffer_load_dwordx4 lds` and `ds_read_b128`")
+    assert finding_pattern("VR2@generation 0 of barrier 0 is not separated from generation 1: `line 18: s_barrier`"
+                           " (generation 0), `line 20: ds_write_b32 v1, v2` (t1)") == (
+        "VR2@generation # of barrier # is not separated from generation #: `s_barrier`, `ds_write_b32`")
+    # The position a run stopped at names no instruction: only the same position matches it.
+    assert finding_pattern("VR3@instruction 7: wave 0: vector register v1 in lane 0 has a pending load") == ""
+    # A location cut inside an instruction names it only in part.
+    assert finding_pattern("VR1@WriteRead conflict at Shared 0x100 between `line 348: ds_write_b32 v1, v2` (t3) and "
+                           "`line 360: ds_read_b") == ""
+
+
+def test_a_conflict_in_a_kernel_that_moved_matches_the_baseline_by_pattern():
+    from src.eval_tools.contracts import BASELINE_PATTERN
+    from src.eval_tools.manager import _baseline_reports_every
+    from src.eval_tools.plugins.base import parsed_to_run_result
+
+    def findings(conflicts: str):
+        log, code = volta_log({"memory-conflict freedom": conflicts})
+        return parsed_to_run_result("volta", judged_result(judge(read_log(log, code, ())), "k"), execution()).findings
+
+    baseline = findings(_READ_AFTER_WRITE)
+    assert baseline[0].metadata[BASELINE_PATTERN] == (
+        "VR1@WriteRead conflict at Shared # between `ds_write_b32` and `ds_read_b32`")
+    # The same conflict after the candidate changed the code before it: other
+    # lines and registers, another LDS offset.
+    moved = _READ_AFTER_WRITE.replace("line 348: ds_write_b32 v1, v2", "line 361: ds_write_b32 v7, v6").replace(
+        "line 352: ds_read_b32 v0, v0", "line 367: ds_read_b32 v6, v6").replace("addr: 256", "addr: 512")
+    assert findings(moved)[0].locations != baseline[0].locations
+    assert _baseline_reports_every(findings(moved), baseline)
+    # A second conflict of the pattern, which the baseline has once, is the candidate's own.
+    second = moved.replace("addr: 512", "addr: 768").replace("line 367", "line 380")
+    assert len(findings(moved + second)) == 2 and not _baseline_reports_every(findings(moved + second), baseline)
+    # So is a conflict between other instructions.
+    other = moved.replace("ds_read_b32 v6, v6", "ds_read_b64 v6, v6")
+    assert not _baseline_reports_every(findings(other), baseline)
+
+
 def test_witnesses_volta_did_not_list_leave_the_rule_unverified_and_the_listed_unexcusable():
     from src.eval_tools.contracts import BASELINE_EXCUSABLE
     from src.eval_tools.manager import _baseline_reports_every

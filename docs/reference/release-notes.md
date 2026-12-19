@@ -11,6 +11,24 @@ This topic summarizes the features available in each AgentKernelArena release. F
 
 ## Unreleased
 
+- The sanitizer gate no longer blocks a candidate for a hazard its task's
+  baseline has
+  ([Gate and signal roles](../how-to/use-evaluation-tools.md#gate-and-signal-roles)).
+  The comparison "does the baseline report the same finding" matched a
+  rocJITsu finding on its whole location, which names the workgroup the race
+  was first seen in. That differs between two runs of the same code, so on a
+  task whose baseline has a rocJITsu finding in a kernel of several
+  workgroups, every candidate was blocked, the unchanged baseline included
+  (found on `flydsl/attention/flash_attention_fwd/fp8_causal_gqa_h64_kv8_d128`).
+  The comparison now matches on the two instructions and their offsets. A
+  candidate that changed the kernel, so that the baseline's hazards lie at
+  other offsets, is matched by the hazard and the names of the instructions
+  involved, and may not have more findings of that pattern than the
+  baseline. This holds for rocJITsu, Waitcheck and Volta witnesses. A
+  finding of another kind or between other instructions blocks as before.
+  The tool images are rebuilt on first use (their label covers
+  `src/eval_tools`); the tools themselves are unchanged.
+
 - The Codex launcher asks for full access with two configuration overrides
   (`sandbox_mode="danger-full-access"`, `approval_policy="on-request"`) in place
   of `--dangerously-bypass-approvals-and-sandbox`. The flag also sets the

@@ -245,6 +245,92 @@ class EchoRuntime:
         return ExecutionRecord(command=invocation.command, returncode=0)
 
 
+def _race(site: str, pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read", *, where: str = "wg=(0,0,0)",
+          kernel: str = "k", kind: str = "vgpr-race") -> Finding:
+    """A race finding as the rocJITsu parser builds it: ``where`` is the part of the location a run decides."""
+    from src.eval_tools.contracts import BASELINE_PATTERN, BASELINE_SITE
+
+    metadata = {"kernel": kernel, BASELINE_SITE: f"vgpr,counter=lgkmcnt,site={site}"}
+    if pattern:
+        metadata[BASELINE_PATTERN] = pattern
+    return Finding(kind=kind, severity=FindingSeverity.ERROR, message="race", locations=(f"{where},site={site}",),
+                   metadata=metadata)
+
+
+def test_a_baseline_race_first_seen_in_another_workgroup_is_the_same_race():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c", where="wg=(10,0,0)"),
+                _race("mfma@0x2ef0<-read@0x2bd4", where="wg=(10,0,0)"))
+    # An unchanged candidate: the same two races, reported from another workgroup.
+    candidate = (_race("mfma@0x2db0<-read@0x2b6c", where="wg=(15,0,0)"),
+                 _race("mfma@0x2ef0<-read@0x2bd4", where="wg=(46,0,0)"))
+    assert [item.locations for item in candidate] != [item.locations for item in baseline]
+    assert _baseline_reports_every(candidate, baseline) and _moved_findings(candidate, baseline) == ()
+    # A site the baseline does not have, in a finding without a pattern, is a new race.
+    assert not _baseline_reports_every(candidate + (_race("mfma@0x3000<-read@0x2c00", None),), baseline)
+
+
+def test_a_candidate_whose_code_moved_is_matched_by_pattern_and_count():
+    from src.eval_tools.manager import _baseline_reports_every, _moved_findings
+
+    baseline = (_race("mfma@0x2db0<-read@0x2b6c"), _race("mfma@0x2ef0<-read@0x2bd4"))
+    # The same two hazards in a kernel laid out differently, and renamed.
+    moved = (_race("mfma@0x2d00<-read@0x2abc", kernel="renamed"), _race("mfma@0x2d90<-read@0x2af4", kernel="renamed"))
+    assert _moved_findings(moved, baseline) == moved
+    # One of them at its old place, the other moved.
+    assert _moved_findings((baseline[0], moved[1]), baseline) == (moved[1],)
+    # Fewer than the baseline: the candidate removed one.
+    assert _baseline_reports_every(moved[:1], baseline)
+    # More of the pattern than the baseline has: the candidate added one.
+    assert not _baseline_reports_every(moved + (_race("mfma@0x2e00<-read@0x2b00", kernel="renamed"),), baseline)
+    assert not _baseline_reports_every(baseline + moved[:1], baseline)
+    # The same report twice (two lanes of one site) is one finding of the pattern.
+    assert _baseline_reports_every(moved + (_race("mfma@0x2d00<-read@0x2abc", kernel="renamed", where="wg=(3,0,0)"),),
+                                   baseline)
+    # Another hazard between the same instructions, another kind of race, or
+    # other instructions: the baseline's findings do not cover it.
+    assert not _baseline_reports_every((_race("mfma@0x2d00<-read@0x2abc", "WAR vgpr lgkmcnt v_mfma<-ds_read"),), baseline)
+    assert not _baseline_reports_every((_race("mfma@0x2d00<-read@0x2abc", kind="lds-race"),), baseline)
+    assert not _baseline_reports_every((_race("read@0x2198<-load@0x1e08", "RAW vgpr lgkmcnt ds_read<-buffer_load lds"),),
+                                       baseline)
+    # A moved finding its tool marks as not naming its defect is never excused.
+    from src.eval_tools.contracts import BASELINE_EXCUSABLE
+    unnamed = replace(moved[0], metadata={**moved[0].metadata, BASELINE_EXCUSABLE: False})
+    assert not _baseline_reports_every((unnamed,), baseline)
+    # A baseline finding without a pattern covers only its own site.
+    assert not _baseline_reports_every(moved[:1], (_race("mfma@0x2db0<-read@0x2b6c", None),))
+
+
+@dataclass
+class MovedRacePlugin(RolePlugin):
+    """The baseline's race at one offset, the candidate's at another (its kernel was laid out differently)."""
+
+    pattern: str | None = "RAW vgpr lgkmcnt v_mfma<-ds_read"
+
+    def parse(self, context, execution):
+        site = "mfma@0x2db0<-read@0x2b6c" if execution.command[-1] == "baseline" else "mfma@0x2d00<-read@0x2abc"
+        return ToolRunResult(tool=self.name, execution=ExecutionStatus.COMPLETED, finding=FindingStatus.FOUND,
+                             findings=(_race(site, self.pattern),))
+
+
+@pytest.mark.parametrize("pattern,allowed", [("RAW vgpr lgkmcnt v_mfma<-ds_read", True), (None, False)])
+def test_the_baseline_check_records_findings_excused_by_pattern(tmp_path, pattern, allowed):
+    registry = ToolRegistry()
+    registry.register(MovedRacePlugin(pattern=pattern))
+    config = EvalToolsConfig.from_mapping({"evaluation_tools": {"policy": "gated", "enabled": ["page_fault_guard"]}})
+    report = EvalToolManager(registry, EchoRuntime()).evaluate(
+        workspace=tmp_path, task_config=v3_config(), config=config, gpu_arch="gfx950",
+        artifact_root=tmp_path / "reports")
+    result = report.evaluations[0].result
+    check = result.metadata["baseline_check"]
+    assert report.decision.allowed is allowed and bool(result.metadata.get(BASELINE_ALSO_FOUND)) is allowed
+    assert check.get("excused_by_pattern") == (1 if allowed else None)
+    assert check["findings"][0].get("pattern") == pattern
+    if allowed:
+        assert check["excused"][0]["locations"] == ["wg=(0,0,0),site=mfma@0x2d00<-read@0x2abc"]
+
+
 @pytest.mark.parametrize("found_for,baseline_kind,allowed,shared", [
     (("candidate",), "fault", False, False),
     (("candidate", "baseline"), "fault", True, True),

@@ -523,6 +523,16 @@ class ExecutionRecord:
 # A finding metadata key: ``False`` when the finding's location does not name
 # its defect, so no baseline finding excuses it.
 BASELINE_EXCUSABLE = "baseline_excusable"
+# Finding metadata keys for the baseline comparison. ``BASELINE_SITE``: where
+# the defect is in the code, for a tool whose location also carries what
+# differs between two runs of the same code (the workgroup a race was first
+# seen in); the comparison then matches on it instead of the location.
+# ``BASELINE_PATTERN``: what the defect is without where it is (its hazard and
+# the instructions involved, without operands or offsets), for a finding that
+# names its instructions; it matches a baseline finding of the same kind and
+# pattern when the code moved.
+BASELINE_SITE = "baseline_site"
+BASELINE_PATTERN = "baseline_pattern"
 
 
 @dataclass(frozen=True)
@@ -831,6 +841,8 @@ class ToolPlugin(Protocol):
 __all__ = [
     "ArtifactKind",
     "BASELINE_EXCUSABLE",
+    "BASELINE_PATTERN",
+    "BASELINE_SITE",
     "CapabilityCheck",
     "CapabilityState",
     "EvaluationPlan",

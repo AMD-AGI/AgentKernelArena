@@ -11,7 +11,7 @@ import json
 import re
 from typing import Iterable, Optional, Sequence
 
-from ..contracts import BASELINE_EXCUSABLE
+from ..contracts import BASELINE_EXCUSABLE, BASELINE_PATTERN, BASELINE_SITE
 from .base import FINDING, INCONCLUSIVE, PASS, TOOL_ERROR, FindingRecord, ParseResult
 
 
@@ -127,6 +127,26 @@ _CONFLICT_WAVE_RE = re.compile(r"Conflict:[^\n]*?\bwave (\d+)")
 _LOADED_RE = re.compile(r"^AKA_REPLAY_LOADED base=0x([0-9a-fA-F]+) size=0x([0-9a-fA-F]+) delta=(-?\d+)\s*$", re.M)
 
 
+def instruction_name(text: object) -> str:
+    """What an instruction does, without its operands: the mnemonic, and ``lds`` for a load into LDS.
+
+    ``""`` for a missing or unknown (``?``) instruction. Two instructions of
+    one name at other offsets, with other registers, are the same step of a
+    kernel that was laid out differently.
+    """
+    words = str(text or "").replace(",", " ").split()
+    if not words or words[0] == "?":
+        return ""
+    return words[0] + (" lds" if len(words) > 1 and words[-1] == "lds" else "")
+
+
+def _race_pattern(site: str) -> str:
+    """The two instructions of a race site (``consumer@offset<-producer@offset``) by name, or ``""``."""
+    current, arrow, conflict = site.partition("<-")
+    names = [instruction_name(part.rpartition("@")[0]) for part in (current, conflict)]
+    return f"{names[0]}<-{names[1]}" if arrow and all(names) else ""
+
+
 def _loaded_code_objects(text: str) -> tuple[tuple[int, int, int], ...]:
     """(start, end, delta) of each code object the replay launcher found loaded."""
     return tuple((int(base, 16), int(base, 16) + int(size, 16), int(delta))
@@ -227,9 +247,9 @@ def parse_rocjitsu(
         site = _race_site(fields, raw, loaded)
         # The wave on the other side of the race, when the report names it.
         against = (found.group(1) if (found := _CONFLICT_WAVE_RE.search(raw)) is not None else None)
-        # The identity the baseline comparison matches on: the workgroup, wave and lane, the byte or
-        # register (and the wait counter of a register hazard), and the site of
-        # the two accesses as offsets into their code object.
+        # Where the report saw the race: the workgroup, wave and lane, the byte
+        # or register (and the wait counter of a register hazard), and the site
+        # of the two accesses as offsets into their code object.
         location = (f"wg=({fields.get('wg', '?')}),wave={fields.get('wave', '?')},lane={fields.get('lane', '?')},"
                     f"{memory.lower()}={fields.get('reg', '?')}"
                     + (f",counter={fields['counter']}" if fields.get("counter") else "")
@@ -264,10 +284,25 @@ def parse_rocjitsu(
                     "counter": fields.get("counter"),
                     "required_wait": fields.get("required_wait"),
                     "dispatch": fields.get("dispatch"),
+                    "against_wave": against,
                     # Without both accesses' sites, a baseline race on the same
                     # byte and lane could come from other instructions (another
                     # write racing with the same read): it excuses nothing.
-                    **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site else {}),
+                    **({BASELINE_EXCUSABLE: False} if site == "?" or "<-" not in site else {
+                        # The baseline comparison matches on the two accesses'
+                        # instructions and offsets (and the kind of memory and
+                        # wait counter). rocJITsu reports a race once, in the
+                        # workgroup, wave and lane that reached it first, and
+                        # which one that is differs from run to run of one
+                        # code object: they are not part of the defect.
+                        BASELINE_SITE: memory.lower() + (f",counter={fields['counter']}" if fields.get("counter")
+                                                         else "") + f",site={site}",
+                        # The same hazard between the same instructions, for a
+                        # candidate whose code lies at other offsets.
+                        **({BASELINE_PATTERN: " ".join(part for part in (
+                            hazard.group(1) if hazard else "", memory.lower(), fields.get("counter") or "",
+                            _race_pattern(site)) if part)} if _race_pattern(site) else {}),
+                    }),
                 },
             )
         )
@@ -436,6 +471,15 @@ def _json_payloads(text: str, prefix: str) -> list[object]:
     return payloads
 
 
+def _waitcheck_pattern(item: dict) -> dict[str, str]:
+    """``BASELINE_PATTERN`` of a diagnostic that names the instruction and the one whose result it uses."""
+    names = [instruction_name(item.get(key)) for key in ("instruction", "producer_instruction")]
+    if not all(names):
+        return {}
+    counter = item.get("counter")
+    return {BASELINE_PATTERN: (f"counter {counter} " if counter is not None else "") + f"{names[0]}<-{names[1]}"}
+
+
 def parse_waitcheck(
     stdout: str,
     stderr: str,
@@ -575,9 +619,11 @@ def parse_waitcheck(
                 ),
                 raw=json.dumps(item, sort_keys=True),
                 metadata={
-                    key: value
-                    for key, value in item.items()
-                    if key not in {"message", "kernel_name"}
+                    **{key: value for key, value in item.items()
+                       if key not in {"message", "kernel_name", BASELINE_PATTERN, BASELINE_SITE}},
+                    # The same missing wait between the same instructions, for
+                    # a candidate whose code lies at other offsets.
+                    **_waitcheck_pattern(item),
                 },
             )
         )

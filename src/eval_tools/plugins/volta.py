@@ -43,6 +43,7 @@ from ..adapters.aka_v3_capsules import launch_code_object_sha256
 from ..adapters.replay_capsule import CapsuleValidationError, ReplayCapsule
 from ..contracts import (
     BASELINE_EXCUSABLE,
+    BASELINE_PATTERN,
     CapabilityCheck,
     CapabilityState,
     ToolCapability,
@@ -64,6 +65,7 @@ from .base import (
     ready_check,
     sidecar_path,
 )
+from .parsers import instruction_name
 
 ARRAY_ALIGNMENT = 1 << 32
 _CHECK = re.compile(r"^  (\S.*?) \([^()\n]*\)\s+(PASS|FAIL|UNKNOWN)\n((?: {6}.*\n)*)", re.MULTILINE)
@@ -428,17 +430,46 @@ def _with_kernel_lines(verdicts: tuple[Verdict, ...], start: int) -> tuple[Verdi
                  if item.site else item for item in verdicts)
 
 
+_WITNESS_INSTRUCTION = re.compile(r"`(?:line [+-]?\d+: )?([^`]*)`")
+_WITNESS_THREAD = re.compile(r" \((?:t\d+|async op \d+|generation \d+)\)")
+_WITNESS_NUMBER = re.compile(r"\b(?:a\d+\+)?(?:0x[0-9a-fA-F?]+|\d+)\b")
+
+
+def finding_pattern(location: str) -> str:
+    """What a witness shows without where: its rule and conflict, and each instruction by name.
+
+    ``""`` for a location that names no instruction (the position a run
+    stopped at): only the same position matches it. Line numbers, operands,
+    addresses, offsets and the threads behind the accesses are left out, so a
+    candidate whose kernel was laid out differently has the same pattern for
+    the same conflict between the same instructions.
+    """
+    rule, at, witness = location.partition("@")
+    pieces = _WITNESS_INSTRUCTION.split(witness)   # text, instruction, text, instruction, ..., text
+    names = [instruction_name(piece) for piece in pieces[1::2]]
+    # A location cut inside an instruction names it only in part.
+    if not at or not names or not all(names) or location.count("`") % 2:
+        return ""
+    texts = [_WITNESS_NUMBER.sub("#", _WITNESS_THREAD.sub("", piece)) for piece in pieces[::2]]
+    return rule + at + "".join(text + (f"`{names[index]}`" if index < len(names) else "")
+                               for index, text in enumerate(texts))
+
+
 def judged_result(verdicts: tuple[Verdict, ...], kernel: str) -> ParseResult:
     # The baseline comparison matches on kind, kernel and location, so the
     # location names the defect, not just its rule: a baseline defect must not
-    # excuse a different one of the same rule in the candidate.
+    # excuse a different one of the same rule in the candidate. Where the
+    # candidate's code moved it matches on the pattern: the same conflict
+    # between the same instructions.
     rejected = [item for item in verdicts if item.status == "rejected"]
     if rejected:
         findings = tuple(
             FindingRecord(kind=f"volta-{item.rule}", message=f"Volta VR{item.number} {item.rule}: {item.detail}"[:2000],
                           kernel=kernel, location=finding_location(item),
                           metadata={"rule": f"VR{item.number}", "detail": item.detail[:2000],
-                                    **({} if item.excusable else {BASELINE_EXCUSABLE: False})})
+                                    **({} if item.excusable else {BASELINE_EXCUSABLE: False}),
+                                    **({BASELINE_PATTERN: pattern}
+                                       if (pattern := finding_pattern(finding_location(item))) else {})})
             for item in rejected)
         return ParseResult(FINDING, findings, "volta_rejected", attested=True)
     unchecked = [item for item in verdicts if item.status == "unchecked"]
@@ -775,6 +806,7 @@ class VoltaPlugin:
         return parsed_to_run_result(self.name, result, execution, metadata=metadata)
 
 
-__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "judge", "judged_result",
+__all__ = ["VoltaLog", "VoltaLogError", "VoltaPlugin", "Verdict", "finding_location", "finding_pattern", "judge",
+           "judged_result",
            "kernel_line", "read_log",
            "volta_engine"]
