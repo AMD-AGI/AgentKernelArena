@@ -1,0 +1,130 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the Qwen3-Coder-480B-A35B attention block (Transformers Qwen3MoeAttention,
+  training: no cache, no padding, dropout 0) in bfloat16, per sequence of seq_len tokens. The forward is that of
+  gqa_attention_block_qk_norm: q = hidden_states @ q_proj_weight^T (96 heads of 128), k = hidden_states @
+  k_proj_weight^T and v = hidden_states @ v_proj_weight^T (8 heads of 128); every q and k head is RMS-normalized over
+  its 128 channels (epsilon) and scaled by q_norm_weight or k_norm_weight; then the rotary embedding x * cos +
+  rotate_half(x) * sin, where rotate_half(x) = [-x[64:], x[:64]], with the model's tables (positions 0 .. seq_len - 1,
+  theta 1e7; the two halves of each row are equal); causal softmax attention with scale 1/sqrt(128), query head h
+  reading key/value head h // 12; out = attention @ o_proj_weight^T [batch, seq_len, 6144]. Given grad_out [batch,
+  seq_len, 6144], the outputs are the gradients of out . grad_out with respect to hidden_states and the six parameters,
+  each bfloat16 in its tensor's shape (the rotary tables and epsilon get none). Nothing the forward saved is given: an
+  implementation recomputes what it needs.
+operator: {name: gqa_attention_block_qk_norm_backward, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 8, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 6144, description: Model width.}
+    num_attention_heads: {kind: const, value: 96, description: Query heads.}
+    num_key_value_heads: {kind: const, value: 8, description: Key/value heads (12 query heads read each).}
+    head_dim: {kind: const, value: 128, description: Channels per head.}
+  derived_axes:
+    q_size: num_attention_heads * head_dim
+    kv_size: num_key_value_heads * head_dim
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's rotary cosine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's rotary sine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    q_proj_weight:
+      kind: tensor
+      shape: [q_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_weight:
+      kind: tensor
+      shape: [hidden_size, q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    q_norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    epsilon: {kind: scalar, dtype: float32, default: 1.0e-6, description: RMS-norm epsilon (rms_norm_eps).}
+    grad_out:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: >-
+        Gradient of the loss with respect to the block's output. In a case whose id ends with _hardtail, the batch's
+        last 16 tokens (the last sequence's) carry 64 times the gradient (README.md, Inputs).
+      distribution: {kind: generator}
+  outputs:
+    grad_hidden_states: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+    grad_q_proj_weight: {shape: [q_size, hidden_size], dtype: bfloat16}
+    grad_k_proj_weight: {shape: [kv_size, hidden_size], dtype: bfloat16}
+    grad_v_proj_weight: {shape: [kv_size, hidden_size], dtype: bfloat16}
+    grad_o_proj_weight: {shape: [hidden_size, q_size], dtype: bfloat16}
+    grad_q_norm_weight: {shape: [head_dim], dtype: bfloat16}
+    grad_k_norm_weight: {shape: [head_dim], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_moe/modeling_qwen3_moe.py
+    license: Apache-2.0
+    modifications: >-
+      Qwen3MoeAttention.forward (lines 152-191; the class: lines 121-191) on its training path (no cache, no attention
+      mask, dropout 0, the default "sdpa" attention implementation) as a function of the input, the rotary tables and
+      the module's parameters, with the Qwen3-Coder-480B-A35B configuration as constants, and the helpers it calls:
+      rotate_half (lines 51-55), apply_rotary_pos_emb (58-81), Qwen3MoeRMSNorm.forward (295-300) as a function, and
+      sdpa_attention_forward of src/transformers/integrations/sdpa_attention.py (lines 94-197) on its path for this call
+      (GQA inside scaled_dot_product_attention, causal for more than one query; the unreached mask, position-bias, NPU
+      and cache branches dropped). nn.Linear calls are F.linear; the [seq_len, head_dim] tables get the leading batch
+      axis of 1 that Qwen3MoeModel passes. run() makes the input and the q, k and v projection and norm parameters
+      autograd leaves, takes the backward with torch.autograd.grad through that forward up to the output projection's
+      input, writes the output projection's weight gradient and input gradient as F.linear's backward computes them
+      (without the forward output, which no gradient reads), and copies the seven gradients into the preallocated
+      outputs.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 31}
+  grad_q_proj_weight: {bound: sqnr, min_db: 31}
+  grad_k_proj_weight: {bound: sqnr, min_db: 30.5}
+  grad_v_proj_weight: {bound: sqnr, min_db: 34}
+  grad_o_proj_weight: {bound: sqnr, min_db: 34}
+  grad_q_norm_weight: {bound: sqnr, min_db: 29.5}
+  grad_k_norm_weight: {bound: sqnr, min_db: 29.5}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
