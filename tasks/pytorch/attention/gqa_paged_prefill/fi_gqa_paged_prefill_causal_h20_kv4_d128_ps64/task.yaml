@@ -1,0 +1,178 @@
+schema_version: 3
+description: 'Batched Grouped Query Attention prefill with a paged KV cache (page_size=64). Causal mask is applied.
+  Captured from Qwen3 14B at TP=2. 20 q-heads, 4 kv-heads per device, head_dim=128. Sequence b has the query rows
+  qo_indptr[b]:qo_indptr[b+1] and kv_len[b] keys: the tokens of pages kv_indices[kv_indptr[b]:kv_indptr[b+1]], every
+  page full except the last, which holds kv_last_page_len[b] tokens (1 to page_size). qo_indptr and kv_indptr start
+  at 0 and end at total_q and num_kv_indices. Row i of the sequence sees key j when j < i + 1 + kv_len[b] - q_len[b]
+  (causal, aligned to the last key); every sequence with queries has at least as many keys as queries, so every row
+  sees at least one key. Query head h uses KV head h // (num_qo_heads // num_kv_heads), output = softmax(sm_scale *
+  q . K^T) . V, computed in float32 with the output rounded to bfloat16; lse is the base-2 log-sum-exp of the scaled
+  logits. Every scaled logit sm_scale * q . k of a row against a key of its sequence lies within +-2.35e38, where lse
+  is finite in float32 (inputs.py refuses draws past it); in n5_q12_k4_p16000, n7_q5_k391_p17920 and n2_q4_k1_p16000
+  inputs.py chooses the page ids (EDGE) so that some rows see one key whose logit is at most -2.2e38 in some head
+  and, in the first two, others a largest logit of at least 2.2e38 in some head, and in n3_q130_k4_p16000 so that
+  a row sees one key whose logit is at most -1.1e38 in some head and the two largest q . k of every row of its
+  first sequence differ by at least 1e-3 in every head, and in n8_q6_k2632_p3200 and n8_q144_k2633_p3200 so that
+  the last key of each sequence ending one key past 12288 to 65536 keys, alone on its page, gives the sequence''s
+  last row a logit of at least 2.5 in some head. max_qo_len and max_kv_len are not in the FlashInfer definition:
+  they are the batch''s largest query and KV lengths, given on the host as flash-attn''s varlen API (max_seqlen_q,
+  max_seqlen_k) and FlashInfer''s plan() have them.'
+operator:
+  name: gqa_paged_prefill
+  category: attention
+interface:
+  axes:
+    num_qo_heads:
+      kind: const
+      value: 20
+    num_kv_heads:
+      kind: const
+      value: 4
+    head_dim:
+      kind: const
+      value: 128
+    page_size:
+      kind: const
+      value: 64
+    len_indptr:
+      kind: var
+      min: 2
+      max: 64
+    total_q:
+      kind: var
+      min: 1
+      max: 12658
+    num_kv_indices:
+      kind: var
+      min: 1
+      max: 12658
+    num_pages:
+      kind: var
+      min: 1
+      max: 17920
+  inputs:
+    q:
+      kind: tensor
+      shape:
+      - total_q
+      - num_qo_heads
+      - head_dim
+      dtype: bfloat16
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    k_cache:
+      kind: tensor
+      shape:
+      - num_pages
+      - page_size
+      - num_kv_heads
+      - head_dim
+      dtype: bfloat16
+      role: state
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    v_cache:
+      kind: tensor
+      shape:
+      - num_pages
+      - page_size
+      - num_kv_heads
+      - head_dim
+      dtype: bfloat16
+      role: state
+      distribution:
+        kind: generator
+      description: 'Standard normal rounded to bfloat16, drawn by inputs.py with the built-in normal''s calls; values
+        the sampler returns as exactly 0 are redrawn after every other draw, so v_cache has no exact zeros.'
+    qo_indptr:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+      description: 'With kv_indptr and kv_last_page_len, from inputs.py: the recorded tables of a published case,
+        the listed tables of an added case (keyed by case ID), and otherwise len_indptr - 1 equal sequences of
+        max_qo_len queries and max_kv_len keys, which needs total_q = (len_indptr - 1) x max_qo_len,
+        num_kv_indices = (len_indptr - 1) x ceil(max_kv_len / 64) and max_kv_len >= max_qo_len.'
+    kv_indptr:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+    kv_indices:
+      kind: tensor
+      shape:
+      - num_kv_indices
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+    kv_last_page_len:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: metadata
+      distribution:
+        kind: generator
+    sm_scale:
+      kind: scalar
+      dtype: float32
+      default: 0.0883883461356163
+    max_qo_len:
+      kind: scalar
+      dtype: int32
+      default: 1
+    max_kv_len:
+      kind: scalar
+      dtype: int32
+      default: 1
+  outputs:
+    output:
+      shape:
+      - total_q
+      - num_qo_heads
+      - head_dim
+      dtype: bfloat16
+    lse:
+      shape:
+      - total_q
+      - num_qo_heads
+      dtype: float32
+  generator:
+    file: inputs.py
+    symbol: make_inputs
+reference:
+  file: reference.py
+  symbol: reference
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: flashinfer-ai/flashinfer-trace
+    revision: da915083d4c7c5e61aa3005e3d17ae488e0fc71c
+    path: definitions/gqa_paged/gqa_paged_prefill_causal_h20_kv4_d128_ps64.json
+    license: Apache-2.0
+    modifications: 'The definition''s reference rewritten without its per-sequence host loop, so a graph can capture
+      it: the same float32 logits, causal mask and softmax over tiles of one sequence''s query rows, each against
+      that sequence''s keys padded to max_kv_len, written into the outputs. Without a sequence or a key (max_kv_len
+      0) it writes every row output 0 and lse -inf, as the definition leaves them.'
+compare:
+  output:
+    bound: baseline_relative
+  lse:
+    bound: sqnr
+    min_db: 110
+workloads: workloads.json
+platform_support:
+  required_arch:
+  - gfx950
