@@ -1,0 +1,105 @@
+schema_version: 3
+description: >-
+  Forward of the Qwen3-32B attention block (Transformers Qwen3Attention, training: no cache, no padding, dropout 0)
+  in bfloat16, per sequence of seq_len tokens. q = hidden_states @ q_proj_weight^T (64 heads of 128), k =
+  hidden_states @ k_proj_weight^T and v = hidden_states @ v_proj_weight^T (8 heads of 128); every q and k head is
+  RMS-normalized over its 128 channels (epsilon) and scaled by q_norm_weight or k_norm_weight; then the rotary
+  embedding x * cos + rotate_half(x) * sin, where rotate_half(x) = [-x[64:], x[:64]], with the model's tables (positions
+  0 .. seq_len - 1, theta 1e6; the two halves of each row are equal); causal softmax attention with scale 1/sqrt(128),
+  query head h reading key/value head h // 8; out = attention @ o_proj_weight^T, bfloat16 [batch, seq_len, 5120].
+operator: {name: gqa_attention_block_qk_norm, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 4, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 1, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 5120, description: Model width.}
+    num_attention_heads: {kind: const, value: 64, description: Query heads.}
+    num_key_value_heads: {kind: const, value: 8, description: Key/value heads (8 query heads read each).}
+    head_dim: {kind: const, value: 128, description: Channels per head.}
+  derived_axes:
+    q_size: num_attention_heads * head_dim
+    kv_size: num_key_value_heads * head_dim
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: >-
+        The input RMS norm's output; the first token of every sequence is an attention sink, except in cases whose id
+        ends in _nosink, where it is an ordinary token.
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's rotary cosine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's rotary sine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    q_proj_weight:
+      kind: tensor
+      shape: [q_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_weight:
+      kind: tensor
+      shape: [hidden_size, q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    q_norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    epsilon: {kind: scalar, dtype: float32, default: 1.0e-6, description: 'RMS-norm epsilon (rms_norm_eps); the cases use 1e-6, 0.25, 1.0 and 2.0.'}
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3/modeling_qwen3.py
+    license: Apache-2.0
+    modifications: >-
+      Qwen3Attention.forward (lines 233-273) on its training path (no cache, no attention mask, dropout 0, the default
+      "sdpa" attention implementation) as a function of the input, the rotary tables and the module's parameters, with
+      the Qwen3-32B configuration as constants, and the helpers it calls: rotate_half (lines 132-136),
+      apply_rotary_pos_emb (139-162), Qwen3RMSNorm.forward (59-64) as a function, and sdpa_attention_forward of
+      src/transformers/integrations/sdpa_attention.py (lines 94-197) on its path for this call (GQA inside
+      scaled_dot_product_attention, causal for more than one query; the unreached mask, position-bias, NPU and cache
+      branches dropped). nn.Linear calls are F.linear; the [seq_len, head_dim] tables get the leading batch axis of 1
+      that Qwen3Model passes. run() writes the result into the preallocated output.
+compare:
+  out: {bound: sqnr, min_db: 31.8}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
