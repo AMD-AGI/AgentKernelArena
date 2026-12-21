@@ -1,0 +1,77 @@
+schema_version: 3
+description: >-
+  Backward pass of the bfloat16 RMSNorm y = x * rsigma * gamma of the Gemma 4 31B text model's decoder layers
+  (Gemma4RMSNorm, hidden size 5376) in a training step, rsigma = (mean(x^2) + 1e-6)^(-1/2) per token, given the
+  forward's per-token rsigma and the output gradient dy. dx = dy * rsigma * gamma - rsigma^3 * x * mean(dy * x * gamma)
+  over the hidden axis, rounded to bfloat16; dgamma = sum over tokens of dy * x * rsigma, in float32. The module keeps
+  every step in float32, so dx is rounded once.
+operator:
+  name: rms_norm_backward
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5376, description: Normalized width (the model's hidden size).}
+  inputs:
+    dy:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    gamma:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    rsigma:
+      kind: tensor
+      shape: [n_tokens]
+      dtype: float32
+      distribution: {kind: generator}
+  outputs:
+    dx: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    dgamma: {shape: [hidden_size], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path: >-
+      aiter/ops/triton/_triton_kernels/normalization/rmsnorm.py (_rmsnorm_bwd_triton, _rmsnorm_bwd_dg_reduce_triton);
+      aiter/ops/triton/normalization/rmsnorm.py (_rmsnorm_backward)
+    license: MIT
+    modifications: >-
+      The two kernels are unchanged. The launcher _rmsnorm_backward is reduced to this scenario (contiguous inputs, the
+      non-blocked path, the helper functions num_programs, block_size, use_blocked and dg_tmp_rows inlined, the device
+      CU count read from the torch device properties) and rewritten as run() writing into the preallocated outputs,
+      dgamma in float32 as the interface declares it (upstream allocates dgamma like gamma, in bfloat16 here, so its
+      reduction kernel rounds the float32 sum to bfloat16); the per-program partial-dgamma scratch is allocated inside
+      run().
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma4/modeling_gemma4.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of Gemma4RMSNorm._norm (lines 214-217) and forward (lines 219-223), with_scale true, written out in
+      the order and at the rounding points of the module's autograd graph, with the given rsigma in place of the
+      forward's torch.pow(mean_squared, -0.5) (pow's backward factor mean_squared^(-3/2) taken as rsigma^3) and without
+      recomputing the forward output; dgamma, which the module sums in float32 and returns in bfloat16, is kept in
+      float32 (the interface's float32 dgamma).
+compare:
+  dx: {bound: baseline_relative}
+  dgamma: {bound: sqnr, min_db: 102}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
