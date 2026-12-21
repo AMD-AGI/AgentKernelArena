@@ -1,0 +1,67 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the bfloat16 RMSNorm of Gemma 3 27B (Gemma3RMSNorm, hidden size 5376) in a
+  training step, out = (1 + weight) * x * rsigma with rsigma = rsqrt(mean(x^2) + 1e-6) per token, given the output
+  gradient grad_out. With s = 1 + weight and x_hat = x * rsigma: grad_x = rsigma * (grad_out * s - x_hat *
+  mean(grad_out * s * x_hat)) over the hidden axis, rounded to bfloat16; grad_weight = sum over tokens of grad_out *
+  x_hat, rounded to bfloat16, the weight's dtype. The module forms 1 + weight and x_hat in float32. The epsilon is
+  fixed at 1e-6 (the model's rms_norm_eps); rsigma is not an input.
+operator:
+  name: rms_norm_offset_weight_backward
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5376, description: Normalized width (the model's hidden size).}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        The forward's input: stratified per-token scales, per-channel scales and means (8 channels of one sign) and
+        massive activations.
+    weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        The stored norm weight; the module scales by 1 + weight. The generator draws the scale 1 + weight with a
+        log-normal spread and near-zero, negative and large channels.
+    grad_out:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        The output gradient at a token-mean (2^-20) or token-sum (2^-8) loss's magnitude by a fair coin per draw, with
+        per-token scales (the largest on the last 256 tokens), rows with a component along x_hat, rows 2^-20 smaller
+        and zero rows (none of either among the last 256 tokens).
+  outputs:
+    grad_x: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma3/modeling_gemma3.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of Gemma3RMSNorm._norm and forward (lines 142-143 and 145-150 of the class at lines 136-153)
+      written out in the order and at the rounding points of the module's autograd graph, with the eps of the Gemma 3
+      27B config (rms_norm_eps 1e-6, Gemma3TextConfig's default, which the config.json does not override) as a
+      constant. The rsigma and normalized input the backward reads are recomputed from x; the forward output is not
+      computed. Both gradients are written into the preallocated outputs.
+compare:
+  grad_x: {bound: baseline_relative}
+  grad_weight: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
