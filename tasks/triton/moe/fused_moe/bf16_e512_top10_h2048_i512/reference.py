@@ -1,0 +1,21 @@
+"""Qwen3-Next-80B-A3B's routed experts in float64: Qwen3NextExperts.forward of the pinned Transformers file, per
+expert."""
+import torch
+import torch.nn.functional as F
+
+
+def reference(*, hidden_states, w13, w2, topk_weights, topk_ids):
+    num_experts = w13.shape[0]
+    final_hidden_states = torch.zeros(hidden_states.shape, dtype=torch.float64, device=hidden_states.device)
+    weights = topk_weights.double()
+    for expert in range(num_experts):
+        token_idx, top_k_pos = torch.where(topk_ids == expert)
+        if token_idx.numel() == 0:
+            continue
+        current_state = hidden_states[token_idx].double()
+        gate, up = F.linear(current_state, w13[expert].double()).chunk(2, dim=-1)
+        current_hidden_states = F.silu(gate) * up
+        current_hidden_states = F.linear(current_hidden_states, w2[expert].double())
+        current_hidden_states = current_hidden_states * weights[token_idx, top_k_pos, None]
+        final_hidden_states.index_add_(0, token_idx, current_hidden_states)
+    return final_hidden_states
