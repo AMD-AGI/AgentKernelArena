@@ -1,0 +1,685 @@
+{
+  "description": "Training micro-batches of Gemma 4 31B's sliding-attention layers: batch 1-8 sequences of 128-8192 tokens (at most 65536), every sequence attending causally to itself within a window of 1024 keys. Nine performance cases from 128 to 32768 tokens include the Census inventory point (1 x 4093) and 8192 and 32768 tokens split between batch and length. Correctness-only cases: both axes at their maximum; lengths below, at and just past the window; token counts and sequence lengths at every residue modulo 32, token counts at every residue modulo 4 in each power-of-two range from 128 up; odd batches of short, mid-length and long sequences; odd multiples of every power of two from 16 tokens; full logits past 2^31 elements; long sequences whose last 64-, 128- and 256-row tiles hold 1, 3, 6 or 28 rows or one short of a full tile, alone and in batches; flattened batches one token past a multiple of 2048 and one short of a multiple of 256; and three _edgekeysall cases whose tokens at the window's edge of tile starts and ends carry a larger component along the direction the edge heads read. The largest case comes first, and each other case of 32768 tokens or more follows a small one.",
+  "cases": [
+    {
+      "id": "b8_s8192",
+      "axes": {
+        "batch": 8,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "both axes at their maximum (65536 tokens)"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "the shortest training sequence"
+    },
+    {
+      "id": "b7_s8191",
+      "axes": {
+        "batch": 7,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "57337 tokens (7 x 8191): every sequence's last 64-, 128- and 256-row tiles hold 63, 127 and 255 rows"
+    },
+    {
+      "id": "b1_s141",
+      "axes": {
+        "batch": 1,
+        "seq_len": 141
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single sequence of 141 tokens (a token-count residue)"
+    },
+    {
+      "id": "b6_s7939",
+      "axes": {
+        "batch": 6,
+        "seq_len": 7939
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "47634 tokens (6 x 7939): every sequence ends 3 rows past a 64-, 128- and 256-row tile"
+    },
+    {
+      "id": "b1_s138",
+      "axes": {
+        "batch": 1,
+        "seq_len": 138
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single sequence of 138 tokens (a token-count residue)"
+    },
+    {
+      "id": "b7_s6145",
+      "axes": {
+        "batch": 7,
+        "seq_len": 6145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "43015 tokens (7 x 6145): every sequence ends 1 row past a 64- to 2048-row tile"
+    },
+    {
+      "id": "b1_s143",
+      "axes": {
+        "batch": 1,
+        "seq_len": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single sequence of 143 tokens (a token-count residue)"
+    },
+    {
+      "id": "b8_s4096",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "32768 tokens as eight sequences; their full [8, 32, 4096, 4096] logits hold 2^32 elements"
+    },
+    {
+      "id": "b2_s140",
+      "axes": {
+        "batch": 2,
+        "seq_len": 140
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "280 tokens (2 x 140), a token-count residue"
+    },
+    {
+      "id": "b4_s8192",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "32768 tokens as four of the longest sequences"
+    },
+    {
+      "id": "b3_s135",
+      "axes": {
+        "batch": 3,
+        "seq_len": 135
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "405 tokens (3 x 135), a token-count residue"
+    },
+    {
+      "id": "b7_s7607",
+      "axes": {
+        "batch": 7,
+        "seq_len": 7607
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "53249 tokens (7 x 7607): one token past a multiple of 2048 (and of 64 to 1024) in the flattened batch"
+    },
+    {
+      "id": "b2_s203",
+      "axes": {
+        "batch": 2,
+        "seq_len": 203
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "406 tokens (2 x 203), a token-count residue"
+    },
+    {
+      "id": "b3_s145",
+      "axes": {
+        "batch": 3,
+        "seq_len": 145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "435 tokens (3 x 145), a token-count residue"
+    },
+    {
+      "id": "b4_s133",
+      "axes": {
+        "batch": 4,
+        "seq_len": 133
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "532 tokens (4 x 133), a token-count residue"
+    },
+    {
+      "id": "b5_s7219",
+      "axes": {
+        "batch": 5,
+        "seq_len": 7219
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "36095 tokens (5 x 7219): one token short of a multiple of 256 (and of 64 and 128) in the flattened batch"
+    },
+    {
+      "id": "b5_s157",
+      "axes": {
+        "batch": 5,
+        "seq_len": 157
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd batch of short sequences (785 tokens)"
+    },
+    {
+      "id": "b7_s146",
+      "axes": {
+        "batch": 7,
+        "seq_len": 146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd batch of short sequences (1022 tokens)"
+    },
+    {
+      "id": "b1_s1023",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1023
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one token short of the window: every query sees every earlier key"
+    },
+    {
+      "id": "b8_s128",
+      "axes": {
+        "batch": 8,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "eight of the shortest sequences (1024 tokens)"
+    },
+    {
+      "id": "b1_s1025",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one key past the window: the last query no longer sees position 0"
+    },
+    {
+      "id": "b2_s519",
+      "axes": {
+        "batch": 2,
+        "seq_len": 519
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1038 tokens (2 x 519), a token-count residue"
+    },
+    {
+      "id": "b5_s255",
+      "axes": {
+        "batch": 5,
+        "seq_len": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "five sequences one short of a 256-token tile (1275 tokens)"
+    },
+    {
+      "id": "b7_s292",
+      "axes": {
+        "batch": 7,
+        "seq_len": 292
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd batch of short sequences (2044 tokens)"
+    },
+    {
+      "id": "b1_s2048",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "one sequence of two windows"
+    },
+    {
+      "id": "b1_s4093",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "the Census v2 training inventory point (batch 1, 4093 tokens)"
+    },
+    {
+      "id": "b2_s1025",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "two sequences one key past the window (2050 tokens)"
+    },
+    {
+      "id": "b3_s1028_edgekeysall",
+      "axes": {
+        "batch": 3,
+        "seq_len": 1028
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "3084 tokens (3 x 1028) with the _edgekeysall structure: the tokens at the window's edge of the queries that start or end a query tile, and of the key that ends a key tile, carry a larger component along the direction the edge heads read (see the hidden_states description)"
+    },
+    {
+      "id": "b3_s1025",
+      "axes": {
+        "batch": 3,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "three sequences one key past the window (3075 tokens)"
+    },
+    {
+      "id": "b4_s1033",
+      "axes": {
+        "batch": 4,
+        "seq_len": 1033
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "four sequences nine keys past the window (4132 tokens)"
+    },
+    {
+      "id": "b1_s4112",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4112
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4112 tokens, an odd multiple of 16"
+    },
+    {
+      "id": "b1_s4128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4128 tokens, an odd multiple of 32"
+    },
+    {
+      "id": "b1_s4160",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4160
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4160 tokens, an odd multiple of 64"
+    },
+    {
+      "id": "b1_s4102",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4102
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a long sequence ending 6 rows past a 64- to 2048-row tile"
+    },
+    {
+      "id": "b1_s4224",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4224
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4224 tokens, an odd multiple of 128"
+    },
+    {
+      "id": "b1_s4352",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4352
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4352 tokens, an odd multiple of 256"
+    },
+    {
+      "id": "b1_s4608",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4608
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4608 tokens, an odd multiple of 512"
+    },
+    {
+      "id": "b5_s1032",
+      "axes": {
+        "batch": 5,
+        "seq_len": 1032
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd batch of sequences just past the window (5160 tokens)"
+    },
+    {
+      "id": "b1_s7937",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7937
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a long sequence ending 1 row past a 64-, 128- and 256-row tile"
+    },
+    {
+      "id": "b3_s2050_edgekeysall",
+      "axes": {
+        "batch": 3,
+        "seq_len": 2050
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6150 tokens (3 x 2050) with the _edgekeysall structure: the tokens at the window's edge of the queries that start or end a query tile, and of the key that ends a key tile, carry a larger component along the direction the edge heads read (see the hidden_states description)"
+    },
+    {
+      "id": "b1_s8191",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one token short of the longest sequence: its last 64-, 128- and 256-row tiles hold 63, 127 and 255 rows"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "the longest sequence (8192 tokens); its full [1, 32, 8192, 8192] logits hold exactly 2^31 elements"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "8192 tokens as four sequences"
+    },
+    {
+      "id": "b8_s1024",
+      "axes": {
+        "batch": 8,
+        "seq_len": 1024
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "8192 tokens as eight sequences of exactly one window"
+    },
+    {
+      "id": "b5_s2049",
+      "axes": {
+        "batch": 5,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "an odd batch one token past two windows (10245 tokens)"
+    },
+    {
+      "id": "b2_s5793",
+      "axes": {
+        "batch": 2,
+        "seq_len": 5793
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "11586 tokens (2 x 5793): the full [2, 32, 5793, 5793] logits pass 2^31 elements"
+    },
+    {
+      "id": "b3_s4093",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "three sequences of the inventory length (12279 tokens)"
+    },
+    {
+      "id": "b3_s4096",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12288 tokens, an odd multiple of 4096"
+    },
+    {
+      "id": "b2_s8192",
+      "axes": {
+        "batch": 2,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16384 tokens as two of the longest sequences"
+    },
+    {
+      "id": "b3_s6691",
+      "axes": {
+        "batch": 3,
+        "seq_len": 6691
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "20073 tokens (3 x 6691), a token-count residue among three long sequences"
+    },
+    {
+      "id": "b3_s8190_edgekeysall",
+      "axes": {
+        "batch": 3,
+        "seq_len": 8190
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "24570 tokens (3 x 8190) with the _edgekeysall structure: the tokens at the window's edge of the queries that start or end a query tile, and of the key that ends a key tile, carry a larger component along the direction the edge heads read (see the hidden_states description)"
+    },
+    {
+      "id": "b3_s5785",
+      "axes": {
+        "batch": 3,
+        "seq_len": 5785
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "three long sequences (17355 tokens)"
+    },
+    {
+      "id": "b1_s142",
+      "axes": {
+        "batch": 1,
+        "seq_len": 142
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single sequence of 142 tokens (a sequence-length residue)"
+    },
+    {
+      "id": "b1_s148",
+      "axes": {
+        "batch": 1,
+        "seq_len": 148
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single sequence of 148 tokens (a sequence-length residue)"
+    },
+    {
+      "id": "b2_s149",
+      "axes": {
+        "batch": 2,
+        "seq_len": 149
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "298 tokens (2 x 149), a sequence-length residue"
+    },
+    {
+      "id": "b1_s150",
+      "axes": {
+        "batch": 1,
+        "seq_len": 150
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single sequence of 150 tokens (a sequence-length residue)"
+    },
+    {
+      "id": "b5_s152",
+      "axes": {
+        "batch": 5,
+        "seq_len": 152
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "760 tokens (5 x 152), an odd batch of short sequences (a sequence-length residue)"
+    },
+    {
+      "id": "b1_s1050",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1050
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single sequence 26 keys past the window (a sequence-length residue)"
+    },
+    {
+      "id": "b3_s2075",
+      "axes": {
+        "batch": 3,
+        "seq_len": 2075
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6225 tokens (3 x 2075), a sequence-length residue past two windows"
+    },
+    {
+      "id": "b2_s7964",
+      "axes": {
+        "batch": 2,
+        "seq_len": 7964
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "15928 tokens (2 x 7964): every sequence's last 64-, 128- and 256-row tiles hold 28 rows (a sequence-length residue)"
+    }
+  ]
+}
