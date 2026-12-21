@@ -1,0 +1,142 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the routed experts of the Qwen3-Next-80B-A3B MoE block (Transformers
+  Qwen3NextExperts) in bfloat16, for one rank of 2-way expert parallelism: 256 of the layer's 512 experts, with the
+  rank's local routing. Each token keeps its 10 routing slots; a slot whose expert is on the rank has its id (0 to 255),
+  and a slot routed to the other rank has the off-rank id 256 (num_experts) and is no pair of this rank: its weight,
+  finite as every router weight is, counts for nothing. The forward is out[t] = sum over the token's on-rank slots k of
+  y, with y = (silu(gate) * up) @ w2[e].T * topk_weights[t, k] for e = topk_ids[t, k] and [gate | up] = hidden_states[t]
+  @ w13[e].T (gate the first, up the second 512 of the 1024 outputs; w13 is gate_up_proj, w2 is down_proj; the weights
+  are the router's top-10 softmax probabilities renormalized to sum to one). Given grad_out, the outputs are the
+  gradients of hidden_states, w13, w2 (bfloat16) and topk_weights (float32), every on-rank pair contributing: with a =
+  silu(gate) * up and g = grad_out[t] @ w2[e] * topk_weights[t, k], grad_up = g * silu(gate), grad_gate = g * up *
+  silu'(gate), grad_hidden_states[t] += [grad_gate | grad_up] @ w13[e], grad_w13[e] += [grad_gate | grad_up]^T
+  hidden_states[t], grad_w2[e] += topk_weights[t, k] grad_out[t]^T a and grad_topk_weights[t, k] = grad_out[t] . (a @
+  w2[e].T). Off-rank slots get a zero grad_topk_weights, tokens without an on-rank slot a zero grad_hidden_states row
+  and experts without rows zero weight gradients. The router decisions (topk_ids) are given; nothing the forward saved
+  is.
+operator:
+  name: fused_moe_backward
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch on the rank (batch x sequence length).}
+    top_k: {kind: const, value: 10, description: "Experts selected per token, on either rank (num_experts_per_tok)."}
+    num_experts: {kind: const, value: 256, description: "Routed experts of the rank (num_experts 512 over 2 expert-parallel ranks), also the off-rank id."}
+    hidden_size: {kind: const, value: 2048, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 512, description: Expert intermediate width (moe_intermediate_size).}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, a common direction, spike and massive tokens
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.25 z), unit mean square, plus a
+        mean of norm 16 shared by every token; one token in 256 is a spike token (4 channels at 16 times the median
+        scale), one in 1024 a massive token (one channel at +-45.25). Cases named _collapsed add a shared component of
+        norm 14 along a second direction. Cases named _exposed (whose router reads no massive channel) add max(8,
+        floor(T / 8192)) cold massive tokens after the routing: tokens with an on-rank slot of routing weight 0.25 or
+        more whose on-rank super gates all take the sign opposite to their massive value.
+    w13:
+      kind: tensor
+      shape: [num_experts, gate_up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(2048), 2 units per expert with gate rows 32x and up rows 1/32x, 4 with gate rows 5x and up rows 1/5x, a super-weight unit
+      description: >-
+        bfloat16 (inputs.py): normal with std 1/sqrt(2048); per expert, 2 units with gate rows 32x and up rows 1/32x, 4
+        near-tail units with gate rows 5x and up rows 1/5x, and a super-weight unit holding +-7 in the massive channel.
+        Cases named _exposed give the 4 near-tail units gate rows along the hidden states' mean direction plus 0.08
+        times their drawn rows, so that their gates sit in narrow bands at 4.25, 4.75, -5.5 and -7.5, and up rows along
+        it too (up values about 4.4, 4.4, 24 and 134), and one massive token's on-rank super gate takes its sign.
+    w2:
+      kind: tensor
+      shape: [num_experts, hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(512), the 32x units' columns 1/32x, the super unit's 1/2048x
+      description: >-
+        bfloat16 (inputs.py): normal with std 1/sqrt(512); the 32x units' columns 1/32x, the super unit's 1/2048x; in
+        cases named _exposed the positive-band near-tail units' columns 2.5x.
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Qwen3NextTopKRouter's weights over all 512 experts of the layer in float64, rounded to float32: softmax over
+        the logits, the top 10 renormalized to sum to one, largest first, off-rank slots included. In cases whose id
+        ends in _blocktail, the softmax of the router's logits over the token's 10 given experts, largest first.
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      empty_id: num_experts
+      distribution: {kind: generator}
+      description: >-
+        The rank's local routing of Qwen3NextTopKRouter's top 10 of the layer's 512 experts (float64 logits over a
+        synthetic router): an expert of the rank keeps its id (0-255, a token's on-rank ids distinct), a slot of the
+        other rank's experts gets the off-rank id 256 (num_experts) and is no pair of this rank. Cases whose id ends in
+        _collapsed give 4 of the rank's experts router rows along a shared component, which puts them in nearly every
+        token's top 10; _peaked doubles the router's scale; _sparse gives 16 of the rank's experts (its first 4, its
+        last 4 and a random run of 8) zero rows, so they receive no row; _local raises the rank's experts' logits by
+        about 1.5, so many tokens have all 10 slots on the rank; _exposed reads no massive channel; _blocktail sets
+        every expert's row count (8 random experts of the rank none, every other 256 q + r rows with r in 1, 2, 3, 7,
+        15, 17, 31, 33, 63, 65, 127, 129 or 255) and deals the slots to the tokens in turn, the tokens shuffled.
+    grad_out:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: RMS 2^-20 or 2^-8, per-token scales
+      description: "Gradient of the layer's output: RMS 2^-20 (a token-mean loss) or, in the cases inputs.py lists in TOKEN_SUM_CASES, 2^-8 (a token-sum loss), rows scaled by exp(0.5 z); in cases whose id ends in _hardtail the last 256 tokens' rows are then 16 times larger. The massive tokens' rows are 2^-17 times smaller; in cases whose id ends in _exposed those of the massive tokens that meet a positive super gate on the rank have an RMS of 2^-31 / w (2^12 times more in TOKEN_SUM_CASES), w a token's largest on-rank routing weight, at least 0.05, and those of the other massive tokens an ordinary token's RMS of 2^-20 (2^-8 in TOKEN_SUM_CASES), both without the per-token scales, instead. In cases whose id ends in _masked the rows of the last floor(T / 32) of the T tokens (at least 16) and of floor(T / 64) (at least 8) of the earlier tokens with an on-rank slot that are not massive tokens are exactly zero (right-padded tokens, and loss-masked ones at the last MoE layer)."
+  outputs:
+    grad_hidden_states: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+    grad_w13: {shape: [num_experts, gate_up_size, hidden_size], dtype: bfloat16}
+    grad_w2: {shape: [num_experts, hidden_size, intermediate_size], dtype: bfloat16}
+    grad_topk_weights: {shape: [num_tokens, top_k], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/integrations/moe.py
+    license: Apache-2.0
+    modifications: >-
+      The backward that autograd takes through grouped_mm_experts_forward (lines 424-537), the experts
+      implementation Transformers selects by default for Qwen3NextExperts
+      (src/transformers/models/qwen3_next/modeling_qwen3_next.py lines 788-825), with _grouped_linear (386-421) and
+      _default_apply_gate (568-579), specialized to Qwen3NextExperts (gate and up concatenated, not transposed, no
+      bias, SiLU, no post-expert norm) at the per-rank expert count of 2-way expert parallelism, taking the weights as
+      arguments and the routing weights in float32. Off-rank slots (id num_experts) are handled as upstream's
+      expert-parallel path does (sorted after every expert's rows, left out of the per-expert counts, zero
+      gradients); instead of masking their rows, the port never computes them and reads their gradients from a zero
+      row. Nothing the forward saved is given, so the forward is recomputed and its backward written out node by
+      node with autograd's dtypes and rounding points (the routing-weight product's gradients in float32, the
+      grouped products' gradients in bfloat16, the gating's backward taken by torch.autograd.grad, the hidden states'
+      gradient accumulated by one index_put_ in bfloat16). torch._grouped_mm is replaced by a fixed-shape
+      equivalent, because on ROCm it copies its offsets to the host and cannot be captured in a CUDA graph: the
+      sorted rows are gathered into blocks of a power-of-two size chosen from the slot count, each expert's rows
+      padded to whole blocks, and each grouped product is a torch.bmm of the blocks against their experts' gathered
+      weights; the number of blocks is the most any routing needs (every slot on the rank) and padding rows get a
+      zero routing weight. The blocks run a fixed number at a time through the whole backward, so the gathered
+      weights and float32 products stay a few GB. A grouped weight gradient is one float32 torch.bmm per block,
+      summed over each run of an expert's consecutive blocks (a float32 product with the runs' 0/1 matrix), added to
+      the expert's float32 sum with index_add_ and rounded once to bfloat16. The hidden states' gradient rows of all
+      blocks are written into one buffer, and the slots' rows gathered from it in sorted order are accumulated by a
+      single index_put_. run() copies the gradients into the preallocated outputs.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 40.5}
+  grad_w13: {bound: sqnr, min_db: 41.5}
+  grad_w2: {bound: sqnr, min_db: 42.5}
+  grad_topk_weights: {bound: sqnr, min_db: 42}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
