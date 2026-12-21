@@ -1,0 +1,76 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the Gemma 3 27B and Gemma 4 31B gated GELU MLP (Transformers Gemma3MLP and
+  Gemma4TextMLP, the same code and constants) in bfloat16. The forward is out = (gelu_tanh(gate) * up) @ w_down with
+  gate = x @ w_up[:21504]^T and up = x @ w_up[21504:]^T, x [n_tokens, 5376], the stacked weight w_up [43008, 5376]
+  (gate_proj.weight over up_proj.weight) and the down-projection w_down [21504, 5376] (the transpose of
+  down_proj.weight). gelu_tanh is the tanh approximation of GELU, 0.5 g (1 + tanh(sqrt(2 / pi) (g + 0.044715 g^3))), not
+  the erf form. Given grad_out [n_tokens, 5376], with h = gelu_tanh(gate) * up, grad_h = grad_out @ w_down^T, grad_gate
+  = grad_h * up * gelu_tanh'(gate) and grad_up = grad_h * gelu_tanh(gate), the outputs are grad_x = [grad_gate |
+  grad_up] @ w_up, grad_w_up = [grad_gate | grad_up]^T @ x and grad_w_down = h^T @ grad_out, all bfloat16. Nothing the
+  forward saved is given: gate and up are recomputed from x.
+operator: {name: ff_a16w16_fused_gated_backward, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5376, description: Model width.}
+    up_size: {kind: const, value: 43008, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, a mean direction, spike and massive-activation tokens, none in the last 64
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(5376) with a per-row spread, 42 gate rows 16x larger, 256 near-dead
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(21504) with a per-row spread, the 42 large units 4x smaller
+    grad_out:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: std 2^-20 or 2^-8 per draw, quiet rows 2^-20x, a massive-activation token's row tempered
+      description: "Gradient of the block's output: standard deviation 2^-20 (a token-mean loss) or, with probability 1/2 per draw, 2^-8 (a token-sum loss); a massive-activation token's row is scaled by 5376 / spike^2 and one other token in 8 (a quiet token) has its row 2^-20 times that. In cases whose id ends in _masked the rows of floor(n_tokens / 32) tokens that are neither spike, massive-activation nor quiet tokens are exactly zero (tokens left out of the loss), picked after every other value; other cases, those QA adds included, have no zero row. The last 64 tokens hold no spike, massive-activation or quiet token and no zero row."
+  outputs:
+    grad_x: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_w_up: {shape: [up_size, hidden_size], dtype: bfloat16}
+    grad_w_down: {shape: [intermediate_size, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma4/modeling_gemma4.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of Gemma4TextMLP.forward (lines 1074-1076 of the class at lines 1060-1076) as a function of the
+      input, the module's three weights and the output gradient, with nn.Linear calls written as F.linear and
+      ACT2FN["gelu_pytorch_tanh"] as F.gelu(approximate="tanh"). gate_proj.weight and up_proj.weight are the two halves
+      of the task's stacked w_up, each its own autograd leaf as in the module, and down_proj.weight the transpose of the
+      task's w_down. run() recomputes gate_proj, up_proj and the gated intermediate h (line 1075 without down_proj), not
+      the down projection's output, which the backward does not read; it forms the down projection's gradients
+      grad_h = grad_out @ w_down^T and grad_w_down = h^T @ grad_out as autograd's matrix-product backward does, takes
+      grad_x and the gate and up weights' gradients with torch.autograd.grad from h, and copies the gradients into the
+      preallocated outputs (the gate and up weights' gradients into the two halves of grad_w_up).
+      Gemma3MLP.forward (src/transformers/models/gemma3/modeling_gemma3.py lines 131-133 of the class at lines
+      120-133, same commit) is the same code.
+compare:
+  grad_x: {bound: baseline_relative, k: 6, max_violation_fraction: 0.00001}
+  grad_w_up: {bound: baseline_relative, k: 8, max_violation_fraction: 0.000035}
+  grad_w_down: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00002}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
