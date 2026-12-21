@@ -1,0 +1,137 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the routed experts of the GPT-OSS-120B MoE block (Transformers GptOssExperts)
+  in bfloat16, for one rank of 2-way expert parallelism (the layer's experts 0-63; a slot routed to the other rank has
+  the id 64). The forward is, for each token t and on-rank slot k with expert e = topk_ids[t, k]: g = hidden_states[t]
+  @ gate_up_proj[e] + gate_up_proj_bias[e] (gate = g[0::2], up = g[1::2], interleaved); gc = min(gate, 7), uc =
+  clamp(up, -7, 7); a = (uc + 1) * gc * sigmoid(1.702 * gc); y = a @ down_proj[e] + down_proj_bias[e]; out[t] = sum
+  over k of y * topk_weights[t, k]. Given grad_out, the outputs are the gradients of hidden_states, gate_up_proj,
+  gate_up_proj_bias, down_proj, down_proj_bias (bfloat16) and topk_weights (float32): with w = topk_weights[t, k], d =
+  grad_out[t] * w and da = d @ down_proj[e].T, grad_down_proj[e] += a^T d, grad_down_proj_bias[e] += d,
+  grad_topk_weights[t, k] = grad_out[t] . y; d_up = da * gc * s where -7 <= up <= 7 (else 0), d_gate = da * (uc + 1)
+  * (s + 1.702 gc s (1 - s)) where gate <= 7 (else 0), s = sigmoid(1.702 gc); with dg the interleaved [d_gate, d_up],
+  grad_gate_up_proj[e] += hidden_states[t]^T dg, grad_gate_up_proj_bias[e] += dg, grad_hidden_states[t] += dg @
+  gate_up_proj[e].T. Off-rank slots contribute nothing (their grad_topk_weights is 0), and experts without rows get
+  zero gradients. The router decisions are given; nothing the forward saved is. The baseline is a
+  CUDA-graph-capturable PyTorch port of the backward of Transformers' default experts implementation
+  (grouped_mm_experts_forward), not the Transformers module itself, which cannot be captured on ROCm.
+operator:
+  name: fused_moe_biased_clamped_swiglu_backward
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    top_k: {kind: const, value: 4, description: Experts selected per token (num_experts_per_tok).}
+    num_experts: {kind: const, value: 64, description: Experts of one rank of 2-way expert parallelism (num_local_experts 128 / 2).}
+    hidden_size: {kind: const, value: 2880, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 2880, description: Expert intermediate width.}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: "Post-attention RMS-norm output: zero-mean normal, per-channel scales exp(0.5 z), 4 outlier channels at 10x the median scale, unit mean square; max(4, num_tokens // 64) spike tokens with an on-rank slot gain a component, orthogonal to every router row, that sets one gate pre-activation of their first on-rank expert to -60 to -150 (3 in 4) or 20 to 100; cases whose id ends in _collapsed add a shared component of norm 16.7 along one random unit vector. Every token is then moved, orthogonally to every router row, until no gate or up pre-activation of an on-rank pair (float64, from the bfloat16 inputs) lies within 0.0625 of its clamp at 7 or -7."
+    gate_up_proj:
+      kind: tensor
+      shape: [num_experts, hidden_size, gate_up_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: "Input-major [E, H, 2I], gate (even) and up (odd) columns interleaved; columns normal with pre-activation standard deviations 2.5 exp(0.35 z) (gate) and 4.5 exp(0.25 z) (up)."
+    gate_up_proj_bias:
+      kind: tensor
+      shape: [num_experts, gate_up_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: "Normal, mean -0.3, standard deviation 0.4."
+    down_proj:
+      kind: tensor
+      shape: [num_experts, intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: "Input-major [E, I, H]; normal with standard deviation 0.03 exp(0.2 z) per intermediate unit."
+    down_proj_bias:
+      kind: tensor
+      shape: [num_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: "Normal, standard deviation 0.16; 6 output channels shared by every expert at 6x."
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: "GptOssTopKRouter's routing weights over all 128 experts of the layer, in float64 rounded to float32: softmax over each token's 4 largest logits, in the slots of topk_ids (largest first), off-rank slots included."
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      empty_id: num_experts
+      distribution: {kind: generator}
+      description: "The rank's local routing: GptOssTopKRouter's top 4 of the layer's 128 experts in descending logit order (float64 logits hidden_states @ router.T + bias over a synthetic router: rows of norm 1.3 exp(0.1 z), bias of standard deviation 0.15), an expert 0-63 keeping its id and one of the other rank's experts 64-127 given the id 64 (num_experts); a token's on-rank ids are distinct. Cases whose id ends in _onrank lower the other rank's router bias by 1e4 (every slot on the rank); _collapsed gives one of the rank's experts a router row along the shared hidden-state component (most tokens' top 4); _idle gives the rank's first, last and one random expert a router bias of -1e4 (no rows); _hardtail moves each on-rank expert's earliest rows (not spike tokens') off-rank until its row count leaves a set remainder modulo 256 (1, 2, 3, 5, 7, 15, 31, 33, ..., 255 by expert)."
+    grad_out:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: "Gradient of the layer's output: normal, rows scaled by exp(0.5 z), root mean square 2^-20 (a token-mean loss), times 2^12 (a token-sum loss) on a fair coin per draw. Cases whose id ends in _masked zero the rows of the last max(16, num_tokens // 32) tokens and of max(8, num_tokens // 64) earlier tokens with an on-rank slot that are not spike tokens; _hardtail multiplies the rows of the last 128 tokens by 32."
+  outputs:
+    grad_hidden_states: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+    grad_gate_up_proj: {shape: [num_experts, hidden_size, gate_up_size], dtype: bfloat16}
+    grad_gate_up_proj_bias: {shape: [num_experts, gate_up_size], dtype: bfloat16}
+    grad_down_proj: {shape: [num_experts, intermediate_size, hidden_size], dtype: bfloat16}
+    grad_down_proj_bias: {shape: [num_experts, hidden_size], dtype: bfloat16}
+    grad_topk_weights: {shape: [num_tokens, top_k], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/integrations/moe.py
+      - src/transformers/models/gpt_oss/modeling_gpt_oss.py
+    license: Apache-2.0
+    modifications: >-
+      The backward that autograd takes through grouped_mm_experts_forward (src/transformers/integrations/moe.py lines
+      424-537), the experts implementation Transformers selects by default for GptOssExperts, with _grouped_linear
+      (386-421), specialized to GptOssExperts (src/transformers/models/gpt_oss/modeling_gpt_oss.py lines 68-114:
+      transposed weights, biases, gate and up interleaved, no post-expert norm) with its _apply_gate (lines 82-88)
+      copied and its expert-parallel path (moe.py lines 467-470 and 486-517: a slot routed to another rank, id
+      num_experts, sorts last, gets no product and zero gradients), taking the weights as arguments and the routing
+      weights in float32, as the forward task takes them (the bfloat16 model's router hands bfloat16 weights, a
+      departure README.md states), so the routing-weight product and its gradients are float32. Nothing the forward
+      saved is given, so the forward is recomputed and its backward written out node by node with autograd's dtypes
+      and rounding points (the biases added in place in bfloat16, the routing-weight product's gradients in float32,
+      the grouped products' gradients in bfloat16, _apply_gate's backward taken by torch.autograd.grad, the hidden
+      states' gradient accumulated by index_put_ in bfloat16), except the bias gradients: upstream's per-row bias
+      gather has an index backward that accumulates an expert's rows sequentially in bfloat16, losing most of the sum
+      at thousands of rows; here each is the float32 sum of its expert's rows rounded once, as the broadcast bias add
+      of GptOssExperts.forward computes it. torch._grouped_mm is replaced by a fixed-shape equivalent, because on ROCm
+      it copies its offsets to the host and cannot be captured in a CUDA graph: the sorted rows are gathered into
+      blocks of a power-of-two size chosen from the row count, each expert's rows padded to whole blocks, and each
+      grouped product is one torch.bmm of the blocks against their experts' gathered weights; the number of blocks is
+      the most any routing needs and padding rows get a zero routing weight. The blocks are processed 16 at a time to
+      bound the memory. A grouped weight gradient is one float32 torch.bmm per block, added to its expert's float32
+      sum (index_put_ with accumulate) and rounded once to bfloat16. run() copies the gradients into the preallocated
+      outputs.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 41.5}
+  grad_gate_up_proj: {bound: sqnr, min_db: 42}
+  grad_gate_up_proj_bias: {bound: sqnr, min_db: 42}
+  grad_down_proj: {bound: sqnr, min_db: 43}
+  grad_down_proj_bias: {bound: baseline_relative, k: 3}
+  grad_topk_weights: {bound: sqnr, min_db: 40}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
