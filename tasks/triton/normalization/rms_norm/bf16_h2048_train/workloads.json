@@ -1,0 +1,509 @@
+{
+  "description": "Training micro-batches of Qwen3-30B-A3B, the Qwen3-Omni-30B-A3B thinker and Gemma 3n E4B, n_tokens = batch x sequence length (batch 1-64, sequence 128-8192, up to 81920 tokens), flattened since the norm treats every token alone. Seven performance cases from 777 to 81920 tokens include the inventory point, batch 1 at 4093 tokens. The correctness-only sizes cover every residue of the token count modulo 32, every residue modulo 4 in each power-of-two bucket from 128 up and from 256 to 8192, every residue modulo 8 above 8192 tokens, partial last tiles of 1, 3 and 7 rows past a multiple of 8 next to the maximum and of 1, 2 and 255 rows past a multiple of 256 just below 8192, 8192 and 8193, odd multiples of 16 to 256 above 4096 tokens, and epsilon 0, 2 and one of 1e-5 and 0.25 in each of the size ranges below 256 tokens, from 256 to 8192 and above 8192 (there next to the maximum). Cases are listed largest first, large and small alternating.",
+  "cases": [
+    {
+      "id": "t81920",
+      "axes": {
+        "n_tokens": 81920
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 10 x sequence 8192; the axis maximum"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 128; the axis minimum"
+    },
+    {
+      "id": "t81919",
+      "axes": {
+        "n_tokens": 81919
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "81919 tokens (10 x 8192 - 1): one short of the maximum, a tail of 7 rows past a multiple of 8 and of 255 past a multiple of 256"
+    },
+    {
+      "id": "t133_eps0",
+      "axes": {
+        "n_tokens": 133
+      },
+      "scalars": {
+        "epsilon": 0.0
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 133; epsilon 0"
+    },
+    {
+      "id": "t81904_eps0p25",
+      "axes": {
+        "n_tokens": 81904
+      },
+      "scalars": {
+        "epsilon": 0.25
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 16 x sequence 5119; an odd multiple of 16 near the maximum; epsilon 0.25"
+    },
+    {
+      "id": "t150_eps2",
+      "axes": {
+        "n_tokens": 150
+      },
+      "scalars": {
+        "epsilon": 2.0
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 150; epsilon 2"
+    },
+    {
+      "id": "t81888",
+      "axes": {
+        "n_tokens": 81888
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 12 x sequence 6824; an odd multiple of 32"
+    },
+    {
+      "id": "t240_eps1em5",
+      "axes": {
+        "n_tokens": 240
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 240; a multiple of 16 below 256; epsilon 1e-5"
+    },
+    {
+      "id": "t81856",
+      "axes": {
+        "n_tokens": 81856
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 16 x sequence 5116; an odd multiple of 64"
+    },
+    {
+      "id": "t143",
+      "axes": {
+        "n_tokens": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 143; one short of 144"
+    },
+    {
+      "id": "t81792",
+      "axes": {
+        "n_tokens": 81792
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 12 x sequence 6816; an odd multiple of 128"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "n_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 255; one short of 256"
+    },
+    {
+      "id": "t81667_eps2",
+      "axes": {
+        "n_tokens": 81667
+      },
+      "scalars": {
+        "epsilon": 2.0
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "81667 tokens (319 x 256 + 3): a tail of 3 rows past a multiple of 8 and of 256 near the maximum; epsilon 2"
+    },
+    {
+      "id": "t284",
+      "axes": {
+        "n_tokens": 284
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 284; 28 past 256"
+    },
+    {
+      "id": "t81665_eps0",
+      "axes": {
+        "n_tokens": 81665
+      },
+      "scalars": {
+        "epsilon": 0.0
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "81665 tokens (319 x 256 + 1): a one-row tail past a multiple of 256 near the maximum; epsilon 0"
+    },
+    {
+      "id": "t301",
+      "axes": {
+        "n_tokens": 301
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 301"
+    },
+    {
+      "id": "t65550",
+      "axes": {
+        "n_tokens": 65550
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 10 x sequence 6555"
+    },
+    {
+      "id": "t510",
+      "axes": {
+        "n_tokens": 510
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 510; two short of 512"
+    },
+    {
+      "id": "t57367",
+      "axes": {
+        "n_tokens": 57367
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "57367 tokens (7 x 8192 + 23)"
+    },
+    {
+      "id": "t511",
+      "axes": {
+        "n_tokens": 511
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 511; one short of 512"
+    },
+    {
+      "id": "t47129",
+      "axes": {
+        "n_tokens": 47129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "47129 tokens (23 x 2048 + 25): 25 past a multiple of 2048, 14361 past 32768"
+    },
+    {
+      "id": "t524",
+      "axes": {
+        "n_tokens": 524
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 524; 12 past 512"
+    },
+    {
+      "id": "t33024",
+      "axes": {
+        "n_tokens": 33024
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 6 x sequence 5504; an odd multiple of 256"
+    },
+    {
+      "id": "t777",
+      "axes": {
+        "n_tokens": 777
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 777"
+    },
+    {
+      "id": "t32786",
+      "axes": {
+        "n_tokens": 32786
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 13 x sequence 2522"
+    },
+    {
+      "id": "t1022",
+      "axes": {
+        "n_tokens": 1022
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1022; two short of 1024"
+    },
+    {
+      "id": "t28678",
+      "axes": {
+        "n_tokens": 28678
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 13 x sequence 2206"
+    },
+    {
+      "id": "t1023",
+      "axes": {
+        "n_tokens": 1023
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1023; one short of 1024"
+    },
+    {
+      "id": "t24597",
+      "axes": {
+        "n_tokens": 24597
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 9 x sequence 2733"
+    },
+    {
+      "id": "t1028",
+      "axes": {
+        "n_tokens": 1028
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1028"
+    },
+    {
+      "id": "t20475",
+      "axes": {
+        "n_tokens": 20475
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 3 x sequence 6825; a tail past half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t1031_eps0p25",
+      "axes": {
+        "n_tokens": 1031
+      },
+      "scalars": {
+        "epsilon": 0.25
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1031; epsilon 0.25"
+    },
+    {
+      "id": "t16404",
+      "axes": {
+        "n_tokens": 16404
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 5468"
+    },
+    {
+      "id": "t1041",
+      "axes": {
+        "n_tokens": 1041
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1041"
+    },
+    {
+      "id": "t8222",
+      "axes": {
+        "n_tokens": 8222
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4111"
+    },
+    {
+      "id": "t2010",
+      "axes": {
+        "n_tokens": 2010
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2010; a tail past half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t8203",
+      "axes": {
+        "n_tokens": 8203
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 13 x sequence 631"
+    },
+    {
+      "id": "t2056",
+      "axes": {
+        "n_tokens": 2056
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2056"
+    },
+    {
+      "id": "t8193",
+      "axes": {
+        "n_tokens": 8193
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2731; one past 8192, the first size of the 8-row tile path"
+    },
+    {
+      "id": "t2058",
+      "axes": {
+        "n_tokens": 2058
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2058"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "n_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192; the largest size of the per-program kernel path"
+    },
+    {
+      "id": "t2067",
+      "axes": {
+        "n_tokens": 2067
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2067"
+    },
+    {
+      "id": "t8191_eps2",
+      "axes": {
+        "n_tokens": 8191
+      },
+      "scalars": {
+        "epsilon": 2.0
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8191; one short of 8192: a tail of 255 rows past a multiple of 256; epsilon 2"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "n_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093; the Census v2 training inventory point"
+    },
+    {
+      "id": "t7938",
+      "axes": {
+        "n_tokens": 7938
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7938; a two-row tail past 31 x 256"
+    },
+    {
+      "id": "t4120",
+      "axes": {
+        "n_tokens": 4120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4120"
+    },
+    {
+      "id": "t7937_eps0",
+      "axes": {
+        "n_tokens": 7937
+      },
+      "scalars": {
+        "epsilon": 0.0
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7937; a one-row tail past a multiple of 256 (31 x 256 + 1); epsilon 0"
+    }
+  ]
+}

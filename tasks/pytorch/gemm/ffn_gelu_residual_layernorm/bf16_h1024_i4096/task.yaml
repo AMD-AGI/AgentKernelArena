@@ -1,0 +1,110 @@
+schema_version: 3
+description: >-
+  Forward of the BGE encoders' feed-forward block (Transformers BertIntermediate, then BertOutput with the block's input
+  as the residual, as BertLayer.feed_forward_chunk applies them in training with dropout taken as 0, the configs'
+  hidden_dropout_prob being 0.1; XLMRobertaIntermediate and XLMRobertaOutput are the same code) in bfloat16, per token
+  of x [n_tokens, 1024]: h = gelu(x @ w_up^T + b_up) with the exact GELU, gelu(v) = v * (1 + erf(v / sqrt(2))) / 2, over
+  4096 units; y = h @ w_down^T + b_down + x; out = (y - mean(y)) / sqrt(var(y) + epsilon) * layer_norm_weight +
+  layer_norm_bias, the LayerNorm over the 1024 channels with the biased variance, bfloat16 [n_tokens, 1024]. epsilon is
+  the models' layer_norm_eps: 1e-12 (BGE-large-en-v1.5, the default) or 1e-5 (BGE-M3, BGE-reranker-v2-m3); these two
+  values are the task's domain (inputs.py refuses any other).
+operator: {name: ffn_gelu_residual_layernorm, category: gemm}
+interface:
+  axes:
+    n_tokens:
+      kind: var
+      min: 128
+      max: 32768
+      description: >-
+        Tokens of the training micro-batch, batch x sequence length (1-64 sequences of 128-512 tokens for
+        BGE-large-en-v1.5, up to 8192 for BGE-M3), flattened: the block acts on each token alone.
+    hidden_size: {kind: const, value: 1024, description: Model width.}
+    intermediate_size: {kind: const, value: 4096, description: Units of the feed-forward layer.}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      description: >-
+        The block's input (the attention block's output LayerNorm), also the residual. A few flat tokens (one in 512,
+        at least two, and the second-to-last token) are small vectors for which y's variance is 2^-19 to 2^-15.
+      distribution: {kind: generator}
+    w_up:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: intermediate.dense.weight, [out, in] as nn.Linear stores it.
+      distribution: {kind: generator}
+    b_up:
+      kind: tensor
+      shape: [intermediate_size]
+      dtype: bfloat16
+      role: weight
+      description: intermediate.dense.bias.
+      distribution: {kind: generator}
+    w_down:
+      kind: tensor
+      shape: [hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      description: output.dense.weight, [out, in] as nn.Linear stores it.
+      distribution: {kind: generator}
+    b_down:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: output.dense.bias; drawn as -w_down @ gelu(b_up), rounded to bfloat16.
+      distribution: {kind: generator}
+    layer_norm_weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: output.LayerNorm weight.
+      distribution: {kind: generator}
+    layer_norm_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: output.LayerNorm bias.
+      distribution: {kind: generator}
+    epsilon:
+      kind: scalar
+      dtype: float32
+      default: 1.0e-12
+      description: >-
+        output.LayerNorm epsilon (config.json layer_norm_eps), added to the biased variance inside the square root:
+        1e-12 (BGE-large-en-v1.5) or 1e-5 (BGE-M3, BGE-reranker-v2-m3); the domain is these two values, and inputs.py
+        refuses any other.
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/models/bert/modeling_bert.py
+      - src/transformers/activations.py
+    license: Apache-2.0
+    modifications: >-
+      BertLayer.feed_forward_chunk (modeling_bert.py lines 416-419) as a training step runs it with dropout taken as 0,
+      as a function of the block's input, the modules' parameters and the LayerNorm's epsilon, and the modules it
+      calls: BertIntermediate.forward (lines 336-339) with ACT2FN["gelu"], GELUActivation (activations.py lines 69-89:
+      nn.functional.gelu, the exact erf form), and BertOutput.forward (lines 349-353). XLMRobertaLayer.feed_forward_chunk
+      (src/transformers/models/xlm_roberta/modeling_xlm_roberta.py lines 461-464) with XLMRobertaIntermediate.forward
+      (lines 381-384) and XLMRobertaOutput.forward (lines 394-398) is the same code. nn.Linear calls are F.linear,
+      nn.LayerNorm is F.layer_norm with the epsilon input, dropout (the configs' 0.1, taken as 0: the identity) is
+      dropped, the batch and sequence axes are flattened into one token axis (the block acts on each token alone), and
+      run() writes the result into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00002}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

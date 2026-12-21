@@ -1,0 +1,76 @@
+schema_version: 3
+description: >-
+  Backward pass of the bfloat16 RMSNorm y = x * rsigma * gamma of the decoder layers of Qwen3-30B-A3B, the
+  Qwen3-Omni-30B-A3B thinker and Gemma 3n E4B (Qwen3MoeRMSNorm, Qwen3OmniMoeThinkerTextRMSNorm and Gemma3nRMSNorm,
+  hidden size 2048) in a training step, rsigma = rsqrt(mean(x^2) + 1e-6) per token, given the forward's per-token
+  rsigma and the output gradient dy. dx = dy * rsigma * gamma - rsigma^3 * x * mean(dy * x * gamma) over the hidden
+  axis, rounded to bfloat16; dgamma = sum over tokens of dy * x * rsigma, in float32.
+operator:
+  name: rms_norm_backward
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 2048, description: Normalized width (the models' hidden size).}
+  inputs:
+    dy:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    gamma:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    rsigma:
+      kind: tensor
+      shape: [n_tokens]
+      dtype: float32
+      distribution: {kind: generator}
+  outputs:
+    dx: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    dgamma: {shape: [hidden_size], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path: >-
+      aiter/ops/triton/_triton_kernels/normalization/rmsnorm.py (_rmsnorm_bwd_triton, _rmsnorm_bwd_dg_reduce_triton);
+      aiter/ops/triton/normalization/rmsnorm.py (_rmsnorm_backward)
+    license: MIT
+    modifications: >-
+      The two kernels are unchanged. The launcher _rmsnorm_backward is reduced to this scenario (contiguous inputs,
+      the non-blocked path, the helper functions num_programs, block_size and use_blocked inlined, the device CU count
+      read from the torch device properties) and rewritten as run() writing into the preallocated outputs; the
+      per-program partial-dgamma scratch is allocated inside run(). The interface's dgamma is float32, where upstream
+      allocates it like gamma (bfloat16), so the reduction kernel stores its float32 sum without rounding it.
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_moe/modeling_qwen3_moe.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of Qwen3MoeRMSNorm.forward (lines 295-300 of the class at 285-303) written out in the order and at
+      the rounding points of the module's autograd graph, with the given rsigma in place of the forward's
+      rsqrt(variance + eps) and without recomputing the forward output; dgamma, which the module returns in bfloat16
+      from its bfloat16-rounded normalized input, is summed in float32 from the float32 normalized input (the
+      interface's float32 dgamma).
+compare:
+  dx: {bound: baseline_relative, k: 8, max_violation_fraction: 2.4e-5}
+  dgamma: {bound: sqnr, min_db: 105}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

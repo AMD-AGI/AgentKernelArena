@@ -1,0 +1,59 @@
+schema_version: 3
+description: >-
+  Root-mean-square normalization of each token row of the decoder-layer RMSNorm of Qwen3-30B-A3B, the
+  Qwen3-Omni-30B-A3B thinker and Gemma 3n E4B (Qwen3MoeRMSNorm, Qwen3OmniMoeThinkerTextRMSNorm and Gemma3nRMSNorm,
+  hidden size 2048) in a training step: out = x * rsqrt(mean(x^2) + epsilon) * weight, the mean taken over the hidden
+  axis, the result rounded to bfloat16. epsilon is 1e-6 (the models' rms_norm_eps) except in the cases that set
+  another value; its domain is 0 to 2.
+operator:
+  name: rms_norm
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 81920, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 2048, description: Normalized width (the models' hidden size).}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    epsilon: {kind: scalar, dtype: float32, default: 1.0e-6, description: Added to the mean square; 0 to 2.}
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path: aiter/ops/triton/normalization/rmsnorm.py and aiter/ops/triton/_triton_kernels/normalization/rmsnorm.py
+    license: MIT
+    modifications: >-
+      Forward path only (the quantizing, fused-add and backward paths, the rsigma output and the autograd wrapper
+      are dropped); the helper for the number of compute units is inlined; the dispatch is wrapped in run() writing
+      into the preallocated output. The kernels' per-row inverse-RMS scratch buffer is allocated inside run().
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_moe/modeling_qwen3_moe.py
+    license: Apache-2.0
+    modifications: >-
+      Qwen3MoeRMSNorm.forward (lines 295-300 of the class at 285-303) as run() over the input, the module's weight and
+      its variance_epsilon (the epsilon input); the final weight product writes into the preallocated output
+      (torch.mul with out=) instead of returning a new tensor.
+compare:
+  out: {bound: tolerance, atol: 0.0, rtol: 0.0126953125}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
