@@ -1,0 +1,472 @@
+{
+ "description": "Training micro-batches of Gemma 3n E4B's language model (batch 1-64, sequence 128-8192) flattened to n_tokens = batch x sequence length, from 128 to 32768 tokens per device; the MLP treats every token alone. Seven performance cases from 128 to 32768 tokens (256x) include the Census inventory point, batch 1 at 4093 tokens. Correctness-only cases hold every residue modulo 32, every residue modulo 4 in each power-of-two bucket from 1024 tokens up, an odd size in every bucket, an odd multiple of each power of two from 16 to 512 above 4096 tokens, sizes one short of a multiple of 16, 32, 64 and 128 just above 128, tails of more than half a 128- and a 256-token tile in every factor-of-4 span, 19 and 17 past a multiple of 2048 (2067 and 30737), and 32513, 32515 and 32767 tokens, whose last 64-, 128- and 256-row tiles hold 1, 3 and 63, 127 or 255 rows. Two cases (276 and 24578 tokens, suffix _skewed) add skewed tokens that keep 10, 15 or 20% of their units.",
+ "cases": [
+  {
+   "id": "t32768",
+   "axes": {
+    "n_tokens": 32768
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 4 x sequence 8192 or batch 8 x sequence 4096"
+  },
+  {
+   "id": "t128",
+   "axes": {
+    "n_tokens": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 128"
+  },
+  {
+   "id": "t32513",
+   "axes": {
+    "n_tokens": 32513
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 13 x sequence 2501 or batch 41 x sequence 793; 1 past a multiple of 256, near the axis maximum"
+  },
+  {
+   "id": "t129",
+   "axes": {
+    "n_tokens": 129
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 129; odd, one past 128"
+  },
+  {
+   "id": "t32530",
+   "axes": {
+    "n_tokens": 32530
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 6506 or batch 10 x sequence 3253; 18 past a multiple of 256"
+  },
+  {
+   "id": "t132",
+   "axes": {
+    "n_tokens": 132
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 132; 4 modulo 16"
+  },
+  {
+   "id": "t30737",
+   "axes": {
+    "n_tokens": 30737
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 4391; 17 past a multiple of 2048, above half the axis maximum"
+  },
+  {
+   "id": "t143",
+   "axes": {
+    "n_tokens": 143
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 143; one short of a multiple of 16"
+  },
+  {
+   "id": "t24578_skewed",
+   "axes": {
+    "n_tokens": 24578
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "24578 tokens (3 x 8192 + 2); 2 modulo 4; skewed tokens that keep 10, 15 or 20% of their units"
+  },
+  {
+   "id": "t159",
+   "axes": {
+    "n_tokens": 159
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 159; one short of a multiple of 32"
+  },
+  {
+   "id": "t32515",
+   "axes": {
+    "n_tokens": 32515
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 6503 or batch 7 x sequence 4645; 3 past a multiple of 256, near the axis maximum"
+  },
+  {
+   "id": "t191",
+   "axes": {
+    "n_tokens": 191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 191; one short of a multiple of 64"
+  },
+  {
+   "id": "t32767",
+   "axes": {
+    "n_tokens": 32767
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 4681 or batch 31 x sequence 1057; one below the axis maximum: 63, 127 and 255 past multiples of 64, 128 and 256"
+  },
+  {
+   "id": "t255",
+   "axes": {
+    "n_tokens": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 255; one short of a multiple of 128"
+  },
+  {
+   "id": "t276_skewed",
+   "axes": {
+    "n_tokens": 276
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 276 or batch 2 x sequence 138; 20 modulo 32; skewed tokens that keep 10, 15 or 20% of their units"
+  },
+  {
+   "id": "t461",
+   "axes": {
+    "n_tokens": 461
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 461; odd, 205 past 256"
+  },
+  {
+   "id": "t512",
+   "axes": {
+    "n_tokens": 512
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 512 or batch 2 x sequence 256"
+  },
+  {
+   "id": "t794",
+   "axes": {
+    "n_tokens": 794
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 794 or batch 2 x sequence 397; 26 modulo 32"
+  },
+  {
+   "id": "t987",
+   "axes": {
+    "n_tokens": 987
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 987 or batch 3 x sequence 329; odd, 219 past a multiple of 256"
+  },
+  {
+   "id": "t1029",
+   "axes": {
+    "n_tokens": 1029
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1029 or batch 3 x sequence 343; 1 modulo 4, 5 past 1024"
+  },
+  {
+   "id": "t1030",
+   "axes": {
+    "n_tokens": 1030
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1030 or batch 2 x sequence 515; 2 modulo 4"
+  },
+  {
+   "id": "t1036",
+   "axes": {
+    "n_tokens": 1036
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1036 or batch 2 x sequence 518; 12 modulo 16"
+  },
+  {
+   "id": "t1227",
+   "axes": {
+    "n_tokens": 1227
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1227 or batch 3 x sequence 409; 3 modulo 4, 203 past a multiple of 256"
+  },
+  {
+   "id": "t2048",
+   "axes": {
+    "n_tokens": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 2048 or batch 2 x sequence 1024"
+  },
+  {
+   "id": "t2058",
+   "axes": {
+    "n_tokens": 2058
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2058 or batch 2 x sequence 1029; 2 modulo 4"
+  },
+  {
+   "id": "t2067",
+   "axes": {
+    "n_tokens": 2067
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2067 or batch 3 x sequence 689; 19 past 2048, 3 modulo 4"
+  },
+  {
+   "id": "t3096",
+   "axes": {
+    "n_tokens": 3096
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 3096 or batch 2 x sequence 1548; 24 modulo 32"
+  },
+  {
+   "id": "t4093",
+   "axes": {
+    "n_tokens": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 4093"
+  },
+  {
+   "id": "t4105",
+   "axes": {
+    "n_tokens": 4105
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4105 or batch 5 x sequence 821; 1 modulo 4, 9 past 4096"
+  },
+  {
+   "id": "t4110",
+   "axes": {
+    "n_tokens": 4110
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4110 or batch 2 x sequence 2055; 2 modulo 4"
+  },
+  {
+   "id": "t4112",
+   "axes": {
+    "n_tokens": 4112
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4112 or batch 2 x sequence 2056; an odd multiple of 16"
+  },
+  {
+   "id": "t6119",
+   "axes": {
+    "n_tokens": 6119
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6119 or batch 29 x sequence 211; 3 modulo 4, 231 past a multiple of 256"
+  },
+  {
+   "id": "t6172",
+   "axes": {
+    "n_tokens": 6172
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6172 or batch 2 x sequence 3086; 28 modulo 32"
+  },
+  {
+   "id": "t8192",
+   "axes": {
+    "n_tokens": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 8192 or batch 2 x sequence 4096"
+  },
+  {
+   "id": "t8200",
+   "axes": {
+    "n_tokens": 8200
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4100 or batch 4 x sequence 2050; 8 modulo 16"
+  },
+  {
+   "id": "t8213",
+   "axes": {
+    "n_tokens": 8213
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 43 x sequence 191; 1 modulo 4, 21 past 8192"
+  },
+  {
+   "id": "t8214",
+   "axes": {
+    "n_tokens": 8214
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4107 or batch 3 x sequence 2738; 2 modulo 4, 22 past 8192"
+  },
+  {
+   "id": "t9246",
+   "axes": {
+    "n_tokens": 9246
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4623 or batch 3 x sequence 3082; 30 modulo 32"
+  },
+  {
+   "id": "t12279",
+   "axes": {
+    "n_tokens": 12279
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 4093; 3 modulo 4, 247 past a multiple of 256"
+  },
+  {
+   "id": "t12320",
+   "axes": {
+    "n_tokens": 12320
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 6160 or batch 4 x sequence 3080; an odd multiple of 32"
+  },
+  {
+   "id": "t16384",
+   "axes": {
+    "n_tokens": 16384
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 2 x sequence 8192 or batch 4 x sequence 4096"
+  },
+  {
+   "id": "t16409",
+   "axes": {
+    "n_tokens": 16409
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 61 x sequence 269; odd, 25 past 16384"
+  },
+  {
+   "id": "t20544",
+   "axes": {
+    "n_tokens": 20544
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 6848 or batch 4 x sequence 5136; an odd multiple of 64"
+  },
+  {
+   "id": "t24704",
+   "axes": {
+    "n_tokens": 24704
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 6176 or batch 8 x sequence 3088; an odd multiple of 128"
+  },
+  {
+   "id": "t28416",
+   "axes": {
+    "n_tokens": 28416
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 7104 or batch 6 x sequence 4736; an odd multiple of 256"
+  },
+  {
+   "id": "t29184",
+   "axes": {
+    "n_tokens": 29184
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 7296 or batch 6 x sequence 4864; an odd multiple of 512"
+  }
+ ]
+}
