@@ -1,0 +1,492 @@
+{
+  "description": "Training micro-batches of GLM-4.7 (batch x sequence 128-8192) flattened to tokens, 128 to 49152: the experts act on each token alone. The largest case comes first, and large and small cases alternate.",
+  "cases": [
+    {
+      "id": "t49152_collapsed",
+      "axes": {
+        "num_tokens": 49152
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 8192, the axis maximum (an odd multiple of 16384, 16384 past 32768), with a collapsed router: 4 experts in nearly every token's top 8"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "num_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128, the axis minimum"
+    },
+    {
+      "id": "t49144",
+      "axes": {
+        "num_tokens": 49144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "49144 tokens (6 x 8192 - 8): just below the axis maximum, 56 past a multiple of 64 (24 modulo 32)"
+    },
+    {
+      "id": "t129",
+      "axes": {
+        "num_tokens": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 129: one token past 128 (1 modulo 32) in the 64-row tile band"
+    },
+    {
+      "id": "t45057",
+      "axes": {
+        "num_tokens": 45057
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "45057 tokens (11 x 4096 + 1): one token past a multiple of 4096 (and of 512, 1024 and 2048), above half the axis maximum"
+    },
+    {
+      "id": "t143",
+      "axes": {
+        "num_tokens": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 143: one short of a multiple of 16 (15 modulo 32)"
+    },
+    {
+      "id": "t40962",
+      "axes": {
+        "num_tokens": 40962
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "40962 tokens (2 x 20481): two tokens past a multiple of 4096 (10 x 4096 + 2), above half the axis maximum"
+    },
+    {
+      "id": "t146",
+      "axes": {
+        "num_tokens": 146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 146: 18 past 128 (18 modulo 32, 2 modulo 4) in the 64-row tile band"
+    },
+    {
+      "id": "t36867",
+      "axes": {
+        "num_tokens": 36867
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "36867 tokens (3 x 12289): three tokens past a multiple of 4096 (9 x 4096 + 3), above half the axis maximum"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "num_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 255: one short of a multiple of 128 and of 256 (31 modulo 32)"
+    },
+    {
+      "id": "t33024_sparse",
+      "axes": {
+        "num_tokens": 33024
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "33024 tokens (129 x 256, an odd multiple of 256) with 16 dead experts, above half the axis maximum"
+    },
+    {
+      "id": "t268",
+      "axes": {
+        "num_tokens": 268
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 268: 12 past 256 (12 modulo 32, 0 modulo 4) in the 128-row tile band"
+    },
+    {
+      "id": "t32896_peaked",
+      "axes": {
+        "num_tokens": 32896
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32896 tokens (257 x 128, an odd multiple of 128) with a more confident router, above half the axis maximum"
+    },
+    {
+      "id": "t278",
+      "axes": {
+        "num_tokens": 278
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 278: 22 past 256 (22 modulo 32, 2 modulo 4) in the 128-row tile band"
+    },
+    {
+      "id": "t32768",
+      "axes": {
+        "num_tokens": 32768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192"
+    },
+    {
+      "id": "t279",
+      "axes": {
+        "num_tokens": 279
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 279: 23 past 256 (23 modulo 32, 3 modulo 4) in the 128-row tile band"
+    },
+    {
+      "id": "t28700",
+      "axes": {
+        "num_tokens": 28700
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "28700 tokens (7 x 4100): 28 modulo 32, 0 modulo 4, above half the axis maximum"
+    },
+    {
+      "id": "t409_collapsed",
+      "axes": {
+        "num_tokens": 409
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 409 (25 modulo 32, 1 modulo 4) with a collapsed router, in the 128-row tile band: a tail past half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t28679",
+      "axes": {
+        "num_tokens": 28679
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "28679 tokens (7 x 4097): 7 past 7 x 4096 (7 modulo 32, 3 modulo 4), above half the axis maximum"
+    },
+    {
+      "id": "t512",
+      "axes": {
+        "num_tokens": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 512"
+    },
+    {
+      "id": "t24589",
+      "axes": {
+        "num_tokens": 24589
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "24589 tokens (67 x 367): 13 past 6 x 4096 (13 modulo 32, 1 modulo 4), above half the axis maximum"
+    },
+    {
+      "id": "t529",
+      "axes": {
+        "num_tokens": 529
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 529: 17 past 512 (17 modulo 32, 1 modulo 4) in the 128-row tile band"
+    },
+    {
+      "id": "t20494",
+      "axes": {
+        "num_tokens": 20494
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "20494 tokens (2 x 10247): 14 past 5 x 4096 (14 modulo 32, 2 modulo 4)"
+    },
+    {
+      "id": "t830",
+      "axes": {
+        "num_tokens": 830
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 830 (30 modulo 32, 2 modulo 4) in the 128-row tile band"
+    },
+    {
+      "id": "t16448",
+      "axes": {
+        "num_tokens": 16448
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16448 tokens (257 x 64): an odd multiple of 64"
+    },
+    {
+      "id": "t907",
+      "axes": {
+        "num_tokens": 907
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 907 (prime; 11 modulo 32, 3 modulo 4) in the 128-row tile band: a tail past half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "num_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 2 x sequence 8192"
+    },
+    {
+      "id": "t1043",
+      "axes": {
+        "num_tokens": 1043
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 1043: 19 past 1024 (19 modulo 32, 3 modulo 4) in the 256-row tile band"
+    },
+    {
+      "id": "t12291",
+      "axes": {
+        "num_tokens": 12291
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12291 tokens (3 x 4097): three tokens past 12288, a multiple of 4096"
+    },
+    {
+      "id": "t1050",
+      "axes": {
+        "num_tokens": 1050
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 525: 26 past 1024 (26 modulo 32, 2 modulo 4)"
+    },
+    {
+      "id": "t10153",
+      "axes": {
+        "num_tokens": 10153
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "10153 tokens (11 x 923): 169 past a multiple of 256, past half a 128- and a 256-token tile (9 modulo 32, 1 modulo 4)"
+    },
+    {
+      "id": "t1172",
+      "axes": {
+        "num_tokens": 1172
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 293: 148 past 1024, past half a 128- and a 256-token tile (20 modulo 32, 0 modulo 4)"
+    },
+    {
+      "id": "t8224",
+      "axes": {
+        "num_tokens": 8224
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8224 tokens (257 x 32): an odd multiple of 32"
+    },
+    {
+      "id": "t1288",
+      "axes": {
+        "num_tokens": 1288
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 161: 8 modulo 32, 0 modulo 4"
+    },
+    {
+      "id": "t8194",
+      "axes": {
+        "num_tokens": 8194
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4097: two tokens past 8192"
+    },
+    {
+      "id": "t1541_peaked",
+      "axes": {
+        "num_tokens": 1541
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 1541 (5 modulo 32, 1 modulo 4) with a more confident router"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "num_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192"
+    },
+    {
+      "id": "t2048",
+      "axes": {
+        "num_tokens": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2048"
+    },
+    {
+      "id": "t7195",
+      "axes": {
+        "num_tokens": 7195
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 7195 (27 modulo 32, 3 modulo 4)"
+    },
+    {
+      "id": "t2051",
+      "axes": {
+        "num_tokens": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 2051: three tokens past 2048 (3 modulo 32)"
+    },
+    {
+      "id": "t6150",
+      "axes": {
+        "num_tokens": 6150
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 3075: 6 past 6144 (6 modulo 32, 2 modulo 4)"
+    },
+    {
+      "id": "t2058",
+      "axes": {
+        "num_tokens": 2058
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 1029: 10 past 2048 (10 modulo 32, 2 modulo 4)"
+    },
+    {
+      "id": "t6148",
+      "axes": {
+        "num_tokens": 6148
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 1537: 4 past 6144 (4 modulo 32, 0 modulo 4)"
+    },
+    {
+      "id": "t2101",
+      "axes": {
+        "num_tokens": 2101
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 2101: 53 past 2048 (21 modulo 32, 1 modulo 4)"
+    },
+    {
+      "id": "t4608_sparse",
+      "axes": {
+        "num_tokens": 4608
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4608 tokens (9 x 512, an odd multiple of 512) with 16 dead experts"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "num_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093 (the Census inventory point; 29 modulo 32)"
+    },
+    {
+      "id": "t4112",
+      "axes": {
+        "num_tokens": 4112
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4112 tokens (257 x 16): an odd multiple of 16"
+    },
+    {
+      "id": "t4097",
+      "axes": {
+        "num_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x 4097: one token past 4096 (and past a multiple of 512, 1024 and 2048)"
+    }
+  ]
+}

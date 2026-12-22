@@ -1,0 +1,152 @@
+schema_version: 3
+description: >-
+  Routed experts of the Kimi K2 / Kimi K2.5 MoE block (Transformers DeepseekV3Experts) in a training forward, bfloat16,
+  for one rank of 2-way expert parallelism: 192 of the layer's 384 experts, with the rank's local routing. Each token
+  keeps its 8 routing slots; a slot whose expert is on the rank has its id (0 to 191), and a slot routed to the other
+  rank has the off-rank id 192 (num_experts, the empty_id of topk_ids) and is no pair of this rank: its weight, finite
+  as every router weight is, adds nothing. For each token t and each on-rank slot k, e = topk_ids[t, k]: [gate | up] =
+  hidden_states[t] @ w13[e].T (gate the first, up the second 2048 of the 4096 outputs; w13 is gate_up_proj), a =
+  silu(gate) * up, y = (a @ w2[e].T) * topk_weights[t, k] (w2 is down_proj); out[t] = sum over the token's on-rank
+  slots of y, rounded to bfloat16 (zero for a token without one). The router decisions (topk_ids, topk_weights, the
+  weights already multiplied by routed_scaling_factor 2.827) are given.
+operator:
+  name: fused_moe
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 36867, description: Tokens of the training micro-batch the expert-parallel group shares (batch x sequence length).}
+    top_k: {kind: const, value: 8, description: "Experts selected per token, on either rank (num_experts_per_tok)."}
+    num_experts: {kind: const, value: 192, description: "Routed experts of the rank (n_routed_experts 384 over 2 expert-parallel ranks), also the off-rank id."}
+    hidden_size: {kind: const, value: 7168, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 2048, description: Expert intermediate width (moe_intermediate_size).}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): unit mean square, per-channel scales exp(0.5 z), 4 outlier channels,
+        a common component of norm 24, and one massive-activation token in 1024 holding +-84.7 in one channel.
+    w13:
+      kind: tensor
+      shape: [num_experts, gate_up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        gate_up_proj, gate rows first: normal with std 0.02; per expert 8 units with gate rows 32 times larger, 16 with
+        gate rows 5 times larger, and one unit whose gate and up rows hold +-4 in the massive channel.
+    w2:
+      kind: tensor
+      shape: [num_experts, hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        down_proj: normal with std 0.02; the columns of the 32x, 5x and massive-channel units 8, 2 and 256 times
+        smaller. Structure keyed on the case id's suffix: _hardtail, the tail experts' w2 8 times larger.
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        The router's sigmoid scores of each token's 8 experts (on and off the rank) renormalized to sum to one and
+        multiplied by routed_scaling_factor 2.827, in float32.
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      empty_id: num_experts
+      distribution: {kind: generator}
+      description: >-
+        DeepseekV3TopkRouter's top 8 of all 384 experts in float64, in descending order of the biased score, as the
+        rank's local ids: 0 to 191 for the rank's experts (distinct within a token), 192 for a slot routed to the other
+        rank. The last 4 tokens always have a slot on the rank. Up to four of the rank's experts (all four on the scored
+        draws from 8192 tokens up outside _collapsed, none in _collapsed) hold only pairs of weight 0.4 or more, their
+        row counts 1, 3 and 31 past a multiple of 256 and one short of one (or of 128 or 64 where fewer pairs exist).
+        Structure keyed on the case id's suffix: _collapsed,
+        4 of the rank's experts in nearly every token's top 8; _peaked, router logits of std 5 about a mean of -12.5
+        instead of 2 about -5; _sparse, 16 of the rank's experts never chosen (its first 4, its last 4 and a run of 8
+        consecutive experts between); _onrank, every slot of every token on the rank.
+  outputs:
+    out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path:
+      - aiter/ops/triton/_triton_kernels/moe/moe_align_block_size.py
+      - aiter/ops/triton/moe/moe_align_block_size.py
+      - op_tests/triton_tests/moe/test_moe_align_block_size.py
+      - aiter/ops/triton/_triton_kernels/moe/moe_op_silu_fused.py
+      - aiter/ops/triton/moe/moe_op_silu_fused.py
+      - aiter/ops/triton/_triton_kernels/moe/moe_op.py
+      - aiter/ops/triton/moe/moe_op.py
+      - aiter/ops/triton/_triton_kernels/moe/reduce.py
+      - aiter/ops/triton/moe/reduce.py
+      - aiter/ops/triton/utils/moe_config_utils.py
+      - aiter/ops/triton/configs/moe/gfx950-MOE-DEFAULT.json
+      - aiter/ops/triton/utils/_triton/kernel_repr.py
+      - aiter/ops/triton/utils/_triton/pid_preprocessing.py
+      - aiter/ops/triton/utils/_triton/moe_common.py
+      - aiter/ops/triton/utils/device_info.py
+      - aiter/ops/triton/_triton_kernels/activation.py
+      - aiter/ops/triton/_triton_kernels/moe/activations.py
+    license: MIT
+    modifications: >-
+      The Triton kernels _moe_align_block_size_stage{1..4}_kernel, _fused_moe_silu_kernel, _fused_moe_kernel and
+      _reduce_grouped with their helpers, copied verbatim except that _reduce_grouped loses its gfx1250-only
+      tensor-descriptor loads and _swiglu's parameter input is renamed. The launchers moe_align_block_size_triton,
+      fused_moe_silu, fused_moe and reduce_grouped keep only the unquantized, non-persistent Triton path (no
+      logging, quantization, persistent-kernel or Gluon switches); moe_align_block_size_triton also returns its
+      cumulative padded row counts; the align buffers are allocated as in triton_moe_align_block_size of the AITER
+      MoE align test. get_optimal_moe_config uses the gfx950 bfloat16 table embedded as a dict. run() chains
+      align, the SiLU-fused gate/up GEMM, the routing-weighted down GEMM and the top-k reduction (the reduction's
+      split axis is the top-k slot), writing the preallocated output. For the rank's local routing, run() sorts
+      over num_experts + 1 ids, so the off-rank slots (id num_experts) form the last run of blocks, and gives
+      those blocks the expert id -1, the kernels' marker of an expert that is not on the rank (one added Triton
+      kernel): the down GEMM's expert-parallel path writes their rows as zeros, and the SiLU-fused GEMM runs over
+      the on-rank blocks only (its token-count bound is the on-rank experts' padded rows), because its own
+      expert-parallel path writes zeros over the full gate/up width into a row of half that width, past the row's
+      end.
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/integrations/moe.py
+      - src/transformers/models/deepseek_v3/modeling_deepseek_v3.py
+    license: Apache-2.0
+    modifications: >-
+      grouped_mm_experts_forward (src/transformers/integrations/moe.py lines 424-537), the experts implementation
+      Transformers selects by default for DeepseekV3Experts (src/transformers/models/deepseek_v3/modeling_deepseek_v3.py
+      lines 161-198), with _grouped_linear (386-421) and _default_apply_gate (568-579), specialized to
+      DeepseekV3Experts (gate and up concatenated, not transposed, no bias, SiLU, no post-expert norm) at the per-rank
+      expert count of 2-way expert parallelism, taking the weights as arguments. Off-rank slots (id num_experts) are
+      handled as upstream's expert-parallel path does (sorted after every expert's rows, left out of the per-expert
+      counts, a zero row); instead of masking their rows, the port never computes them and reads a zero row for
+      them. torch._grouped_mm is replaced by a fixed-shape equivalent, because on ROCm it copies its offsets to the
+      host and cannot be captured in a CUDA graph: the sorted rows are gathered into blocks of a power-of-two size
+      chosen from the slot count, each expert's rows padded to whole blocks, and each grouped product is a torch.bmm
+      of the blocks against their experts' gathered weights; the number of blocks is the most any routing needs
+      (every slot on the rank). The blocks run a fixed number at a time (both products and the gate for each group of
+      blocks, the down product written into one buffer of all blocks), and the routing weights multiply the rows
+      after they are restored to token order (the same products), a fixed number of tokens at a time, so the
+      gathered weights and float32 rows stay a few GB. The sum over the top-k rows is written into the preallocated
+      output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.004}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
