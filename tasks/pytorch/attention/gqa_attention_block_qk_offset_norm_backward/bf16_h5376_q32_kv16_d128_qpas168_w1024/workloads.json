@@ -1,0 +1,651 @@
+{
+ "description": "Training micro-batches of Gemma 3 27B's sliding-attention layers for the block's backward: batch 1-8 sequences of 128-8192 tokens (at most 65536), every sequence attending causally to itself within a window of 1024 keys. Eight performance cases from 128 to 32768 tokens include the Census inventory point (1 x 4093). Correctness-only cases: both axes at their maximum; lengths below, at and just past the window; token counts at every residue modulo 32 overall and at every residue modulo 4 within each power-of-two range from 128 up, lengths at every residue modulo 16; odd batches of short, mid-length and long sequences; sequences ending 1, 2 or 3 rows past a multiple of 256 rows or one row short of a multiple of 1024 or 8192 rows, short and long, alone and in batches; sequence lengths that are odd multiples of 64 rows (192 to 8128) and of each power of two from 128 to 2048 rows, short and long, alone and in batches; and three _edgekeysall cases whose tokens at the window's edge of tile starts and ends carry a larger component along the direction the edge heads read, and two _hardtail cases whose batch's last 256 tokens carry 16 times the output gradient. The largest case comes first, and each other case of 16384 tokens or more follows a small one.",
+ "cases": [
+  {
+   "id": "b8_s8192",
+   "axes": {
+    "batch": 8,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "both axes at their maximum (65536 tokens)"
+  },
+  {
+   "id": "b1_s128",
+   "axes": {
+    "batch": 1,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "the shortest training sequence"
+  },
+  {
+   "id": "b8_s8191_hardtail",
+   "axes": {
+    "batch": 8,
+    "seq_len": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "65528 tokens (8 x 8191): every sequence ends one short of a multiple of 64 to 8192 rows; the batch's last 256 tokens carry 16 times the output gradient"
+  },
+  {
+   "id": "b1_s136",
+   "axes": {
+    "batch": 1,
+    "seq_len": 136
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 136 tokens: it ends 8 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b7_s7753_hardtail",
+   "axes": {
+    "batch": 7,
+    "seq_len": 7753
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "54271 tokens (7 x 7753): every sequence ends 9 rows past a multiple of 64 rows; the token count is one short of a multiple of 256; the batch's last 256 tokens carry 16 times the output gradient"
+  },
+  {
+   "id": "b1_s140",
+   "axes": {
+    "batch": 1,
+    "seq_len": 140
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 140 tokens: it ends 12 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b6_s6145",
+   "axes": {
+    "batch": 6,
+    "seq_len": 6145
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "36870 tokens (6 x 6145): every sequence ends 1 row past a multiple of 64 to 2048 rows"
+  },
+  {
+   "id": "b1_s142",
+   "axes": {
+    "batch": 1,
+    "seq_len": 142
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 142 tokens: it ends 14 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b7_s4867",
+   "axes": {
+    "batch": 7,
+    "seq_len": 4867
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "34069 tokens (7 x 4867): every sequence ends 3 rows past a multiple of 64 to 256 rows"
+  },
+  {
+   "id": "b1_s144",
+   "axes": {
+    "batch": 1,
+    "seq_len": 144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 144 tokens: it ends 16 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b4_s8192",
+   "axes": {
+    "batch": 4,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "32768 tokens as four of the longest sequences"
+  },
+  {
+   "id": "b1_s147",
+   "axes": {
+    "batch": 1,
+    "seq_len": 147
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 147 tokens: it ends 19 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b3_s8192_edgekeysall",
+   "axes": {
+    "batch": 3,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "24576 tokens (3 x 8192): tokens at the window's edge of tile starts and ends carry a larger component along u"
+  },
+  {
+   "id": "b1_s153",
+   "axes": {
+    "batch": 1,
+    "seq_len": 153
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 153 tokens: it ends 25 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b5_s4098",
+   "axes": {
+    "batch": 5,
+    "seq_len": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "20490 tokens (5 x 4098): every sequence ends 2 rows past a multiple of 64 to 4096 rows"
+  },
+  {
+   "id": "b2_s128",
+   "axes": {
+    "batch": 2,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "256 tokens (2 x 128): a token-count residue"
+  },
+  {
+   "id": "b5_s4097",
+   "axes": {
+    "batch": 5,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "20485 tokens (5 x 4097): every sequence ends 1 row past a multiple of 64 to 4096 rows"
+  },
+  {
+   "id": "b1_s267",
+   "axes": {
+    "batch": 1,
+    "seq_len": 267
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 267 tokens: it ends 11 rows past a multiple of 64 to 256 rows"
+  },
+  {
+   "id": "b7_s2349",
+   "axes": {
+    "batch": 7,
+    "seq_len": 2349
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "16443 tokens (7 x 2349): a token-count residue"
+  },
+  {
+   "id": "b1_s269",
+   "axes": {
+    "batch": 1,
+    "seq_len": 269
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 269 tokens: it ends 13 rows past a multiple of 64 to 256 rows"
+  },
+  {
+   "id": "b4_s4096",
+   "axes": {
+    "batch": 4,
+    "seq_len": 4096
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "16384 tokens as four sequences of 4096"
+  },
+  {
+   "id": "b2_s139",
+   "axes": {
+    "batch": 2,
+    "seq_len": 139
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "278 tokens (2 x 139): every sequence ends 11 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b4_s128",
+   "axes": {
+    "batch": 4,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "512 tokens (4 x 128): a token-count residue"
+  },
+  {
+   "id": "b1_s519",
+   "axes": {
+    "batch": 1,
+    "seq_len": 519
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 519 tokens: it ends 7 rows past a multiple of 64 to 512 rows"
+  },
+  {
+   "id": "b1_s529",
+   "axes": {
+    "batch": 1,
+    "seq_len": 529
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 529 tokens: it ends 17 rows past a multiple of 64 to 512 rows"
+  },
+  {
+   "id": "b5_s128",
+   "axes": {
+    "batch": 5,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "640 tokens (5 x 128): an odd batch of short sequences"
+  },
+  {
+   "id": "b5_s202",
+   "axes": {
+    "batch": 5,
+    "seq_len": 202
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1010 tokens (5 x 202): every sequence ends 10 rows past a multiple of 64 rows; an odd batch of short sequences"
+  },
+  {
+   "id": "b8_s128",
+   "axes": {
+    "batch": 8,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "eight of the shortest training sequences (1024 tokens)"
+  },
+  {
+   "id": "b1_s1025",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 1025 tokens: it ends 1 row past a multiple of 64 to 1024 rows; one key past the window"
+  },
+  {
+   "id": "b1_s1027",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1027
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 1027 tokens: it ends 3 rows past a multiple of 64 to 1024 rows"
+  },
+  {
+   "id": "b2_s514",
+   "axes": {
+    "batch": 2,
+    "seq_len": 514
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1028 tokens (2 x 514): every sequence ends 2 rows past a multiple of 64 to 512 rows"
+  },
+  {
+   "id": "b5_s324",
+   "axes": {
+    "batch": 5,
+    "seq_len": 324
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1620 tokens (5 x 324): every sequence ends 4 rows past a multiple of 64 rows; an odd batch of short sequences"
+  },
+  {
+   "id": "b2_s1023",
+   "axes": {
+    "batch": 2,
+    "seq_len": 1023
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2046 tokens (2 x 1023): every sequence ends one short of a multiple of 64 to 1024 rows; one key short of the window"
+  },
+  {
+   "id": "b1_s2048",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "one sequence of two windows"
+  },
+  {
+   "id": "b1_s2050",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2050
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 2050 tokens: it ends 2 rows past a multiple of 64 to 2048 rows"
+  },
+  {
+   "id": "b3_s1029_edgekeysall",
+   "axes": {
+    "batch": 3,
+    "seq_len": 1029
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3087 tokens (3 x 1029): every sequence ends 5 rows past a multiple of 64 to 1024 rows; tokens at the window's edge of tile starts and ends carry a larger component along u"
+  },
+  {
+   "id": "b7_s548",
+   "axes": {
+    "batch": 7,
+    "seq_len": 548
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3836 tokens (7 x 548): an odd batch of short sequences"
+  },
+  {
+   "id": "b1_s4093",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "the Census v2 training inventory point (batch 1, 4093 tokens)"
+  },
+  {
+   "id": "b8_s512",
+   "axes": {
+    "batch": 8,
+    "seq_len": 512
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4096 tokens (8 x 512): a token-count residue"
+  },
+  {
+   "id": "b1_s4097",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 4097 tokens: it ends 1 row past a multiple of 64 to 4096 rows"
+  },
+  {
+   "id": "b1_s4098",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 4098 tokens: it ends 2 rows past a multiple of 64 to 4096 rows"
+  },
+  {
+   "id": "b1_s4099",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 4099 tokens: it ends 3 rows past a multiple of 64 to 4096 rows"
+  },
+  {
+   "id": "b1_s8191",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 8191 tokens: it ends one short of a multiple of 64 to 8192 rows"
+  },
+  {
+   "id": "b1_s8192",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "the longest sequence (8192 tokens)"
+  },
+  {
+   "id": "b8_s1024",
+   "axes": {
+    "batch": 8,
+    "seq_len": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "8192 tokens as eight sequences of exactly one window"
+  },
+  {
+   "id": "b5_s1643",
+   "axes": {
+    "batch": 5,
+    "seq_len": 1643
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "8215 tokens (5 x 1643): a token-count residue"
+  },
+  {
+   "id": "b7_s1174",
+   "axes": {
+    "batch": 7,
+    "seq_len": 1174
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "8218 tokens (7 x 1174): every sequence ends 22 rows past a multiple of 64 to 128 rows"
+  },
+  {
+   "id": "b3_s4099_edgekeysall",
+   "axes": {
+    "batch": 3,
+    "seq_len": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "12297 tokens (3 x 4099): every sequence ends 3 rows past a multiple of 64 to 4096 rows; tokens at the window's edge of tile starts and ends carry a larger component along u"
+  },
+  {
+   "id": "b1_s192",
+   "axes": {
+    "batch": 1,
+    "seq_len": 192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 192 tokens: 3 x 64, an odd multiple of 64 rows (64 past a multiple of 128)"
+  },
+  {
+   "id": "b7_s8128",
+   "axes": {
+    "batch": 7,
+    "seq_len": 8128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "56896 tokens (7 x 8128): every sequence 127 x 64, an odd multiple of 64 rows (64 past a multiple of 128); the token count is 889 x 64"
+  },
+  {
+   "id": "b3_s320",
+   "axes": {
+    "batch": 3,
+    "seq_len": 320
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "960 tokens (3 x 320): every sequence 5 x 64, an odd multiple of 64 rows (64 past a multiple of 128); the token count is 15 x 64"
+  },
+  {
+   "id": "b5_s7040",
+   "axes": {
+    "batch": 5,
+    "seq_len": 7040
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "35200 tokens (5 x 7040): every sequence 55 x 128, an odd multiple of 128 rows (128 past a multiple of 256); the token count is 275 x 128"
+  },
+  {
+   "id": "b2_s1088",
+   "axes": {
+    "batch": 2,
+    "seq_len": 1088
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2176 tokens (2 x 1088): every sequence 17 x 64, an odd multiple of 64 rows (64 past a multiple of 128); the token count is 17 x 128"
+  },
+  {
+   "id": "b3_s6144",
+   "axes": {
+    "batch": 3,
+    "seq_len": 6144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "18432 tokens (3 x 6144): every sequence 3 x 2048, an odd multiple of 2048 rows (2048 past a multiple of 4096); the token count is 9 x 2048"
+  },
+  {
+   "id": "b1_s8128",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 8128 tokens: 127 x 64, an odd multiple of 64 rows (64 past a multiple of 128)"
+  },
+  {
+   "id": "b2_s3072",
+   "axes": {
+    "batch": 2,
+    "seq_len": 3072
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "6144 tokens (2 x 3072): every sequence 3 x 1024, an odd multiple of 1024 rows (1024 past a multiple of 2048); the token count is 3 x 2048"
+  },
+  {
+   "id": "b1_s7936",
+   "axes": {
+    "batch": 1,
+    "seq_len": 7936
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 7936 tokens: 31 x 256, an odd multiple of 256 rows (256 past a multiple of 512)"
+  },
+  {
+   "id": "b1_s7680",
+   "axes": {
+    "batch": 1,
+    "seq_len": 7680
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "a single sequence of 7680 tokens: 15 x 512, an odd multiple of 512 rows (512 past a multiple of 1024)"
+  }
+ ]
+}
