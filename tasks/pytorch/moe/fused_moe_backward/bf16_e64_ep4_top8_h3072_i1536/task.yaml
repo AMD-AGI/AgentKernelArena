@@ -1,0 +1,116 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the routed experts of the MiniMax-M2.7 MoE block (Transformers
+  MiniMaxM2Experts) in bfloat16, for one rank of 4-way expert parallelism: 64 of the layer's 256 experts, with the
+  rank's local routing. Each token keeps its 8 routing slots; a slot whose expert is on the rank has its id (0 to 63),
+  and a slot routed to another rank has the off-rank id 64 (num_experts) and is no pair of this rank: its weight,
+  finite as every router weight is, counts for nothing. The forward is out[t] = sum over the token's on-rank slots k
+  of y, with y = (silu(gate) * up) @ w2[e].T * topk_weights[t, k] for e = topk_ids[t, k] and [gate | up] =
+  hidden_states[t] @ w13[e].T (gate the first, up the second 1536 of the 3072 outputs; w13 is gate_up_proj, w2 is
+  down_proj; the routing weights are float32). Given grad_out, the outputs are the gradients of hidden_states, w13, w2
+  (bfloat16) and topk_weights (float32), every on-rank pair contributing: with a = silu(gate) * up and g = grad_out[t]
+  @ w2[e] * topk_weights[t, k], grad_up = g * silu(gate), grad_gate = g * up * silu'(gate), grad_hidden_states[t] +=
+  [grad_gate | grad_up] @ w13[e], grad_w13[e] += [grad_gate | grad_up]^T hidden_states[t], grad_w2[e] +=
+  topk_weights[t, k] grad_out[t]^T a and grad_topk_weights[t, k] = grad_out[t] . (a @ w2[e].T). Off-rank slots get a
+  zero grad_topk_weights, tokens without an on-rank slot a zero grad_hidden_states row and experts without rows zero
+  weight gradients. The router decisions (topk_ids) are given; nothing the forward saved is.
+operator:
+  name: fused_moe_backward
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch the expert-parallel group shares (batch x sequence length).}
+    top_k: {kind: const, value: 8, description: "Experts selected per token, on any rank (num_experts_per_tok)."}
+    num_experts: {kind: const, value: 64, description: "Routed experts of the rank (num_local_experts 256 over 4 expert-parallel ranks), also the off-rank id."}
+    hidden_size: {kind: const, value: 3072, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 1536, description: Expert intermediate width (intermediate_size).}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, a common component, spike tokens
+      description: "Post-attention RMS-norm output: per-channel scales exp(0.25 z), unit mean square, plus a common component of norm 16 every token shares; one spike token in 256 (at least one) holds 16 times the median channel scale in 4 shared channels."
+    w13:
+      kind: tensor
+      shape: [num_experts, gate_up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 0.02, 8 units per expert with gate rows 32x and up rows 1/32x, 16 with gate rows 5x and up rows 1/5x
+      description: "Gate and up projections (gate_up_proj, gate rows first): normal with std 0.02; per expert, 8 units with gate rows 32 times larger and up rows 32 times smaller, and 16 with gate rows 5 times larger and up rows 5 times smaller. In cases whose id ends in _tails, 8 of the 16 get gate rows along the hidden states' common component plus 0.08 times their drawn rows, so that their gates sit in bands around 4.25, 4.25, 4.75, 4.75, -4.5, -5.5, -6.5 and -7.5, and up rows along it too (up values about 4.4 for the positive bands and 11, 24, 56 and 134 for the negative ones)."
+    w2:
+      kind: tensor
+      shape: [num_experts, hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 0.02, the 32x units' columns 1/32x (outside _tails)
+      description: "Down projections (down_proj): normal with std 0.02; the columns of the 8 units per expert whose gate rows in w13 are 32 times larger are 32 times smaller, except in cases whose id ends in _tails, which keep them at the ordinary scale (SiLU's derivative deep in its tails then reaches grad_hidden_states at an ordinary unit's size) and make the positive near-tail bands' columns 2.5 times larger."
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: "The router's sigmoid scores of each token's 8 chosen experts renormalized to sum to one, on and off the rank, in float32; a token's 8 slots come in a random order (the router's top-k leaves it unspecified); the case-id suffix sets the router (see topk_ids)."
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      empty_id: num_experts
+      distribution: {kind: generator}  # 0-63 on the rank, 64 off-rank
+      description: "Local routing of MiniMaxM2TopKRouter over all 256 experts (the 8 best biased sigmoid scores; the rank holds experts 0-63; 64 marks an off-rank slot; a token's on-rank ids are distinct). Counting back from the last token, the last 32 tokens have 4, 0 and 8 slots on the rank in turn (all 8 in _onrank cases). The case-id suffix sets the router: _collapsed (4 of the rank's experts in nearly every token's top 8), _peaked (logits of mean -12 and std 4), _sparse (16 dead experts on the rank: 0-3, 60-63 and a run of 8), _onrank (every slot on the rank), _tailexperts (up to four of the rank's experts, the four with the most pairs of weight 0.1 or more, keep only such pairs and the last 32 tokens' pairs, their row counts 1, 3, 31 and -1 modulo 256, or modulo 128 or 64 where fewer pairs exist, a target with too few pairs even for a 64-row tile skipped); other cases (_tails, _masked and _hardtail included), and cases added without a suffix, the default router (logits of mean -4 and std 2)."
+    grad_out:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: RMS 2^-20 or 2^-8 (per draw), per-token scales
+      description: "Gradient of the layer's output: RMS 2^-20 (a token-mean loss) or, with probability one half per draw, 2^-8 (a token-sum loss), rows scaled by exp(0.5 z); in cases whose id contains _hardtail the last 256 tokens' rows are then 16 times larger, and in cases whose id ends in _tailexperts the rows of tokens with a pair on a tail expert. Cases whose id ends in _masked have the rows of the last floor(T / 32) of the T tokens (at least 16) and of floor(T / 64) (at least 8) of the earlier tokens, drawn among those with an on-rank slot that are not spike tokens, exactly zero (right-padded tokens, and loss-masked ones at the last MoE layer)."
+  outputs:
+    grad_hidden_states: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+    grad_w13: {shape: [num_experts, gate_up_size, hidden_size], dtype: bfloat16}
+    grad_w2: {shape: [num_experts, hidden_size, intermediate_size], dtype: bfloat16}
+    grad_topk_weights: {shape: [num_tokens, top_k], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/integrations/moe.py
+    license: Apache-2.0
+    modifications: >-
+      The backward that autograd takes through grouped_mm_experts_forward (lines 424-537), the experts
+      implementation Transformers selects by default for MiniMaxM2Experts
+      (src/transformers/models/minimax_m2/modeling_minimax_m2.py lines 67-104), with _grouped_linear (386-421) and
+      _default_apply_gate (568-579), specialized to MiniMaxM2Experts (gate and up concatenated, not transposed, no
+      bias, SiLU, no post-expert norm) at MiniMax-M2.7's per-rank expert count of 4-way expert parallelism, taking
+      the weights as arguments and the routing weights in float32. Off-rank slots (id num_experts) are handled as
+      upstream's expert-parallel path does (sorted after every expert's rows, left out of the per-expert counts, zero
+      gradients); instead of masking their rows, the port never computes them and reads their gradients from a zero
+      row. Nothing the forward saved is given, so the forward is recomputed and its backward written out node by node
+      with autograd's dtypes and rounding points (the routing-weight product's gradients in float32, the grouped
+      products' gradients in bfloat16, the gating's backward taken by torch.autograd.grad, the hidden states'
+      gradient accumulated by one index_put_ in bfloat16). torch._grouped_mm is replaced by a fixed-shape
+      equivalent, because on ROCm it copies its offsets to the host and cannot be captured in a CUDA graph: the
+      sorted rows are gathered into blocks of a power-of-two size chosen from the slot count, each expert's rows
+      padded to whole blocks, and each grouped product is a torch.bmm of the blocks against their experts' gathered
+      weights; the number of blocks is the most any routing needs (every slot on the rank) and padding rows get a
+      zero routing weight. The blocks run a fixed number at a time through the whole backward, so the gathered
+      weights and float32 products stay a few GB. A grouped weight gradient is one float32 torch.bmm per block,
+      summed over each run of an expert's consecutive blocks (a float32 product with the runs' 0/1 matrix), added to
+      the expert's float32 sum with index_add_ and rounded once to bfloat16. The hidden states' gradient rows of all
+      blocks are written into one buffer, and the slots' rows gathered from it in sorted order are accumulated by a
+      single index_put_. run() copies the gradients into the preallocated outputs.
+compare:
+  grad_hidden_states: {bound: baseline_relative, k: 7, max_violation_fraction: 0.00002}
+  grad_w13: {bound: sqnr, min_db: 43.5}
+  grad_w2: {bound: sqnr, min_db: 43.5}
+  grad_topk_weights: {bound: sqnr, min_db: 42}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
