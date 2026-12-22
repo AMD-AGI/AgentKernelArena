@@ -1,0 +1,817 @@
+{
+  "description": "Gemma 3n E4B's full-attention layers that reuse layer 19's keys and values, backward, in training micro-batches of 1-8 sequences of 128-8192 tokens, every sequence attending causally to itself from position 0. Nine performance cases from 128 to 32768 tokens: 1 x 128, 8 x 128, 1 x 2048, the Census inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048, 8 x 1024), 8 x 4096 and 4 x 8192. Correctness-only cases: 8 x 8192 (first); token counts at every residue modulo 32, sequence lengths at every residue modulo 16, and token counts at every residue modulo 4 within each power-of-two band from 128 up; long sequences whose last 64-, 128- and 256-row tiles hold 1 row, a few rows or one row short of a tile, alone and in batches; sequence lengths 1, 2 or 3 past a multiple of 1024 (1 x 1025, 2 x 1026, 3 x 1027, 8 x 7169), of 2048 (2 x 2049) and of 4096 (1 x 4097, 1 x 4098, 8 x 4099), so that a last chunk of 512 to 4096 rows holds 1 to 3 rows; the largest token counts with a partial last block of 4 to 256 tokens, with the batch's last 256 tokens carrying 16 times the output gradient (_hardtail); odd multiples of 32 to 2048 tokens in [4096, 8192) and in [32768, 65536]; lengths one short of 144, 160, 192 and 256; odd batches of short, mid-length and long sequences. The long partial-tile cases, the chunk-tail cases but 1 x 1025 and 2 x 1026, and every correctness-only case above 2048 tokens that is not _hardtail and whose token count is 2 or 3 modulo 4 or has a residue modulo 32 no case of at most 2048 tokens has, carry 16 times the output gradient on every sequence's last 4 tokens (_seqtail). Every case above 32768 tokens follows one of at most 2048 tokens.",
+  "cases": [
+    {
+      "id": "b8_s8192",
+      "axes": {
+        "batch": 8,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8192 (65536 tokens): both axes at their maximum; token count 0 mod 32; length 0 mod 16; full logits past 2^31 elements"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128: token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b8_s8191_hardtail",
+      "axes": {
+        "batch": 8,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8191 (65528 tokens): token count 24 mod 32; length 15 mod 16; a last 256-row tile of 255 rows; full logits past 2^31 elements; _hardtail: the batch's last 256 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s132",
+      "axes": {
+        "batch": 1,
+        "seq_len": 132
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 132: token count 4 mod 32; length 4 mod 16"
+    },
+    {
+      "id": "b8_s7172_seqtail",
+      "axes": {
+        "batch": 8,
+        "seq_len": 7172
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 7172 (57376 tokens): token count 0 mod 32; length 4 mod 16; a last 256-row tile of 4 rows; full logits past 2^31 elements; an odd multiple of 32 tokens; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s138",
+      "axes": {
+        "batch": 1,
+        "seq_len": 138
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 138: token count 10 mod 32; length 10 mod 16"
+    },
+    {
+      "id": "b7_s8191_hardtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 8191 (57337 tokens): token count 25 mod 32; length 15 mod 16; a last 256-row tile of 255 rows; full logits past 2^31 elements; _hardtail: the batch's last 256 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s175",
+      "axes": {
+        "batch": 1,
+        "seq_len": 175
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 175: token count 15 mod 32; length 15 mod 16"
+    },
+    {
+      "id": "b7_s8189_hardtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 8189
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 8189 (57323 tokens): token count 11 mod 32; length 13 mod 16; full logits past 2^31 elements; _hardtail: the batch's last 256 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s181",
+      "axes": {
+        "batch": 1,
+        "seq_len": 181
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 181: token count 21 mod 32; length 5 mod 16"
+    },
+    {
+      "id": "b7_s7423_seqtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 7423
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 7423 (51961 tokens): token count 25 mod 32; length 15 mod 16; a last 256-row tile of 255 rows; full logits past 2^31 elements; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s331",
+      "axes": {
+        "batch": 1,
+        "seq_len": 331
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 331: token count 11 mod 32; length 11 mod 16"
+    },
+    {
+      "id": "b7_s6441_seqtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 6441
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 6441 (45087 tokens): token count 31 mod 32; length 9 mod 16; full logits past 2^31 elements; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s332",
+      "axes": {
+        "batch": 1,
+        "seq_len": 332
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 332: token count 12 mod 32; length 12 mod 16"
+    },
+    {
+      "id": "b6_s7425_seqtail",
+      "axes": {
+        "batch": 6,
+        "seq_len": 7425
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 7425 (44550 tokens): token count 6 mod 32; length 1 mod 16; a last 256-row tile of 1 row; full logits past 2^31 elements; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s342",
+      "axes": {
+        "batch": 1,
+        "seq_len": 342
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 342: token count 22 mod 32; length 6 mod 16"
+    },
+    {
+      "id": "b6_s7168",
+      "axes": {
+        "batch": 6,
+        "seq_len": 7168
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 7168 (43008 tokens): token count 0 mod 32; length 0 mod 16; full logits past 2^31 elements; an odd multiple of 2048 tokens"
+    },
+    {
+      "id": "b1_s344",
+      "axes": {
+        "batch": 1,
+        "seq_len": 344
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 344: token count 24 mod 32; length 8 mod 16"
+    },
+    {
+      "id": "b8_s4296",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4296
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 4296 (34368 tokens): token count 0 mod 32; length 8 mod 16; an odd multiple of 64 tokens"
+    },
+    {
+      "id": "b3_s143",
+      "axes": {
+        "batch": 3,
+        "seq_len": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 143 (429 tokens): token count 13 mod 32; length 15 mod 16"
+    },
+    {
+      "id": "b8_s4288",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4288
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 4288 (34304 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 512 tokens"
+    },
+    {
+      "id": "b1_s578",
+      "axes": {
+        "batch": 1,
+        "seq_len": 578
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 578: token count 2 mod 32; length 2 mod 16"
+    },
+    {
+      "id": "b6_s5632",
+      "axes": {
+        "batch": 6,
+        "seq_len": 5632
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 5632 (33792 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 1024 tokens"
+    },
+    {
+      "id": "b5_s136",
+      "axes": {
+        "batch": 5,
+        "seq_len": 136
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 136 (680 tokens): token count 8 mod 32; length 8 mod 16"
+    },
+    {
+      "id": "b8_s4128",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 4128 (33024 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 256 tokens"
+    },
+    {
+      "id": "b2_s366",
+      "axes": {
+        "batch": 2,
+        "seq_len": 366
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 366 (732 tokens): token count 28 mod 32; length 14 mod 16"
+    },
+    {
+      "id": "b8_s4112",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4112
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 4112 (32896 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 128 tokens"
+    },
+    {
+      "id": "b5_s159",
+      "axes": {
+        "batch": 5,
+        "seq_len": 159
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 159 (795 tokens): token count 27 mod 32; length 15 mod 16"
+    },
+    {
+      "id": "b8_s7169_seqtail",
+      "axes": {
+        "batch": 8,
+        "seq_len": 7169
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 7169 (57352 tokens): token count 8 mod 32; length 1 mod 16; a last 256-row tile of 1 row; a last 512- and 1024-row chunk of 1 row; full logits past 2^31 elements; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s1025",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1025: token count 1 mod 32; length 1 mod 16; a last 256-row tile of 1 row; a last 512- and 1024-row chunk of 1 row"
+    },
+    {
+      "id": "b8_s4099_seqtail",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 4099 (32792 tokens): token count 24 mod 32; length 3 mod 16; a last 256-row tile of 3 rows; a last 512-, 1024-, 2048- and 4096-row chunk of 3 rows; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b3_s279",
+      "axes": {
+        "batch": 3,
+        "seq_len": 279
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 279 (837 tokens): token count 5 mod 32; length 7 mod 16"
+    },
+    {
+      "id": "b8_s128",
+      "axes": {
+        "batch": 8,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 8 x sequence 128 (1024 tokens): token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b1_s1095",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1095
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1095: token count 7 mod 32; length 7 mod 16"
+    },
+    {
+      "id": "b1_s157",
+      "axes": {
+        "batch": 1,
+        "seq_len": 157
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 157: token count 29 mod 32; length 13 mod 16"
+    },
+    {
+      "id": "b7_s191",
+      "axes": {
+        "batch": 7,
+        "seq_len": 191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 191 (1337 tokens): token count 25 mod 32; length 15 mod 16"
+    },
+    {
+      "id": "b6_s255",
+      "axes": {
+        "batch": 6,
+        "seq_len": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 255 (1530 tokens): token count 26 mod 32; length 15 mod 16"
+    },
+    {
+      "id": "b1_s2048",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2048: token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b7_s305_seqtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 305
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 305 (2135 tokens): token count 23 mod 32; length 1 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b3_s1130_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 1130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 1130 (3390 tokens): token count 30 mod 32; length 10 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s4093",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093: the Census v2 training inventory point; token count 29 mod 32; length 13 mod 16"
+    },
+    {
+      "id": "b1_s4096",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4096: token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b2_s1026",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 1026 (2052 tokens): token count 4 mod 32; length 2 mod 16; a last 256-row tile of 2 rows; a last 512- and 1024-row chunk of 2 rows"
+    },
+    {
+      "id": "b3_s1027_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 1027
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 1027 (3081 tokens): token count 9 mod 32; length 3 mod 16; a last 256-row tile of 3 rows; a last 512- and 1024-row chunk of 3 rows; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s4097_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: token count 1 mod 32; length 1 mod 16; a last 256-row tile of 1 row; a last 512-, 1024-, 2048- and 4096-row chunk of 1 row; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s4098_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4098: token count 2 mod 32; length 2 mod 16; a last 256-row tile of 2 rows; a last 512-, 1024-, 2048- and 4096-row chunk of 2 rows; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b2_s2049_seqtail",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2049 (4098 tokens): token count 2 mod 32; length 1 mod 16; a last 256-row tile of 1 row; a last 512-, 1024- and 2048-row chunk of 1 row; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b2_s2056_seqtail",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2056
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2056 (4112 tokens): token count 16 mod 32; length 8 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s4127_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4127
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4127: token count 31 mod 32; length 15 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b8_s520",
+      "axes": {
+        "batch": 8,
+        "seq_len": 520
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 520 (4160 tokens): token count 0 mod 32; length 8 mod 16; an odd multiple of 64 tokens"
+    },
+    {
+      "id": "b8_s528",
+      "axes": {
+        "batch": 8,
+        "seq_len": 528
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 528 (4224 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 128 tokens"
+    },
+    {
+      "id": "b2_s2151_seqtail",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2151
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2151 (4302 tokens): token count 14 mod 32; length 7 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b2_s2176",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2176
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2176 (4352 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 256 tokens"
+    },
+    {
+      "id": "b8_s548",
+      "axes": {
+        "batch": 8,
+        "seq_len": 548
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 548 (4384 tokens): token count 0 mod 32; length 4 mod 16; an odd multiple of 32 tokens"
+    },
+    {
+      "id": "b1_s4608",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4608
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4608: token count 0 mod 32; length 0 mod 16; an odd multiple of 512 tokens"
+    },
+    {
+      "id": "b8_s640",
+      "axes": {
+        "batch": 8,
+        "seq_len": 640
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 640 (5120 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 1024 tokens"
+    },
+    {
+      "id": "b2_s3072",
+      "axes": {
+        "batch": 2,
+        "seq_len": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 3072 (6144 tokens): token count 0 mod 32; length 0 mod 16; an odd multiple of 2048 tokens"
+    },
+    {
+      "id": "b1_s7683_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7683
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7683: token count 3 mod 32; length 3 mod 16; a last 256-row tile of 3 rows; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s7935_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7935
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7935: token count 31 mod 32; length 15 mod 16; a last 256-row tile of 255 rows; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s7937_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7937
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7937: token count 1 mod 32; length 1 mod 16; a last 256-row tile of 1 row; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192: token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 2048 (8192 tokens): token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b8_s1024",
+      "axes": {
+        "batch": 8,
+        "seq_len": 1024
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 8 x sequence 1024 (8192 tokens): token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b5_s1653_seqtail",
+      "axes": {
+        "batch": 5,
+        "seq_len": 1653
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 1653 (8265 tokens): token count 9 mod 32; length 5 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b5_s1655_seqtail",
+      "axes": {
+        "batch": 5,
+        "seq_len": 1655
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 1655 (8275 tokens): token count 19 mod 32; length 7 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b2_s4153_seqtail",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4153
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4153 (8306 tokens): token count 18 mod 32; length 9 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b2_s8192",
+      "axes": {
+        "batch": 2,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 8192 (16384 tokens): token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b7_s2343_seqtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 2343
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 2343 (16401 tokens): token count 17 mod 32; length 7 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b7_s2357_seqtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 2357
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 2357 (16499 tokens): token count 19 mod 32; length 5 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b4_s4141_seqtail",
+      "axes": {
+        "batch": 4,
+        "seq_len": 4141
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 4141 (16564 tokens): token count 20 mod 32; length 13 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b6_s2763_seqtail",
+      "axes": {
+        "batch": 6,
+        "seq_len": 2763
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 2763 (16578 tokens): token count 2 mod 32; length 11 mod 16; _seqtail: every sequence's last 4 tokens carry 16 times the output gradient"
+    },
+    {
+      "id": "b8_s4096",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 8 x sequence 4096 (32768 tokens): token count 0 mod 32; length 0 mod 16"
+    },
+    {
+      "id": "b4_s8192",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192 (32768 tokens): token count 0 mod 32; length 0 mod 16; full logits of exactly 2^31 elements"
+    }
+  ]
+}
