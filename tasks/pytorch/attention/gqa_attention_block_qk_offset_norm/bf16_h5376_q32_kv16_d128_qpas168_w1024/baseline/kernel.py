@@ -1,0 +1,132 @@
+# Copyright 2025 Google Inc. HuggingFace Inc. team. All rights reserved.
+# Copyright 2025 HuggingFace Inc. team. All rights reserved. (src/transformers/masking_utils.py)
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Gemma3Attention.forward of huggingface/transformers@e41087b973a6542ad64f341b68ed8991b0318e22,
+# src/transformers/models/gemma3/modeling_gemma3.py lines 330-373 (the class at 296-373), in a sliding_attention layer
+# as a training step runs it (no cache, no padding, dropout 0, the default "sdpa" attention implementation), with the
+# helpers it calls: Gemma3RMSNorm.forward (lines 145-150) with its _norm (lines 142-143) as a function, rotate_half
+# (lines 217-221), apply_rotary_pos_emb (lines 224-247), and sdpa_attention_forward of
+# src/transformers/integrations/sdpa_attention.py (lines 94-197) on its path for this call, with repeat_kv (lines 19-28)
+# and use_gqa_in_sdpa (lines 42-51). The attention mask Gemma3TextModel passes to sliding-attention layers is built in
+# run() as create_sliding_window_causal_mask builds it for the "sdpa" implementation without padding (sdpa_mask of
+# src/transformers/masking_utils.py, lines 395-549, over sliding_window_causal_mask_function, lines 132-136, and
+# _ignore_causal_mask_sdpa, lines 252-302; the mask's predicates are those of sliding_window_overlay, lines 90-99, and
+# causal_mask_function, lines 74-78, which sliding_window_causal_mask_function joins): None, so that SDPA's is_causal
+# applies, for sequences shorter than the window; otherwise a boolean [batch, 1, seq_len, seq_len] mask, True where a
+# key is visible. The module's parameters are passed in, its configuration (Gemma 3 27B, sliding_attention) is written
+# as constants, nn.Linear calls are F.linear, and run() writes the result into the preallocated output.
+import torch
+import torch.nn.functional as F
+
+HEAD_DIM = 128
+NUM_KEY_VALUE_GROUPS = 2  # num_attention_heads // num_key_value_heads
+SLIDING_WINDOW = 1024
+RMS_NORM_EPS = 1e-6
+SCALING = 168 ** -0.5  # query_pre_attn_scalar ** -0.5
+
+
+def rms_norm(x, weight, eps=RMS_NORM_EPS):
+    """Gemma3RMSNorm.forward."""
+
+    def _norm(x):
+        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)
+
+    output = _norm(x.float())
+    # Llama does x.to(float16) * w whilst Gemma3 is (x * w).to(float16)
+    # See https://github.com/huggingface/transformers/pull/29402
+    output = output * (1.0 + weight.float())
+    return output.type_as(x)
+
+
+def rotate_half(x):
+    """Rotates half the hidden dims of the input."""
+    x1 = x[..., : x.shape[-1] // 2]
+    x2 = x[..., x.shape[-1] // 2 :]
+    return torch.cat((-x2, x1), dim=-1)
+
+
+def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
+    cos = cos.unsqueeze(unsqueeze_dim)
+    sin = sin.unsqueeze(unsqueeze_dim)
+    q_embed = (q * cos) + (rotate_half(q) * sin)
+    k_embed = (k * cos) + (rotate_half(k) * sin)
+    return q_embed, k_embed
+
+
+def repeat_kv(hidden_states, n_rep):
+    batch, num_key_value_heads, slen, head_dim = hidden_states.shape
+    if n_rep == 1:
+        return hidden_states
+    hidden_states = hidden_states[:, :, None, :, :].expand(batch, num_key_value_heads, n_rep, slen, head_dim)
+    return hidden_states.reshape(batch, num_key_value_heads * n_rep, slen, head_dim)
+
+
+def sliding_window_causal_mask(batch_size, length, device):
+    """create_sliding_window_causal_mask for "sdpa" without cache or padding: None below the window (SDPA's is_causal
+    applies), else True where kv_idx > q_idx - sliding_window and kv_idx <= q_idx, broadcast over the batch."""
+    if length < SLIDING_WINDOW:
+        return None
+    q_idx = torch.arange(length, device=device)[None, None, :, None]
+    kv_idx = torch.arange(length, device=device)[None, None, None, :]
+    mask = (kv_idx > q_idx - SLIDING_WINDOW) & (kv_idx <= q_idx)
+    return mask.expand(batch_size, -1, length, length)
+
+
+def sdpa_attention_forward(query, key, value, attention_mask, scaling):
+    """sdpa_attention_forward without cache, dropout or position bias, for a module with key/value groups."""
+    sdpa_kwargs = {}
+    q_length = query.shape[2]
+    if attention_mask is None and key.shape[-1] == value.shape[-1] <= 256:  # use_gqa_in_sdpa on CUDA/ROCm
+        sdpa_kwargs["enable_gqa"] = True
+    else:
+        key = repeat_kv(key, NUM_KEY_VALUE_GROUPS)
+        value = repeat_kv(value, NUM_KEY_VALUE_GROUPS)
+    is_causal = q_length > 1 and attention_mask is None
+    attn_output = torch.nn.functional.scaled_dot_product_attention(
+        query,
+        key,
+        value,
+        attn_mask=attention_mask,
+        dropout_p=0.0,
+        scale=scaling,
+        is_causal=is_causal,
+        **sdpa_kwargs,
+    )
+    attn_output = attn_output.reshape(attn_output.shape[0], -1, q_length, value.shape[-1])
+    attn_output = attn_output.transpose(1, 2).contiguous()
+    return attn_output
+
+
+def run(*, hidden_states, cos, sin, q_proj_weight, k_proj_weight, v_proj_weight, o_proj_weight, q_norm_weight,
+        k_norm_weight, out):
+    input_shape = hidden_states.shape[:-1]
+    hidden_shape = (*input_shape, -1, HEAD_DIM)
+    # position_embeddings as Gemma3TextModel passes them: [1, seq_len, head_dim], shared by the batch.
+    cos, sin = cos[None], sin[None]
+
+    query_states = F.linear(hidden_states, q_proj_weight).view(hidden_shape).transpose(1, 2)
+    key_states = F.linear(hidden_states, k_proj_weight).view(hidden_shape).transpose(1, 2)
+    value_states = F.linear(hidden_states, v_proj_weight).view(hidden_shape).transpose(1, 2)
+
+    query_states = rms_norm(query_states, q_norm_weight)
+    key_states = rms_norm(key_states, k_norm_weight)
+
+    query_states, key_states = apply_rotary_pos_emb(query_states, key_states, cos, sin)
+
+    attention_mask = sliding_window_causal_mask(input_shape[0], input_shape[1], hidden_states.device)
+    attn_output = sdpa_attention_forward(query_states, key_states, value_states, attention_mask, SCALING)
+
+    attn_output = attn_output.reshape(*input_shape, -1).contiguous()
+    out.copy_(F.linear(attn_output, o_proj_weight))
