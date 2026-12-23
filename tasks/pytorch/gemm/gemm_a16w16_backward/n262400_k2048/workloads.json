@@ -1,0 +1,662 @@
+{
+ "description": "Training micro-batches of Gemma 3n E4B (batch 1-64, sequence 128-8192) flattened to m = batch x sequence length, since the head treats every token alone; the axis runs from 128 to 32768 tokens (4 x 8192). Seven performance cases: 128, 512, 1024, 2048, 4093 (the Census inventory point, batch 1 x 4093), 8192 and 16384 tokens (128x). The 58 correctness-only cases cover every residue of m modulo 32, every residue modulo 4 in each power-of-two bucket from 128 tokens up (the last one, [16384, 32768], including the maximum), token counts 1 to 3 past multiples of 64 to 4096 (129-131, 1025, 4097-4099, 28673-28675), odd multiples of every power of two from 16 to 32768, among them each of 32 to 2048 both in [4096, 8192) and in [16384, 32768] for grad_b's sum over tokens, partial last tiles of 255 rows for 256-row tiles at 255 and 32767 tokens, and both sides of the token counts where grad_out passes 2^31 and 2^32 elements (8184 and 8185, 16368 and 16369). The largest case comes first, and small and large cases alternate.",
+ "cases": [
+  {
+   "id": "m32768",
+   "axes": {
+    "m": 32768
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 8192; the axis maximum; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 32768, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m128",
+   "axes": {
+    "m": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 128; the shortest sequence of the Census training range and the axis minimum; m mod 32 = 0, m mod 4 = 0 in [128, 256), an odd multiple of 128"
+  },
+  {
+   "id": "m32767",
+   "axes": {
+    "m": 32767
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 4681; m mod 32 = 31, m mod 4 = 3 in [16384, 32768], a partial last tile of 255 rows for 256-row tiles, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m129",
+   "axes": {
+    "m": 129
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 129; m mod 32 = 1, m mod 4 = 1 in [128, 256), 1 past a multiple of 128"
+  },
+  {
+   "id": "m32736",
+   "axes": {
+    "m": 32736
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 8184; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 32, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m130",
+   "axes": {
+    "m": 130
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 130; m mod 32 = 2, m mod 4 = 2 in [128, 256), 2 past a multiple of 128"
+  },
+  {
+   "id": "m32704",
+   "axes": {
+    "m": 32704
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 8176; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 64, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m131",
+   "axes": {
+    "m": 131
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 131; m mod 32 = 3, m mod 4 = 3 in [128, 256), 3 past a multiple of 128"
+  },
+  {
+   "id": "m32640",
+   "axes": {
+    "m": 32640
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 8160; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 128, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m144",
+   "axes": {
+    "m": 144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 144; m mod 32 = 16, m mod 4 = 0 in [128, 256), an odd multiple of 16"
+  },
+  {
+   "id": "m32512",
+   "axes": {
+    "m": 32512
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 8128; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 256, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m192",
+   "axes": {
+    "m": 192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 192; m mod 32 = 0, m mod 4 = 0 in [128, 256), an odd multiple of 64"
+  },
+  {
+   "id": "m32256",
+   "axes": {
+    "m": 32256
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 8064; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 512, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m255",
+   "axes": {
+    "m": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 255; m mod 32 = 31, m mod 4 = 3 in [128, 256), a partial last tile of 255 rows for 256-row tiles"
+  },
+  {
+   "id": "m31744",
+   "axes": {
+    "m": 31744
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 7936; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 1024, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m256",
+   "axes": {
+    "m": 256
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 256; m mod 32 = 0, m mod 4 = 0 in [256, 512), an odd multiple of 256"
+  },
+  {
+   "id": "m30720",
+   "axes": {
+    "m": 30720
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 7680; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 2048, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m293",
+   "axes": {
+    "m": 293
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 293; m mod 32 = 5, m mod 4 = 1 in [256, 512)"
+  },
+  {
+   "id": "m28675",
+   "axes": {
+    "m": 28675
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 5735; m mod 32 = 3, m mod 4 = 3 in [16384, 32768], 3 past a multiple of 4096, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m326",
+   "axes": {
+    "m": 326
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 326; m mod 32 = 6, m mod 4 = 2 in [256, 512)"
+  },
+  {
+   "id": "m28674",
+   "axes": {
+    "m": 28674
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 4779; m mod 32 = 2, m mod 4 = 2 in [16384, 32768], 2 past a multiple of 4096, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m403",
+   "axes": {
+    "m": 403
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 403; m mod 32 = 19, m mod 4 = 3 in [256, 512)"
+  },
+  {
+   "id": "m28673",
+   "axes": {
+    "m": 28673
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 53 x sequence 541; m mod 32 = 1, m mod 4 = 1 in [16384, 32768], 1 past a multiple of 4096, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m512",
+   "axes": {
+    "m": 512
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 512; m mod 32 = 0, m mod 4 = 0 in [512, 1024), an odd multiple of 512"
+  },
+  {
+   "id": "m28672",
+   "axes": {
+    "m": 28672
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 7168; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 4096, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m521",
+   "axes": {
+    "m": 521
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 521; m mod 32 = 9, m mod 4 = 1 in [512, 1024)"
+  },
+  {
+   "id": "m24576",
+   "axes": {
+    "m": 24576
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 8192, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m554",
+   "axes": {
+    "m": 554
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 554; m mod 32 = 10, m mod 4 = 2 in [512, 1024)"
+  },
+  {
+   "id": "m16384",
+   "axes": {
+    "m": 16384
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 2 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [16384, 32768], an odd multiple of 16384, grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m711",
+   "axes": {
+    "m": 711
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 711; m mod 32 = 7, m mod 4 = 3 in [512, 1024)"
+  },
+  {
+   "id": "m16369",
+   "axes": {
+    "m": 16369
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "16369 tokens (1 x 8192 + 8177), packed sequences; one token more: grad_out passes 2^32 elements in its last row; m mod 32 = 17, m mod 4 = 1 in [8192, 16384), grad_out passes 2^32 elements"
+  },
+  {
+   "id": "m900",
+   "axes": {
+    "m": 900
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 900; m mod 32 = 4, m mod 4 = 0 in [512, 1024)"
+  },
+  {
+   "id": "m16368",
+   "axes": {
+    "m": 16368
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 8184; the most tokens whose grad_out stays at or under 2^32 elements; m mod 32 = 16, m mod 4 = 0 in [8192, 16384), an odd multiple of 16, grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m1024",
+   "axes": {
+    "m": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 1024; m mod 32 = 0, m mod 4 = 0 in [1024, 2048), an odd multiple of 1024"
+  },
+  {
+   "id": "m14807",
+   "axes": {
+    "m": 14807
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 13 x sequence 1139; m mod 32 = 23, m mod 4 = 3 in [8192, 16384), grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m1025",
+   "axes": {
+    "m": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1025; m mod 32 = 1, m mod 4 = 1 in [1024, 2048), 1 past a multiple of 1024"
+  },
+  {
+   "id": "m12308",
+   "axes": {
+    "m": 12308
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 6154; m mod 32 = 20, m mod 4 = 0 in [8192, 16384), grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m1131",
+   "axes": {
+    "m": 1131
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1131; m mod 32 = 11, m mod 4 = 3 in [1024, 2048)"
+  },
+  {
+   "id": "m10203",
+   "axes": {
+    "m": 10203
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 3401; m mod 32 = 27, m mod 4 = 3 in [8192, 16384), grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m1244",
+   "axes": {
+    "m": 1244
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1244; m mod 32 = 28, m mod 4 = 0 in [1024, 2048)"
+  },
+  {
+   "id": "m9333",
+   "axes": {
+    "m": 9333
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 3111; m mod 32 = 21, m mod 4 = 1 in [8192, 16384), grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m1502",
+   "axes": {
+    "m": 1502
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1502; m mod 32 = 30, m mod 4 = 2 in [1024, 2048)"
+  },
+  {
+   "id": "m9230",
+   "axes": {
+    "m": 9230
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4615; m mod 32 = 14, m mod 4 = 2 in [8192, 16384), grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m1800",
+   "axes": {
+    "m": 1800
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1800; m mod 32 = 8, m mod 4 = 0 in [1024, 2048)"
+  },
+  {
+   "id": "m8192",
+   "axes": {
+    "m": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [8192, 16384), an odd multiple of 8192, grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m2048",
+   "axes": {
+    "m": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 2048; m mod 32 = 0, m mod 4 = 0 in [2048, 4096), an odd multiple of 2048"
+  },
+  {
+   "id": "m8185",
+   "axes": {
+    "m": 8185
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8185; one token more: grad_out passes 2^31 elements in its last row; m mod 32 = 25, m mod 4 = 1 in [4096, 8192), grad_out passes 2^31 elements"
+  },
+  {
+   "id": "m2575",
+   "axes": {
+    "m": 2575
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2575; m mod 32 = 15, m mod 4 = 3 in [2048, 4096)"
+  },
+  {
+   "id": "m8184",
+   "axes": {
+    "m": 8184
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8184; the most tokens whose grad_out stays at or under 2^31 elements; m mod 32 = 24, m mod 4 = 0 in [4096, 8192)"
+  },
+  {
+   "id": "m3116",
+   "axes": {
+    "m": 3116
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 3116; m mod 32 = 12, m mod 4 = 0 in [2048, 4096)"
+  },
+  {
+   "id": "m7186",
+   "axes": {
+    "m": 7186
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 7186; m mod 32 = 18, m mod 4 = 2 in [4096, 8192)"
+  },
+  {
+   "id": "m3578",
+   "axes": {
+    "m": 3578
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 3578; m mod 32 = 26, m mod 4 = 2 in [2048, 4096)"
+  },
+  {
+   "id": "m6157",
+   "axes": {
+    "m": 6157
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6157; m mod 32 = 13, m mod 4 = 1 in [4096, 8192)"
+  },
+  {
+   "id": "m4093",
+   "axes": {
+    "m": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 4093; the Census training inventory point; m mod 32 = 29, m mod 4 = 1 in [2048, 4096)"
+  },
+  {
+   "id": "m6144",
+   "axes": {
+    "m": 6144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6144; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 2048"
+  },
+  {
+   "id": "m5120",
+   "axes": {
+    "m": 5120
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 5120; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 1024"
+  },
+  {
+   "id": "m5014",
+   "axes": {
+    "m": 5014
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 5014; m mod 32 = 22, m mod 4 = 2 in [4096, 8192)"
+  },
+  {
+   "id": "m4608",
+   "axes": {
+    "m": 4608
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4608; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 512"
+  },
+  {
+   "id": "m4352",
+   "axes": {
+    "m": 4352
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4352; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 256"
+  },
+  {
+   "id": "m4224",
+   "axes": {
+    "m": 4224
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4224; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 128"
+  },
+  {
+   "id": "m4160",
+   "axes": {
+    "m": 4160
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4160; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 64"
+  },
+  {
+   "id": "m4128",
+   "axes": {
+    "m": 4128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4128; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 32"
+  },
+  {
+   "id": "m4099",
+   "axes": {
+    "m": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4099; m mod 32 = 3, m mod 4 = 3 in [4096, 8192), 3 past a multiple of 4096"
+  },
+  {
+   "id": "m4098",
+   "axes": {
+    "m": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4098; m mod 32 = 2, m mod 4 = 2 in [4096, 8192), 2 past a multiple of 4096"
+  },
+  {
+   "id": "m4097",
+   "axes": {
+    "m": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4097; m mod 32 = 1, m mod 4 = 1 in [4096, 8192), 1 past a multiple of 4096"
+  }
+ ]
+}

@@ -1,0 +1,57 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the dense bfloat16 GEMM out = a @ b.T in the NT layout, at the language-model
+  head of Llama 3.1 8B (Transformers LlamaForCausalLM.lm_head, an nn.Linear without a bias; Llama 3.2 11B Vision's text
+  head, MllamaForCausalLM.lm_head, has the same shape) over every position of a training micro-batch: a [m, 4096] the
+  final norm's hidden states of m tokens, b [128256, 4096] lm_head.weight. Given the loss's gradient of the logits,
+  grad_out [m, 128256], the outputs are grad_a = grad_out @ b [m, 4096] and grad_b = grad_out^T @ a [128256, 4096],
+  both bfloat16.
+operator: {name: gemm_a16w16_backward, category: gemm}
+interface:
+  axes:
+    m: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    n: {kind: const, value: 128256, description: "Output features of the forward (rows of b), the vocabulary size."}
+    k: {kind: const, value: 4096, description: "Reduction length of the forward, the model width."}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 4 outlier channels, per-token RMS normalized
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: normal with the config's initializer_range, 0.02
+    grad_out:
+      kind: tensor
+      shape: [m, n]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: cross-entropy gradient of a @ b^T, raised labels, zero rows
+  outputs:
+    grad_a: {shape: [m, k], dtype: bfloat16}
+    grad_b: {shape: [n, k], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/llama/modeling_llama.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of the lm_head of LlamaForCausalLM (nn.Linear(hidden_size, vocab_size, bias=False), line 422, applied
+      at lines 470-471 of forward with logits_to_keep 0) as a function of the hidden states, the module's weight and the
+      logits' gradient. nn.Linear.forward is F.linear(input, weight) without a bias; its autograd backward, grad_input =
+      grad_output @ weight and grad_weight = grad_output^T @ input, is written as torch.mm(grad_out, b, out=grad_a) and
+      torch.mm(grad_out.T, a, out=grad_b), so the products go straight into the preallocated outputs instead of
+      autograd's new tensors. The batch and sequence axes are flattened into the rows of a and grad_out.
+compare:
+  grad_a: {bound: baseline_relative}
+  grad_b: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

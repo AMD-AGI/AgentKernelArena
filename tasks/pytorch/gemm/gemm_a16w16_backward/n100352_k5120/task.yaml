@@ -1,0 +1,60 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the dense bfloat16 NT GEMM out = a @ b.T, a[m, 5120] and b[100352, 5120]: given
+  grad_out[m, 100352], the outputs are grad_a = grad_out @ b [m, 5120] and grad_b = grad_out^T @ a [100352, 5120], both
+  bfloat16. The scenario is the backward of the Phi-4 language-model head (Transformers Phi3ForCausalLM.lm_head, an
+  nn.Linear without a bias) in a training step: a holds the final norm's hidden states of every token of a
+  micro-batch, b is lm_head.weight (not tied to the embeddings) and grad_out the causal-LM loss's gradient of the
+  logits.
+operator:
+  name: gemm_a16w16_backward
+  category: gemm
+interface:
+  axes:
+    m: {kind: var, min: 128, max: 32768, description: "Rows of a and grad_out: the tokens of the training micro-batch (batch x sequence length)."}
+    n: {kind: const, value: 100352, description: "Rows of b and columns of grad_out: the vocabulary."}
+    k: {kind: const, value: 5120, description: The model's hidden size.}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 4 outlier channels, per-token RMS normalized, times the norm weight's median
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: a shared mean row plus per-row and per-column spreads and untrained rows, from checkpoint statistics
+    grad_out:
+      kind: tensor
+      shape: [m, n]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: cross-entropy gradient of a @ b^T, raised labels, confident and zero rows, a per-draw loss scale
+  outputs:
+    grad_a: {shape: [m, k], dtype: bfloat16}
+    grad_b: {shape: [n, k], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/phi3/modeling_phi3.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of the lm_head of Phi3ForCausalLM (nn.Linear(hidden_size, vocab_size, bias=False), line 426,
+      applied at lines 474-475 of forward with logits_to_keep 0) as a function of the hidden states, the module's
+      weight and the logits' gradient. nn.Linear.forward is F.linear(input, weight) without a bias; its autograd
+      backward, grad_input = grad_output @ weight and grad_weight = grad_output^T @ input, is written as
+      torch.mm(grad_out, b, out=grad_a) and torch.mm(grad_out.T, a, out=grad_b), so the products go straight into the
+      preallocated outputs instead of autograd's new tensors; it is bitwise equal to torch.autograd.grad through the
+      bfloat16 module. The batch and sequence axes are flattened into the rows of a and grad_out.
+compare:
+  grad_a: {bound: baseline_relative}
+  grad_b: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
