@@ -68,13 +68,14 @@ that the gates of a quarter of them each lie near -4.5, -5.5, -6.5 and -7.5; the
 times larger, which roughly evens out SiLU's derivative there (-0.04 to -0.004) and gives it a larger share of
 grad_w13's gate rows and of grad_hidden_states than the near units have in other cases.
 
-Cases whose id ends in "_tailexperts" give four of the rank's experts row counts just past a multiple of a GEMM tile:
-the four with the most pairs of weight 0.5 or more keep only such pairs, the fewest of them moved away until their
-counts are 1, 3, 31 and 255 past a multiple of 256 (or of 128 or 64 where fewer pairs exist; the last 32 tokens' pairs
-stay and count). A moved pair goes to the token's next expert by biased score outside its 6 and the tail experts whose
-pre-activations, if it is on the rank, clear the clamp margin, and the token's 6 weights are its experts' scores
-renormalized again (times 2.5), in descending order of the biased score. No random numbers are drawn there. The
-grad_out rows of the tokens with a pair on a tail expert are then 16 times larger.
+Cases whose id ends in "_tailexperts" give up to four of the rank's experts row counts just past a multiple of a GEMM
+tile: the four with the most pairs of weight 0.5 or more outside the last 32 tokens keep only such pairs, the fewest of
+them moved away until their counts are 1, 3, 31 and -1 modulo 256 (or modulo 128 or 64 where fewer pairs exist; the last
+32 tokens' pairs, of any weight, stay and count), and one with too few pairs even for a 64-row tile is skipped. A moved
+pair goes to the token's next expert by biased score outside its 6 and the tail experts whose pre-activations, if it is
+on the rank, clear the clamp margin, and the token's 6 weights are its experts' scores renormalized again (times 2.5),
+in descending order of the biased score. No random numbers are drawn there. The grad_out rows of the tokens with a pair
+on a tail expert are then 16 times larger.
 
 grad_out, the gradient of the loss with respect to the layer's output, is normal with each token's row scaled by
 exp(0.5 z), normalized to a root mean square of 2^-20 (9.5e-7): the size of the residual-stream gradient that reaches
@@ -140,7 +141,8 @@ MASSIVE_GRAD_SCALE = 2.0 ** -6
 TOKEN_SUM_SCALE = 2.0 ** 12
 HARD_TAIL = 256  # _hardtail cases: the last HARD_TAIL tokens' grad_out rows are HARD_SCALE times larger
 HARD_SCALE = 16.0
-TAIL_MIN_WEIGHT = 0.5  # _tailexperts cases: four of the rank's experts keep only pairs of this weight or more
+# _tailexperts cases: up to four of the rank's experts keep only pairs of this weight or more (and the last 32 tokens')
+TAIL_MIN_WEIGHT = 0.5
 TAIL_RESIDUES = (1, 3, 31, 255)  # rows past a multiple of the tile
 TAIL_TILES = (256, 128, 64)
 TAIL_GRAD_SCALE = 16.0  # and their tokens' grad_out rows are 16 times larger
@@ -242,8 +244,10 @@ def _tail_count(available, residue):
 
 
 def tail_experts(hidden_states, router, bias, allowed, weights, ids, local, frozen, w13):
-    """_tailexperts cases: set four of the rank's experts' row counts just past a multiple of a tile (see the module
-    docstring). The pairs of the `frozen` tokens stay and count. Returns (weights, ids, [(expert, rows)])."""
+    """_tailexperts cases: set up to four of the rank's experts' row counts just past a multiple of a tile (see the
+    module docstring); one with too few pairs even for a 64-row tile (_tail_count gives None) is skipped. The pairs of
+    the `frozen` tokens, of any weight, stay and count. Returns (weights, ids, [(expert, rows)]) for the experts not
+    skipped."""
     experts = router.shape[0]
     movable = ~frozen.unsqueeze(1)
     eligible = (weights >= TAIL_MIN_WEIGHT) & (ids < local) & movable

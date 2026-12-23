@@ -69,12 +69,13 @@ Cases whose id ends in "_onrank" (or contains "_onrank_") have every token's 6 s
 a micro-batch all prefer one rank's experts: the other ranks' 224 experts have a correction bias of -10, which puts
 their biased scores below every expert's of this rank.
 
-Cases whose id ends in "_tailexperts" give four of the rank's experts row counts just past a multiple of a GEMM tile
-(no random numbers are drawn): the four with the most pairs of weight 0.25 or more keep only such pairs, the fewest of
-them moved to the token's best expert of another rank outside its 6 (so no new pair of this rank arises and the clamp
-margin holds), until their counts are 1, 3, 31 and 255 past a multiple of 256 (or of 128 or 64 where fewer pairs
-exist; the last 32 tokens' pairs stay and count); the token's 6 weights are its experts' scores renormalized again
-(times 1.5), largest first. The grad_out rows of the tokens with a pair on a tail expert are then 16 times larger.
+Cases whose id ends in "_tailexperts" give up to four of the rank's experts row counts just past a multiple of a GEMM
+tile (no random numbers are drawn): the four with the most pairs of weight 0.25 or more outside the last 32 tokens keep
+only such pairs, the fewest of them moved to the token's best expert of another rank outside its 6 (so no new pair of
+this rank arises and the clamp margin holds), until their counts are 1, 3, 31 and -1 modulo 256 (or modulo 128 or 64
+where fewer pairs exist; the last 32 tokens' pairs, of any weight, stay and count), and one with too few pairs even for
+a 64-row tile is skipped; the token's 6 weights are its experts' scores renormalized again (times 1.5), largest first.
+The grad_out rows of the tokens with a pair on a tail expert are then 16 times larger.
 
 grad_out, the gradient of the loss with respect to the layer's output, is normal with each token's row scaled by
 exp(0.5 z), normalized to a root mean square of 2^-20 (9.5e-7): the size of the residual-stream gradient that reaches
@@ -140,7 +141,8 @@ MASKED_EVERY = 64  # and tokens // 64 (at least 8) of the earlier tokens, drawn 
 MASKED_MIN = 8
 HARD_TAIL = 256  # _hardtail cases: the last HARD_TAIL tokens' grad_out rows are HARD_SCALE times larger
 HARD_SCALE = 16.0
-TAIL_MIN_WEIGHT = 0.25  # _tailexperts cases: four of the rank's experts keep only pairs of this weight or more
+# _tailexperts cases: up to four of the rank's experts keep only pairs of this weight or more (and the last 32 tokens')
+TAIL_MIN_WEIGHT = 0.25
 TAIL_RESIDUES = (1, 3, 31, -1)  # rows past a multiple of the tile; -1: one row short of a whole tile
 TAIL_TILES = (256, 128, 64)
 TAIL_GRAD_SCALE = 16.0  # and their tokens' grad_out rows are 16 times larger

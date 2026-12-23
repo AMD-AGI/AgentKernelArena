@@ -92,8 +92,9 @@ All drawn by `inputs.py`; synthetic, weights at `initializer_range` 0.02. Counts
   scores among the rank's experts and the 3 best among the others. `_collapsed`: 4 of the rank's experts read the
   common component. `_peaked`: logits -20 +- 7. `_sparse`: 8 of the rank's experts never chosen. `_onrank`: every slot
   on the rank. `_tails`: the x4.5 units' gates near -4.5, -5.5, -6.5 or -7.5 (a quarter each; a ninth of their
-  random part plus the common component), their `w2` columns x8, x16, x32 or x64. `_tailexperts`: four of the rank's experts keep only pairs of weight 0.5 or more, their
-  counts 1, 3, 31 and 255 past a multiple of 256 (or of 128 or 64), their tokens' `grad_out` rows x16.
+  random part plus the common component), their `w2` columns x8, x16, x32 or x64. `_tailexperts`: up to four of the
+  rank's experts keep only pairs of weight 0.5 or more, besides the last 32 tokens', until their counts are 1, 3, 31
+  and -1 modulo 256 (128 or 64 where fewer pairs exist), their tokens' `grad_out` rows x16.
 - `grad_out`: normal, rows scaled by `exp(0.5 z)`, root mean square 2^-20 (a token-mean loss) or, with probability one
   half per draw, 2^-8 (a token-sum loss; 60 of the 128 scored draws, 13 of the 30 from 32768 tokens up); massive
   tokens' rows 2^-6 smaller. `_hardtail`: the last 256 rows x16; `_masked`: the rows of the last `floor(T / 32)`

@@ -92,9 +92,11 @@ draws of every case.
   of the tokens have none, the busiest expert gets 1.86 to 4.72 times the rank's
   mean load, up to 8 experts get no row (none from 4096 tokens up), and the mean largest and smallest of a token's
   weights are 0.485 to 0.530 and 0.103 to 0.122.
-- Tail experts: the four of the rank's experts with the most pairs of weight 0.25 or more keep only such pairs (the
-  rest move to the token's next expert) until their counts are 1, 3, 31 and 255 past a multiple of 256 (of 128 or 64
-  where fewer pairs exist). The last 4 tokens always have a slot on the rank and, outside `_onrank` and `_collapsed`,
+- Tail experts: up to four of the rank's experts (the four with the most pairs of weight 0.25 or more, `_collapsed`'s 2
+  hot experts excepted) keep only such pairs (the rest move to the token's next expert) until their counts are 1, 3, 31
+  and -1 modulo 256 (or 128 or 64 where fewer pairs exist; skipped where too few). On the scored draws: none below 1023
+  tokens, at most three below 3072, three or four up to 4128, all four from 6144 up, at 256-row residues from 24584 up
+  but at 32771 (`_collapsed`). The last 4 tokens always have a slot on the rank and, outside `_onrank` and `_collapsed`,
   one off it.
 - `_collapsed`: 2 of the rank's experts read the common component (logits about 7), in nearly every token's top 4
   (32734 to 32744 rows each at 32771 tokens). `_peaked`: logits of standard deviation 4 (the smallest on-rank weight

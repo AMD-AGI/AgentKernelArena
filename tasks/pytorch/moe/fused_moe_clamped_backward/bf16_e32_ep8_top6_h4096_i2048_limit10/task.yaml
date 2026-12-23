@@ -81,9 +81,11 @@ interface:
         the last 32 tokens hold at least one on-rank and one off-rank slot. The case-id suffix sets the router:
         _collapsed (4 of the rank's experts in nearly every token's top 6), _peaked (logits of mean about -18 and
         standard deviation about 7), _sparse (16 of the rank's experts never chosen), _onrank (every slot on the
-        rank), _tailexperts (four of the rank's experts keep only pairs of weight 0.25 or more, their row counts 1,
-        3, 31 and 255 past a multiple of 256, or of 128 or 64 where fewer pairs exist, the moved pairs sent to other
-        ranks); other cases, and cases added without a suffix, the default router.
+        rank), _tailexperts (up to four of the rank's experts, the four with the most pairs of weight 0.25 or more
+        outside the last 32 tokens, keep only such pairs and the last 32 tokens' pairs, their row counts 1, 3, 31 and -1
+        modulo 256, or modulo 128 or 64 where fewer pairs exist, a target with too few pairs even for a 64-row tile
+        skipped, the moved pairs sent to other ranks); other cases, and cases added without a suffix, the default
+        router.
     grad_out:
       kind: tensor
       shape: [num_tokens, hidden_size]

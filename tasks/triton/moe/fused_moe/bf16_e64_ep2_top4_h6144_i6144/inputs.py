@@ -30,14 +30,14 @@ router's do. The rank's local routing keeps every token's 4 slots and weights: a
 0 to 63) keeps its id, and a slot whose expert is on the other rank gets id 64 (num_experts), the off-rank id of
 Transformers' expert-parallel routing.
 
-Four "tail experts" of the rank get row counts just past a multiple of a GEMM tile, so that experts' last, partial
-tiles are checked: the four of the rank's experts with the most pairs of routing weight 0.25 or more keep only such
-pairs, and the fewest of those are moved away until their counts are 1, 3, 31 and 255 past a multiple of 256 (at
-least 257, 259, 287 and 511 rows); where too few pairs remain, the same residues modulo 128 or 64 (at least one whole
-tile and the residue). An expert with too few such pairs even for that is left as drawn, so small cases have fewer
-tail experts or none. A moved pair goes to the token's next expert of the layer by probability outside its 4, the
-tail experts and dead experts, and the token's 4 weights are its experts' probabilities renormalized again. No random
-numbers are drawn there.
+Up to four "tail experts" of the rank get row counts just past a multiple of a GEMM tile, so that experts' last, partial
+tiles are checked: the four of the rank's experts with the most pairs of routing weight 0.25 or more (a collapsed
+router's hot experts excepted) keep only such pairs, and the fewest of those are moved away until their counts are 1, 3,
+31 and -1 modulo 256 (at least 257, 259, 287 and 511 rows); where too few pairs remain, the same residues modulo 128 or
+64 (at least 129, 131, 159 and 255, or 65, 67, 95 and 127 rows). An expert with too few such pairs even for that is left
+as drawn, so small cases have fewer tail experts or none. A moved pair goes to the token's next expert of the layer by
+probability outside its 4, the tail experts and dead experts, and the token's 4 weights are its experts' probabilities
+renormalized again. No random numbers are drawn there.
 
 The last 4 tokens always have a slot on the rank and, outside the _onrank and _collapsed cases, a slot off the rank:
 where one of them lacks either, it trades places with the last earlier token that has both (every per-token input
@@ -97,7 +97,7 @@ ROUTER_CHUNK = 8192
 DEAD_EDGE = 4
 DEAD_RUN = 8
 TAIL_MIN_WEIGHT = 0.25
-TAIL_RESIDUES = (1, 3, 31, 255)  # rows past a multiple of the tile (255: one row short of a 256-row tile)
+TAIL_RESIDUES = (1, 3, 31, 255)  # rows past a multiple of the tile, modulo the tile (255: one row short of a tile)
 TAIL_TILES = (256, 128, 64)
 HARD_TAIL_SCALE = 8.0  # _hardtail cases: the tail experts' w2 times 8
 LAST_ON_RANK = 4  # the last tokens that always have a slot on the rank (and, where the routing allows, one off it)
@@ -154,9 +154,9 @@ def _tail_count(available, residue):
 
 
 def tail_experts(hidden_states, router, weights, ids, allowed, local, hot):
-    """Set four of the rank's experts' row counts just past a multiple of a tile (see the module docstring); a
-    collapsed router's hot experts are not among them. Returns the new (weights, ids) and the tail experts with their
-    counts."""
+    """Set up to four of the rank's experts' row counts just past a multiple of a tile (see the module docstring); a
+    collapsed router's hot experts are not among them, and one with too few pairs (_tail_count gives None) is left as
+    drawn. Returns the new (weights, ids) and the tail experts set, with their counts."""
     experts = router.shape[0]
     candidate = allowed.clone()
     candidate[local:] = False

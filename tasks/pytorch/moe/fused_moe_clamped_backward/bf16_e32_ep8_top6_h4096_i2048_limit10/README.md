@@ -88,10 +88,10 @@ All drawn by `inputs.py`; synthetic, weights at the config's `initializer_range`
   hold at least one on-rank and one off-rank slot. With the default router 9.3% to 15.6% of the slots are on the rank,
   29.4% to 55.0% of the tokens have none and the busiest expert gets 1.71 to 4.27 times the mean load. `_collapsed`: 4
   of the rank's experts read `m`, in nearly every token's top 6. `_peaked`: logits of mean about -18, standard deviation
-  about 7. `_sparse`: 16 of the rank's experts never chosen. `_onrank`: every slot on the rank. `_tailexperts`: four of
-  the rank's experts keep only pairs of weight 0.25 or more, the others moved to another rank, until their counts are 1,
-  3, 31 and 255 past a multiple of 256 (128 or 64 where fewer pairs exist); their tokens' `grad_out` rows are 16 times
-  larger.
+  about 7. `_sparse`: 16 of the rank's experts never chosen. `_onrank`: every slot on the rank. `_tailexperts`: up to
+  four of the rank's experts keep only pairs of weight 0.25 or more, besides the last 32 tokens', until their counts are
+  1, 3, 31 and -1 modulo 256 (128 or 64 where fewer pairs exist), the others moved to another rank; their tokens'
+  `grad_out` rows are 16 times larger.
 - `grad_out`: normal, rows scaled by `exp(0.5 z)` (massive tokens' 2^-6 smaller), root mean square 2^-20 (a token-mean
   loss) or, with probability one half per draw, 2^-8 (a token-sum loss; 56 of the 124 scored draws, both among the cases
   from 32768 tokens up). The last 256 rows are 16 times larger in `_hardtail`; in `_masked` the rows of the last
