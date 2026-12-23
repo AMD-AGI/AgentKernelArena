@@ -1,0 +1,89 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the MoE router of GPT-OSS-120B (Transformers GptOssTopKRouter) in a training
+  step. The forward is the topk_softmax_router_linear_bias operator's: router_logits = hidden_states @ weight.T + bias
+  (bfloat16 operands; the module rounds the logits to bfloat16); the 4 experts with the largest logits are chosen,
+  and topk_weights are the softmax of those 4 logits (computed in float32 and rounded to bfloat16), each row in
+  ascending expert id. Given grad_topk_weights in that order, the outputs are the gradients of hidden_states, weight
+  and bias (bfloat16): with g a token's 4 gradients and w its 4 weights, grad_logits = w * (g - sum(g * w)) at the 4
+  chosen experts and 0 at the other 124, then grad_hidden_states = grad_logits @ weight, grad_weight =
+  grad_logits.T @ hidden_states and grad_bias = the sum of grad_logits over the tokens. The module differentiates
+  through its bfloat16 weights; float32 weights are as correct. The choice of experts is recomputed from the inputs
+  and gets no gradient; nothing the forward saved is given.
+operator:
+  name: topk_softmax_router_linear_bias_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 2880, description: Model hidden size.}
+    n_experts: {kind: const, value: 128, description: Routed experts (num_local_experts).}
+    top_k: {kind: const, value: 4, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        The post-attention RMS norm's output, the router's input: normal with per-channel scales, a mean direction
+        every token shares and one token in 32 a spike token on 8 channels. Rows whose top-4 choice is ambiguous at
+        bfloat16 precision, whose chosen logits lie near a bfloat16 rounding midpoint or whose largest weight lies
+        within 2^-16 of 1 are redrawn. Cases whose ids end in _outliers carry those 8 channels on every token instead;
+        in cases whose ids end in _saturated one token in 32 is moved so that its largest logit lies between 96 and 127
+        and another one in 32 so that it lies between -127 and -96.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        The router's weight (mlp.router.weight): a small common row plus per-expert rows with wide columns, logits
+        with a standard deviation of about 1.5 across the experts. In cases whose ids end in _collapsed 2 experts'
+        rows also read the hidden states' mean direction (a router collapsed onto them).
+    bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: The router's bias (mlp.router.bias), normal with mean -0.03 and standard deviation 0.3.
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Gradient of topk_weights, each row in ascending expert id. Root mean square 2^-21 sqrt(2880) (a token-mean
+        loss), or 2^12 times that (a token-sum loss) by a fair coin per draw, a token-mean draw then scaled by 2^-j, j
+        uniform in 0 to 6; per-token scales, one token in 8 a further 2^-20 smaller. The last 4 tokens' rows are a fixed (+1, -1, +1, -1) pattern at 2 sqrt(n_tokens / 128) times
+        the root mean square; one token in 1024 (at least one) has an exactly zero row. In cases whose ids end in
+        _saturated the saturated tokens' rows are divided by 8 times their hidden state's root mean square.
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: bfloat16}
+    grad_bias: {shape: [n_experts], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gpt_oss/modeling_gpt_oss.py
+    license: Apache-2.0
+    modifications: >-
+      GptOssTopKRouter.forward (lines 126-130; the class at 117-130) with GPT-OSS-120B's configuration (top-4) and the
+      module's weight and bias passed in. run() makes the hidden states, the weight and the bias autograd leaves, runs
+      that forward, sorts each row's (id, weight) pairs by expert id (the order of the task's topk_weights and
+      grad_topk_weights), takes the backward with torch.autograd.grad and copies the three gradients into the
+      preallocated outputs.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 38.5}
+  grad_weight: {bound: sqnr, min_db: 39.5}
+  grad_bias: {bound: sqnr, min_db: 32}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

@@ -1,0 +1,62 @@
+schema_version: 3
+description: >-
+  MoE router of Qwen3-Coder-480B-A35B (Transformers Qwen3MoeTopKRouter) in a training forward. router_logits =
+  hidden_states @ weight.T (bfloat16 operands; the module rounds the logits to bfloat16); probs = softmax of a
+  token's 160 logits in float32; the 8 experts with the largest probabilities are chosen, and topk_weights are
+  their probabilities divided by the sum of those 8 (norm_topk_prob), rounded to bfloat16. Each row of
+  topk_ids (int64) lists the token's 8 experts in ascending expert id, and topk_weights gives each expert's
+  weight in the same position.
+operator:
+  name: topk_softmax_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 6144, description: Model hidden size.}
+    n_experts: {kind: const, value: 160, description: Routed experts (num_experts).}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 8 outlier channels, a shared mean direction
+      description: >-
+        The post-attention RMS norm's output, the router's input (see README.md, Inputs). Rows whose top-8 choice
+        lies within the logits' rounding tolerance are redrawn. Structure keyed on the case id's suffix:
+        _saturated, one token in 4096 (at least one) moved so that its 8 experts' logits peak between 96 and 127
+        and one in 4096 (at least one) so that its largest logit lies between -127 and -96; _collapsed, a
+        component that 4 experts' rows read (4 experts in nearly every token's top 8).
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: a common row plus per-expert rows, wide columns
+      description: >-
+        The gate's weight (mlp.gate.weight), a common row plus each expert's own row with the trained weights'
+        column and row spread. In _collapsed cases 4 experts' rows also read the hidden states' mean direction.
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: bfloat16}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_moe/modeling_qwen3_moe.py
+    license: Apache-2.0
+    modifications: >-
+      Qwen3MoeTopKRouter.forward (lines 259-268; the class at 250-268) with Qwen3-Coder-480B-A35B's configuration
+      (top-8, norm_topk_prob) and the module's weight passed in. Its top-k returns a row's 8 experts by decreasing
+      probability; run() sorts each row's (id, weight) pairs by expert id after the module's computation (the task's
+      order) and copies the weights and ids into the preallocated outputs.
+compare:
+  topk_weights: {bound: sqnr, min_db: 37}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
