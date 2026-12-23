@@ -1,0 +1,624 @@
+{
+  "description": "Training micro-batches of Mistral Large 4 (batch x sequence 128-8192) flattened to tokens, the batch the expert-parallel group shares, 128 to 32771: the experts act on each token alone. The largest case comes first, and large and small cases alternate.",
+  "cases": [
+    {
+      "id": "t32771_collapsed",
+      "axes": {
+        "num_tokens": 32771
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32771 tokens (a token count): the axis maximum (32768 + 3); 3 modulo 32, 3 modulo 4, in the 256-row tile band; with a collapsed router: 2 of the rank's experts in nearly every token's top 4"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "num_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128: the axis minimum; 0 modulo 32, 0 modulo 4, in the 64-row tile band"
+    },
+    {
+      "id": "t32770_hardtail",
+      "axes": {
+        "num_tokens": 32770
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 6554: one below the axis maximum; 2 modulo 32, 2 modulo 4, in the 256-row tile band; with the tail experts' w2 8 times larger"
+    },
+    {
+      "id": "t143",
+      "axes": {
+        "num_tokens": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 143: one short of a multiple of 16; 15 modulo 32, 3 modulo 4, in the 64-row tile band"
+    },
+    {
+      "id": "t32769",
+      "axes": {
+        "num_tokens": 32769
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 9 x sequence 3641: 1 past a multiple of every power of two to 32768; 1 modulo 32, 1 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t145_peaked",
+      "axes": {
+        "num_tokens": 145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 145: 17 modulo 32, 1 modulo 4, in the 64-row tile band; with a more confident router (logits of std 4)"
+    },
+    {
+      "id": "t32768",
+      "axes": {
+        "num_tokens": 32768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192: a power of two; 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t146",
+      "axes": {
+        "num_tokens": 146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 146: 18 modulo 32, 2 modulo 4, in the 64-row tile band"
+    },
+    {
+      "id": "t32767",
+      "axes": {
+        "num_tokens": 32767
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 4681: one short of 32768: 63, 127 and 255 past a multiple of 64, 128 and 256; 31 modulo 32, 3 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t159_collapsed",
+      "axes": {
+        "num_tokens": 159
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 159: one short of a multiple of 32; 31 modulo 32, 3 modulo 4, in the 64-row tile band; with a collapsed router: 2 of the rank's experts in nearly every token's top 4"
+    },
+    {
+      "id": "t32704_onrank",
+      "axes": {
+        "num_tokens": 32704
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8176: an odd multiple of 64 (511 x 64); 0 modulo 32, 0 modulo 4, in the 256-row tile band; with every token's 4 slots on the rank"
+    },
+    {
+      "id": "t191",
+      "axes": {
+        "num_tokens": 191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 191: one short of a multiple of 64; 31 modulo 32, 3 modulo 4, in the 64-row tile band"
+    },
+    {
+      "id": "t32640",
+      "axes": {
+        "num_tokens": 32640
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8160: an odd multiple of 128 (255 x 128); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t192",
+      "axes": {
+        "num_tokens": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 192: an odd multiple of 64 (3 x 64); 0 modulo 32, 0 modulo 4, in the 64-row tile band"
+    },
+    {
+      "id": "t32512_sparse",
+      "axes": {
+        "num_tokens": 32512
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8128: an odd multiple of 256 (127 x 256); 0 modulo 32, 0 modulo 4, in the 256-row tile band; with 16 dead experts on the rank (its first 4, its last 4 and a run of 8 consecutive ones)"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "num_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 255: one short of a multiple of 128 and of 256; 31 modulo 32, 3 modulo 4, in the 64-row tile band"
+    },
+    {
+      "id": "t32256",
+      "axes": {
+        "num_tokens": 32256
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8064: an odd multiple of 512 (63 x 512); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t276",
+      "axes": {
+        "num_tokens": 276
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 276: 20 modulo 32, 0 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t31744_peaked",
+      "axes": {
+        "num_tokens": 31744
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 7936: an odd multiple of 1024 (31 x 1024); 0 modulo 32, 0 modulo 4, in the 256-row tile band; with a more confident router (logits of std 4)"
+    },
+    {
+      "id": "t297_sparse",
+      "axes": {
+        "num_tokens": 297
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 297: 9 modulo 32, 1 modulo 4, in the 128-row tile band; with 16 dead experts on the rank (its first 4, its last 4 and a run of 8 consecutive ones)"
+    },
+    {
+      "id": "t30751",
+      "axes": {
+        "num_tokens": 30751
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 4393: 31 past a multiple of 2048 (15 x 2048 + 31), above half the axis maximum; 31 modulo 32, 3 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t311",
+      "axes": {
+        "num_tokens": 311
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 311: 23 modulo 32, 3 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t30720",
+      "axes": {
+        "num_tokens": 30720
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 7680: an odd multiple of 2048 (15 x 2048); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t314",
+      "axes": {
+        "num_tokens": 314
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 314: 26 modulo 32, 2 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t24584",
+      "axes": {
+        "num_tokens": 24584
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 6146: 8 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t384",
+      "axes": {
+        "num_tokens": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 384: an odd multiple of 128 (3 x 128); 0 modulo 32, 0 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t20489",
+      "axes": {
+        "num_tokens": 20489
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 2927: 9 modulo 32, 1 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t512",
+      "axes": {
+        "num_tokens": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 512: a power of two; 0 modulo 32, 0 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t16390_onrank",
+      "axes": {
+        "num_tokens": 16390
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 5 x sequence 3278: 6 modulo 32, 2 modulo 4, in the 256-row tile band; with every token's 4 slots on the rank"
+    },
+    {
+      "id": "t525",
+      "axes": {
+        "num_tokens": 525
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 525: 13 modulo 32, 1 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "num_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 2 x sequence 8192: a power of two; 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t540",
+      "axes": {
+        "num_tokens": 540
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 540: 28 modulo 32, 0 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t12302",
+      "axes": {
+        "num_tokens": 12302
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 6151: 14 modulo 32, 2 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t619",
+      "axes": {
+        "num_tokens": 619
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 619: 11 modulo 32, 3 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t12288",
+      "axes": {
+        "num_tokens": 12288
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 6144: an odd multiple of 4096 (3 x 4096); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t768",
+      "axes": {
+        "num_tokens": 768
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 768: an odd multiple of 256 (3 x 256); 0 modulo 32, 0 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t10267_hardtail",
+      "axes": {
+        "num_tokens": 10267
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "10267 tokens (a token count): 27 modulo 32, 3 modulo 4, in the 256-row tile band; with the tail experts' w2 8 times larger"
+    },
+    {
+      "id": "t830",
+      "axes": {
+        "num_tokens": 830
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 830: 30 modulo 32, 2 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t8217",
+      "axes": {
+        "num_tokens": 8217
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2739: 25 modulo 32, 1 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t1023",
+      "axes": {
+        "num_tokens": 1023
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1023: one short of 1024, the largest count of the 128-row tile band; 31 modulo 32, 3 modulo 4, in the 128-row tile band"
+    },
+    {
+      "id": "t8196",
+      "axes": {
+        "num_tokens": 8196
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4098: 4 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t1034",
+      "axes": {
+        "num_tokens": 1034
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1034: 10 modulo 32, 2 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "num_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192: a power of two; 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t1043",
+      "axes": {
+        "num_tokens": 1043
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1043: 19 modulo 32, 3 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t6144",
+      "axes": {
+        "num_tokens": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 6144: an odd multiple of 2048 (3 x 2048); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t1045",
+      "axes": {
+        "num_tokens": 1045
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1045: 21 modulo 32, 1 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t4128",
+      "axes": {
+        "num_tokens": 4128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4128: an odd multiple of 32 (129 x 32); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t1048",
+      "axes": {
+        "num_tokens": 1048
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1048: 24 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t4112",
+      "axes": {
+        "num_tokens": 4112
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4112: an odd multiple of 16 (257 x 16); 16 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t1536",
+      "axes": {
+        "num_tokens": 1536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1536: an odd multiple of 512 (3 x 512); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t4108",
+      "axes": {
+        "num_tokens": 4108
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4108: 12 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t2048",
+      "axes": {
+        "num_tokens": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2048: a power of two; 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t4099",
+      "axes": {
+        "num_tokens": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4099: 3 past a multiple of 512, 1024, 2048 and 4096; 3 modulo 32, 3 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t2053_onrank",
+      "axes": {
+        "num_tokens": 2053
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2053: 5 modulo 32, 1 modulo 4, in the 256-row tile band; with every token's 4 slots on the rank"
+    },
+    {
+      "id": "t4098",
+      "axes": {
+        "num_tokens": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4098: 2 past a multiple of 512, 1024, 2048 and 4096; 2 modulo 32, 2 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t2079",
+      "axes": {
+        "num_tokens": 2079
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2079: 31 past 2048, so past every tile from 64 to 2048 by less than half of it; 31 modulo 32, 3 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t4097",
+      "axes": {
+        "num_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: 1 past a multiple of 512, 1024, 2048 and 4096; 1 modulo 32, 1 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t2087",
+      "axes": {
+        "num_tokens": 2087
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2087: 7 modulo 32, 3 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t2134",
+      "axes": {
+        "num_tokens": 2134
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2134: 22 modulo 32, 2 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t3072",
+      "axes": {
+        "num_tokens": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 3072: an odd multiple of 1024 (3 x 1024); 0 modulo 32, 0 modulo 4, in the 256-row tile band"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "num_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093: the Census inventory point; 29 modulo 32, 1 modulo 4, in the 256-row tile band"
+    }
+  ]
+}

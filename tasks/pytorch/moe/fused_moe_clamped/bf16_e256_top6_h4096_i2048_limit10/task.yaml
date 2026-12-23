@@ -1,0 +1,105 @@
+schema_version: 3
+description: >-
+  Routed experts of the DeepSeek-V4-Flash MoE block (Transformers DeepseekV4Experts) in a training forward, bfloat16,
+  with the clamped SwiGLU. For each token t and selected expert e = topk_ids[t, k]: [gate | up] = hidden_states[t] @
+  w13[e].T (gate the first, up the second 2048 of the 4096 outputs; w13 is gate_up_proj); gate = min(gate, 10), up =
+  clamp(up, -10, 10) (swiglu_limit 10); a = silu(gate) * up; y = (a @ w2[e].T) * topk_weights[t, k] (w2 is
+  down_proj); out[t] = sum over k of y, rounded to bfloat16. The router decisions (topk_ids, topk_weights, the weights
+  already multiplied by routed_scaling_factor 1.5) are given.
+operator:
+  name: fused_moe_clamped
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    top_k: {kind: const, value: 6, description: Experts selected per token (num_experts_per_tok).}
+    num_experts: {kind: const, value: 256, description: Routed experts of the layer (n_routed_experts).}
+    hidden_size: {kind: const, value: 4096, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 2048, description: Expert intermediate width (moe_intermediate_size).}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 4 outlier channels at 16
+        times the median scale, unit mean square, plus a common component of norm 16 along a unit vector m that every
+        token shares; one token in 1024 (at least one) holds +-64 in one massive channel.
+    w13:
+      kind: tensor
+      shape: [num_experts, gate_up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Normal with standard deviation 0.02 (inputs.py), except per expert: 32 near units (gate and up rows 6x), 8
+        large-gate units (gate rows 32x), 8 large-up units (up rows 32x), 4 off units (gate row -2.5 m plus the random
+        row, a gate far below -10 on every token; up rows 32x) and a super unit whose gate and up rows hold +-4 in the
+        massive channel.
+    w2:
+      kind: tensor
+      shape: [num_experts, hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Normal with standard deviation 0.02 (inputs.py); the near, large and super units' columns 1/8x, the off
+        units' 256x. In cases named _hardtail the tail experts' w2 is 8 times larger.
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        DeepseekV4TopKRouter's weights (inputs.py): the chosen experts' sqrt(softplus) scores renormalized to sum to
+        one and multiplied by routed_scaling_factor 1.5, largest first.
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      distribution: {kind: generator}
+      description: >-
+        DeepseekV4TopKRouter's choice in float64 on the hidden states (inputs.py): the 6 best biased scores of the 256
+        experts, largest weight first; a token's ids are distinct. Four tail experts' row counts are set to 1, 3, 31
+        and 255 past a multiple of 256 (of 128 or 64 where fewer pairs exist) by moving their smallest-weight pairs to
+        the token's best other expert. Cases named _collapsed give 4 experts router rows along m (in nearly every
+        token's top 6); _peaked use logits of mean about -18 and standard deviation about 7; _sparse leave 16 experts
+        (0-3, 252-255 and a run of 8) unchosen.
+  outputs:
+    out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/integrations/moe.py
+      - src/transformers/models/deepseek_v4/modeling_deepseek_v4.py
+    license: Apache-2.0
+    modifications: >-
+      grouped_mm_experts_forward (src/transformers/integrations/moe.py lines 424-537), the experts implementation
+      Transformers selects by default for DeepseekV4Experts, with _grouped_linear (386-421), specialized to
+      DeepseekV4Experts (src/transformers/models/deepseek_v4/modeling_deepseek_v4.py lines 1036-1074: gate and up
+      concatenated, not transposed, no bias, no expert parallelism, no post-expert norm) with its _apply_gate (lines
+      1067-1074: the gate clamped from above and up from both sides at swiglu_limit 10, then SiLU and the product)
+      copied, and taking the weights as arguments. torch._grouped_mm is replaced by a fixed-shape equivalent, because on ROCm
+      it copies its offsets to the host and cannot be captured in a CUDA graph: the sorted rows are gathered into
+      blocks of a power-of-two size chosen from the pair count, each expert's rows padded to whole blocks, and each
+      grouped product is a torch.bmm of the blocks against their experts' gathered weights; the number of blocks is
+      the most any routing needs. The blocks run a fixed number at a time (both products and the gate for each group
+      of blocks, the down product written into one buffer of all blocks), and the routing weights multiply the rows
+      after they are restored to token order (the same products), a fixed number of tokens at a time, so the gathered
+      weights and float32 rows stay a few GB. The sum over the top-k rows is written into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 1.0e-5}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
