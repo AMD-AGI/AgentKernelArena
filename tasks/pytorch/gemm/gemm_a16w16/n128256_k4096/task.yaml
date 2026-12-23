@@ -1,0 +1,48 @@
+schema_version: 3
+description: >-
+  Dense bfloat16 GEMM in the NT layout, out = a @ b.T, with a [m, 4096] and b [128256, 4096] row-major and a bfloat16
+  output [m, 128256], accumulated in high precision and rounded to bfloat16. The scenario is the language-model head of
+  Llama 3.1 8B (Transformers LlamaForCausalLM.lm_head, an nn.Linear without a bias; Llama 3.2 11B Vision's text head,
+  MllamaForCausalLM.lm_head, has the same shape) over every position of a training micro-batch: a holds the final
+  norm's hidden states of m tokens, b is lm_head.weight (not tied to the embeddings) and out the logits.
+operator: {name: gemm_a16w16, category: gemm}
+interface:
+  axes:
+    m: {kind: var, min: 128, max: 18432, description: Tokens of the training micro-batch (batch x sequence length).}
+    n: {kind: const, value: 128256, description: "Output features (rows of b), the vocabulary size."}
+    k: {kind: const, value: 4096, description: "Reduction length, the model width."}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 4 outlier channels, per-token RMS normalized
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: normal with the config's initializer_range, 0.02
+  outputs:
+    out: {shape: [m, n], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/llama/modeling_llama.py
+    license: Apache-2.0
+    modifications: >-
+      The lm_head of LlamaForCausalLM (nn.Linear(hidden_size, vocab_size, bias=False), line 422, applied at lines
+      470-471 of forward with logits_to_keep 0) as a function of the hidden states and the module's weight. The
+      nn.Linear call (F.linear without a bias, the product input @ weight.T) is written as torch.mm(a, b.T, out=out), so
+      the product goes straight into the preallocated output instead of being copied into it. The batch and sequence
+      axes are flattened into the rows of a.
+compare:
+  out: {bound: sqnr, min_db: 81.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
