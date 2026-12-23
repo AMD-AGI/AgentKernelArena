@@ -1,0 +1,48 @@
+schema_version: 3
+description: >-
+  Forward of the Gemma 3 27B language-model head (Transformers Gemma3ForCausalLM.lm_head, an nn.Linear without a
+  bias whose weight is tied to the embedding table) over every token of a training micro-batch: a bfloat16 GEMM in
+  the NT layout, out = a @ b^T, with a [m, 5376] the final norm's hidden states, b [262208, 5376] lm_head.weight
+  and out [m, 262208] the bfloat16 logits.
+operator: {name: gemm_a16w16, category: gemm}
+interface:
+  axes:
+    m: {kind: var, min: 81, max: 8704, description: "Rows of a: tokens of the training micro-batch (batch x sequence length)."}
+    n: {kind: const, value: 262208, description: "Output features (rows of b): the vocabulary."}
+    k: {kind: const, value: 5376, description: "Reduction length: the model width."}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 4 outlier channels, per-token RMS normalized
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: normal with the config's initializer_range, 0.02
+  outputs:
+    out: {shape: [m, n], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma3/modeling_gemma3.py
+    license: Apache-2.0
+    modifications: >-
+      The lm_head of Gemma3ForCausalLM (nn.Linear(hidden_size, vocab_size, bias=False), line 583, applied at line 633
+      of forward with logits_to_keep 0; the config sets no final logit softcapping) as a function of the hidden states
+      and the module's weight. The nn.Linear call (F.linear without a bias, the product input @ weight.T) is written
+      as torch.mm(a, b.T, out=out), so the product goes straight into the preallocated output instead of being copied
+      into it; it is bitwise equal to the bfloat16 module. The batch and sequence axes are flattened into the rows of
+      a.
+compare:
+  out: {bound: sqnr, min_db: 81.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

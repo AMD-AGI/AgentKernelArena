@@ -1,0 +1,54 @@
+schema_version: 3
+description: >-
+  Dense bfloat16 GEMM in the NT layout, out = a @ b.T, with a[m, 2048] activations, a [262400, 2048] row-major
+  weight b and a bfloat16 output [m, 262400], accumulated in float32 or better and rounded to bfloat16 once. The
+  scenario is the language-model head of Gemma 3n E4B in a training step: lm_head, an nn.Linear without a bias whose
+  weight is tied to the token embeddings, projects the final norm's hidden state of every token of the micro-batch
+  onto the 262400-token vocabulary. The final logit softcapping the model applies afterwards is not part of the head.
+operator:
+  name: gemm_a16w16
+  category: gemm
+interface:
+  axes:
+    m: {kind: var, min: 81, max: 9216, description: "Rows of a: tokens of the training micro-batch (batch x sequence length)."}
+    n: {kind: const, value: 262400, description: "Output features (rows of b): the vocabulary."}
+    k: {kind: const, value: 2048, description: Reduction length (the model's hidden size).}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        The final norm's hidden states: per-channel scales exp(0.5 z), 4 outlier channels at 16 times the median
+        scale, each token normalized to unit mean square.
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: lm_head.weight, normal with standard deviation 0.02 (the config's initializer_range).
+  outputs:
+    out: {shape: [m, n], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma3n/modeling_gemma3n.py
+    license: Apache-2.0
+    modifications: >-
+      The lm_head of Gemma3nForCausalLM (nn.Linear(hidden_size, vocab_size, bias=False), line 1799, applied at line
+      1849 of forward, lines 1807-1865, with logits_to_keep 0; the softcapping at lines 1850-1853 follows the head and
+      is left out) as a function of the hidden states and the module's weight. The nn.Linear call (F.linear without a
+      bias, the product input @ weight.T) is written as torch.mm(a, b.T, out=out), so the product goes straight into
+      the preallocated output instead of a new tensor. The batch and sequence axes are flattened into the rows of a.
+compare:
+  out: {bound: sqnr, min_db: 83.5}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

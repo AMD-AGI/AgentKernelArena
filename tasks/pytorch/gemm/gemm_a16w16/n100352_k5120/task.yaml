@@ -1,0 +1,54 @@
+schema_version: 3
+description: >-
+  Dense bfloat16 GEMM in the NT layout, out = a @ b.T, with a[m, 5120], the row-major weight b[100352, 5120] and a
+  bfloat16 output out[m, 100352], accumulated in float32 or better and rounded to bfloat16 once. The scenario is the
+  language-model head of Phi-4 (Transformers Phi3ForCausalLM.lm_head, an nn.Linear without a bias) in the forward of a
+  training step: a holds the final norm's hidden states of every token of a micro-batch, b is lm_head.weight (not tied
+  to the embeddings) and out the logits.
+operator:
+  name: gemm_a16w16
+  category: gemm
+interface:
+  axes:
+    m: {kind: var, min: 128, max: 24576, description: "Rows of a: the tokens of the training micro-batch (batch x sequence length)."}
+    n: {kind: const, value: 100352, description: "Output features (rows of b): the vocabulary."}
+    k: {kind: const, value: 5120, description: Reduction length (the model's hidden size).}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 4 outlier channels, per-token RMS normalized, times the norm weight's median
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: a shared mean row plus per-row and per-column spreads and untrained rows, from checkpoint statistics
+  outputs:
+    out: {shape: [m, n], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/phi3/modeling_phi3.py
+    license: Apache-2.0
+    notes: >-
+      The baseline is the call the module makes: nn.Linear.forward of Phi3ForCausalLM.lm_head is F.linear(input,
+      weight) without a bias, which ROCm PyTorch runs as a hipBLASLt bfloat16 GEMM. AITER's Triton A16W16 GEMM, the
+      production kernel of the operator's Triton scenarios, ran slower than this call at every timed size on MI355X.
+    modifications: >-
+      The lm_head of Phi3ForCausalLM (nn.Linear(hidden_size, vocab_size, bias=False), line 426, applied at lines
+      474-475 of forward with logits_to_keep 0) as a function of the hidden states and the module's weight. The
+      F.linear call (the product input @ weight.T) is written as torch.mm(a, b.T, out=out), so the product goes
+      straight into the preallocated output instead of being copied into it; it is bitwise equal to the bfloat16
+      module. The batch and sequence axes are flattened into the rows of a.
+compare:
+  out: {bound: sqnr, min_db: 80.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
