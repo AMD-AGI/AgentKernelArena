@@ -1,0 +1,692 @@
+{
+  "description": "Training micro-batches of Kimi-Linear-48B-A3B (sequences of 128 to 8192 tokens, up to 8 x 8192) flattened to tokens: the router acts on each token alone. Timed from 128 to 32768 tokens; correctness up to 65536.",
+  "cases": [
+    {
+      "id": "t65536_collapsed",
+      "axes": {
+        "n_tokens": 65536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8192 (the axis maximum): 0 modulo 32, with a collapsed router (4 experts raised by 6 to 9 on every token)"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128 (the axis minimum): 0 modulo 32"
+    },
+    {
+      "id": "t65520_saturated",
+      "axes": {
+        "n_tokens": 65520
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8190: 16 modulo 32, a last 128-token tile of 112, an odd multiple of 16, with saturated rows (one token in 16 with 1 or 2 logits at 90 to 120 and 2 at -120 to -90) and the -25, -60 and -120 rows"
+    },
+    {
+      "id": "t129",
+      "axes": {
+        "n_tokens": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 129: 1 modulo 32, a last 128-token tile of 1"
+    },
+    {
+      "id": "t65504",
+      "axes": {
+        "n_tokens": 65504
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8188: 0 modulo 32, a last 128-token tile of 96, an odd multiple of 32"
+    },
+    {
+      "id": "t159",
+      "axes": {
+        "n_tokens": 159
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 159: 31 modulo 32, a last 128-token tile of 31"
+    },
+    {
+      "id": "t65472",
+      "axes": {
+        "n_tokens": 65472
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8184: 0 modulo 32, an odd multiple of 64"
+    },
+    {
+      "id": "t191",
+      "axes": {
+        "n_tokens": 191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 191: 31 modulo 32, a last 128-token tile of 63"
+    },
+    {
+      "id": "t65456_negbias",
+      "axes": {
+        "n_tokens": 65456
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8182: 16 modulo 32, a last 128-token tile of 48, an odd multiple of 16, with the correction bias 1.5 lower (every selection score negative)"
+    },
+    {
+      "id": "t214",
+      "axes": {
+        "n_tokens": 214
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 214: 22 modulo 32, a last 128-token tile of 86"
+    },
+    {
+      "id": "t65408",
+      "axes": {
+        "n_tokens": 65408
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8176: 0 modulo 32, an odd multiple of 128"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "n_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 255: 31 modulo 32, a last 128-token tile of 127"
+    },
+    {
+      "id": "t65280",
+      "axes": {
+        "n_tokens": 65280
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8160: 0 modulo 32, an odd multiple of 256"
+    },
+    {
+      "id": "t258",
+      "axes": {
+        "n_tokens": 258
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 258: 2 modulo 32, a last 128-token tile of 2"
+    },
+    {
+      "id": "t64000",
+      "axes": {
+        "n_tokens": 64000
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8000: 0 modulo 32, an odd multiple of 512"
+    },
+    {
+      "id": "t279",
+      "axes": {
+        "n_tokens": 279
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 279: 23 modulo 32, a last 128-token tile of 23"
+    },
+    {
+      "id": "t63519",
+      "axes": {
+        "n_tokens": 63519
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "63519 tokens (15 x 4096 + 2079): 31 modulo 32, a last 128-token tile of 31, 31 past a multiple of 2048"
+    },
+    {
+      "id": "t293_saturated",
+      "axes": {
+        "n_tokens": 293
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 293: 5 modulo 32, a last 128-token tile of 37, with saturated rows (one token in 16 with 1 or 2 logits at 90 to 120 and 2 at -120 to -90) and the -25, -60 and -120 rows"
+    },
+    {
+      "id": "t63488",
+      "axes": {
+        "n_tokens": 63488
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 7936: 0 modulo 32, an odd multiple of 2048"
+    },
+    {
+      "id": "t324",
+      "axes": {
+        "n_tokens": 324
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 324: 4 modulo 32, a last 128-token tile of 68"
+    },
+    {
+      "id": "t62464",
+      "axes": {
+        "n_tokens": 62464
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 7808: 0 modulo 32, an odd multiple of 1024"
+    },
+    {
+      "id": "t362",
+      "axes": {
+        "n_tokens": 362
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 362: 10 modulo 32, a last 128-token tile of 106"
+    },
+    {
+      "id": "t61441",
+      "axes": {
+        "n_tokens": 61441
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "61441 tokens (15 x 4096 + 1): 1 modulo 32, a last 128-token tile of 1, 1 past a multiple of 4096"
+    },
+    {
+      "id": "t512",
+      "axes": {
+        "n_tokens": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 512: 0 modulo 32"
+    },
+    {
+      "id": "t57346",
+      "axes": {
+        "n_tokens": 57346
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "57346 tokens (14 x 4096 + 2): 2 modulo 32, a last 128-token tile of 2, 2 past a multiple of 4096"
+    },
+    {
+      "id": "t513",
+      "axes": {
+        "n_tokens": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 513: 1 modulo 32, a last 128-token tile of 1, 1 past a multiple of 512"
+    },
+    {
+      "id": "t53251",
+      "axes": {
+        "n_tokens": 53251
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "53251 tokens (13 x 4096 + 3): 3 modulo 32, a last 128-token tile of 3, 3 past a multiple of 4096"
+    },
+    {
+      "id": "t542",
+      "axes": {
+        "n_tokens": 542
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 542: 30 modulo 32, a last 128-token tile of 30"
+    },
+    {
+      "id": "t551",
+      "axes": {
+        "n_tokens": 551
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 551: 7 modulo 32, a last 128-token tile of 39"
+    },
+    {
+      "id": "t584_negbias",
+      "axes": {
+        "n_tokens": 584
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 584: 8 modulo 32, a last 128-token tile of 72, with the correction bias 1.5 lower (every selection score negative)"
+    },
+    {
+      "id": "t1013",
+      "axes": {
+        "n_tokens": 1013
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1013: 21 modulo 32, a last 128-token tile of 117"
+    },
+    {
+      "id": "t1026",
+      "axes": {
+        "n_tokens": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1026: 2 modulo 32, a last 128-token tile of 2, 2 past a multiple of 1024"
+    },
+    {
+      "id": "t1044",
+      "axes": {
+        "n_tokens": 1044
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1044: 20 modulo 32, a last 128-token tile of 20"
+    },
+    {
+      "id": "t1069",
+      "axes": {
+        "n_tokens": 1069
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1069: 13 modulo 32, a last 128-token tile of 45"
+    },
+    {
+      "id": "t1099",
+      "axes": {
+        "n_tokens": 1099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1099: 11 modulo 32, a last 128-token tile of 75"
+    },
+    {
+      "id": "t2047",
+      "axes": {
+        "n_tokens": 2047
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2047: 31 modulo 32, a last 128-token tile of 127"
+    },
+    {
+      "id": "t2048",
+      "axes": {
+        "n_tokens": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2048: 0 modulo 32"
+    },
+    {
+      "id": "t2051",
+      "axes": {
+        "n_tokens": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2051: 3 modulo 32, a last 128-token tile of 3, 3 past a multiple of 2048"
+    },
+    {
+      "id": "t2079",
+      "axes": {
+        "n_tokens": 2079
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2079: 31 modulo 32, a last 128-token tile of 31, 31 past a multiple of 2048"
+    },
+    {
+      "id": "t2137",
+      "axes": {
+        "n_tokens": 2137
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2137: 25 modulo 32, a last 128-token tile of 89"
+    },
+    {
+      "id": "t2738_collapsed",
+      "axes": {
+        "n_tokens": 2738
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2738: 18 modulo 32, a last 128-token tile of 50, with a collapsed router (4 experts raised by 6 to 9 on every token)"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "n_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093 (the Census inventory point): 29 modulo 32, a last 128-token tile of 125"
+    },
+    {
+      "id": "t4097",
+      "axes": {
+        "n_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: 1 modulo 32, a last 128-token tile of 1, 1 past a multiple of 4096"
+    },
+    {
+      "id": "t4128",
+      "axes": {
+        "n_tokens": 4128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4128: 0 modulo 32, a last 128-token tile of 32, an odd multiple of 32"
+    },
+    {
+      "id": "t4160",
+      "axes": {
+        "n_tokens": 4160
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4160: 0 modulo 32, an odd multiple of 64"
+    },
+    {
+      "id": "t4187",
+      "axes": {
+        "n_tokens": 4187
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4187: 27 modulo 32, a last 128-token tile of 91"
+    },
+    {
+      "id": "t4224",
+      "axes": {
+        "n_tokens": 4224
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4224: 0 modulo 32, an odd multiple of 128"
+    },
+    {
+      "id": "t4352",
+      "axes": {
+        "n_tokens": 4352
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4352: 0 modulo 32, an odd multiple of 256"
+    },
+    {
+      "id": "t4608_saturated",
+      "axes": {
+        "n_tokens": 4608
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4608: 0 modulo 32, an odd multiple of 512, with saturated rows (one token in 16 with 1 or 2 logits at 90 to 120 and 2 at -120 to -90) and the -25, -60 and -120 rows"
+    },
+    {
+      "id": "t4654",
+      "axes": {
+        "n_tokens": 4654
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4654: 14 modulo 32, a last 128-token tile of 46"
+    },
+    {
+      "id": "t5120",
+      "axes": {
+        "n_tokens": 5120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 5120: 0 modulo 32, an odd multiple of 1024"
+    },
+    {
+      "id": "t6144",
+      "axes": {
+        "n_tokens": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 6144: 0 modulo 32, an odd multiple of 2048"
+    },
+    {
+      "id": "t7164_negbias",
+      "axes": {
+        "n_tokens": 7164
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7164: 28 modulo 32, a last 128-token tile of 124, with the correction bias 1.5 lower (every selection score negative)"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "n_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192: 0 modulo 32"
+    },
+    {
+      "id": "t8194",
+      "axes": {
+        "n_tokens": 8194
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4097: 2 modulo 32, a last 128-token tile of 2, 2 past a multiple of 4096"
+    },
+    {
+      "id": "t8209",
+      "axes": {
+        "n_tokens": 8209
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8209 tokens (2 x 4096 + 17): 17 modulo 32, a last 128-token tile of 17"
+    },
+    {
+      "id": "t8236",
+      "axes": {
+        "n_tokens": 8236
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4118: 12 modulo 32, a last 128-token tile of 44"
+    },
+    {
+      "id": "t8265",
+      "axes": {
+        "n_tokens": 8265
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2755: 9 modulo 32, a last 128-token tile of 73"
+    },
+    {
+      "id": "t12288",
+      "axes": {
+        "n_tokens": 12288
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 6144: 0 modulo 32, an odd multiple of 4096"
+    },
+    {
+      "id": "t12291",
+      "axes": {
+        "n_tokens": 12291
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 4097: 3 modulo 32, a last 128-token tile of 3, 3 past a multiple of 4096"
+    },
+    {
+      "id": "t16376",
+      "axes": {
+        "n_tokens": 16376
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 8188: 24 modulo 32, a last 128-token tile of 120"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "n_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 2 x sequence 8192: 0 modulo 32"
+    },
+    {
+      "id": "t16410",
+      "axes": {
+        "n_tokens": 16410
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 5470: 26 modulo 32, a last 128-token tile of 26"
+    },
+    {
+      "id": "t16422_collapsed",
+      "axes": {
+        "n_tokens": 16422
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 5474: 6 modulo 32, a last 128-token tile of 38, with a collapsed router (4 experts raised by 6 to 9 on every token)"
+    },
+    {
+      "id": "t16463",
+      "axes": {
+        "n_tokens": 16463
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16463 tokens (4 x 4096 + 79): 15 modulo 32, a last 128-token tile of 79"
+    },
+    {
+      "id": "t20481",
+      "axes": {
+        "n_tokens": 20481
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 6827: 1 modulo 32, a last 128-token tile of 1, 1 past a multiple of 4096"
+    },
+    {
+      "id": "t32755",
+      "axes": {
+        "n_tokens": 32755
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 6551: 19 modulo 32, a last 128-token tile of 115"
+    },
+    {
+      "id": "t32768",
+      "axes": {
+        "n_tokens": 32768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192: 0 modulo 32"
+    }
+  ]
+}

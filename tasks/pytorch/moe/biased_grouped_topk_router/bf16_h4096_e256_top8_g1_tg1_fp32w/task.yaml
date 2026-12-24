@@ -1,0 +1,80 @@
+schema_version: 3
+description: >-
+  MoE router of MiMo-V2-Flash (Transformers MiMoV2FlashTopkRouter) in a training forward. router_logits =
+  hidden_states @ weight.T in float32 (bfloat16 hidden states, float32 weight, as the checkpoint stores it and the
+  model keeps it); scores = sigmoid(router_logits); the selection score is scores + e_score_correction_bias (float32).
+  With n_group = topk_group = 1 the group step keeps all 256 experts, so the 8 experts with the largest selection
+  scores are chosen. topk_weights are the chosen experts' unbiased scores divided by (their sum + 1e-20), times
+  routed_scaling_factor = 1.0 (the config's null), float32. Each row of topk_ids (int64) lists its 8 experts in
+  ascending expert id, each weight in its expert's slot (the module's router_logits, which the MoE block discards, are
+  not an output).
+operator:
+  name: biased_grouped_topk_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Model hidden size.}
+    n_experts: {kind: const, value: 256, description: "Routed experts (n_routed_experts), one group (n_group 1, topk_group 1)."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 8 outlier channels at 16
+        times the median scale, unit mean square, plus a mean of norm 22 shared by every token. Eight pinned tokens per
+        draw choose fixed sets of 8 experts (ids 0-7, 248-255, block edges, runs across 32, 64, 128 and 192, one
+        aligned block of 64 ids). Every token's top 8 is unambiguous by the margin README.md states. In cases whose
+        ids end in _saturated one token in 16 is scaled by -32 (logits past +90 and -90) and a least-norm row has all
+        256 logits at about -120 (from 16384 tokens two more, at about -48 and -25); in cases whose ids end in
+        _collapsed every token carries a shared component 16 v that four experts' rows read.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32, from the trained router's per-tensor statistics (inputs.py): own parts of norm 1.74 exp(0.185 z) with
+        columns scaled by exp(0.167 z), a common row, and a component along the hidden states' mean that sets every
+        token's logits to about -3. In cases whose ids end in _collapsed four experts' rows also carry
+        (6, 7, 8, 9) / 16 v.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32: auxiliary-loss-free balancing of this router plus a common offset of 9 and noise of 0.002
+        (inputs.py). In cases whose ids end in _negbias it is 11 lower (every selection score negative); in cases whose
+        ids end in _mixedbias the offset is left out (selection scores of both signs).
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: float32}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/mimo_v2_flash/modeling_mimo_v2_flash.py
+    license: Apache-2.0
+    modifications: >-
+      MiMoV2FlashTopkRouter.forward (lines 142-167; the class at 129-167) with MiMo-V2-Flash's configuration (n_group
+      1, topk_group 1, top-8, norm_topk_prob, routed_scaling_factor 1.0) and the module's weight and
+      e_score_correction_bias passed in. Its torch.topk(sorted=False) leaves the order of a row's 8 entries
+      unspecified; run() sorts each row's (id, weight) pairs by expert id after the module's computation (the task's
+      order) and copies the weights and ids into the preallocated outputs (the router_logits it also returns are not
+      used by the MoE block).
+compare:
+  topk_weights: {bound: sqnr, min_db: 116}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

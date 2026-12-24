@@ -1,0 +1,96 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the MoE router of DeepSeek-V3 and DeepSeek-V3.2 (Transformers
+  DeepseekV3TopkRouter) in a training step. The forward is the biased_grouped_topk_router task's: router_logits =
+  hidden_states @ weight.T (bfloat16 operands; the module forms the product in float32); s = sigmoid(router_logits);
+  the 256 experts form 8 groups of 32 consecutive ids, each scored by the sum of its two largest
+  s + e_score_correction_bias; the 8 experts with the largest s + e_score_correction_bias in the 4 best groups are
+  chosen, each row in ascending expert id; topk_weights = 2.5 * s_chosen / (sum(s_chosen) + 1e-20), float32. Given
+  grad_topk_weights in that order (float32), the outputs are the gradients of hidden_states and weight (bfloat16):
+  with g a token's 8 gradients and D = sum(s_chosen) + 1e-20, grad_s = 2.5 / D * (g - sum(g * s_chosen) / D) and
+  grad_logits = grad_s * s * (1 - s) at the 8 chosen experts and 0 at the other 248, then grad_hidden_states =
+  grad_logits @ weight and grad_weight = grad_logits.T @ hidden_states. The choice of experts is recomputed from the
+  inputs and gets no gradient; e_score_correction_bias is a buffer that only enters the choice, so it gets none
+  either. Nothing the forward saved is given. The generator redraws every row whose choice has a near tie (see
+  README.md), so the choice is the same for every kernel that recomputes the logits in float32 as the module does.
+operator:
+  name: biased_grouped_topk_router_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 7168, description: Model hidden size.}
+    n_experts: {kind: const, value: 256, description: "Routed experts (n_routed_experts), 8 groups of 32."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 8 outlier channels, a shared mean
+      description: >-
+        Post-attention RMS-norm outputs (inputs.py). The first and the last token of every case are pinned: least-norm
+        hidden states whose logits are -12 except two at 3 (expert 0 or 255 and its group's expert with the largest
+        bias). In cases whose id ends in _saturated, one token in 16 (at least 2) has 1 or 2 logits moved to between
+        90 and 120 and 2 to between -120 and -90, and four tokens are moved by the least-norm change of their drawn
+        hidden states that sets all 256 logits to -25, -48, -88 and -120.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1.5/sqrt(7168), rows scaled by exp(0.2 z), logits about -3
+      description: >-
+        Normal with standard deviation 1.5/sqrt(7168), each expert's row scaled by exp(0.2 z), plus -3 m/|m|^2 for the
+        hidden states' mean m (inputs.py). In cases whose id ends in _collapsed, a random expert's row reads m with
+        +4 m/|m|^2 instead, so its logit is about 4 for every token.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}  # inputs.py: auxiliary-loss-free balancing of this router's loads
+      description: >-
+        float32 (the checkpoint keeps the buffer in float32): what auxiliary-loss-free balancing learns for this
+        router, plus noise of 0.002 (inputs.py); selection scores take both signs. Cases whose id ends in _negbias
+        subtract 1.5 (every selection score negative); cases whose id ends in _posbias add 11, a common offset
+        (selection scores near 11, group scores near 23).
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: float32
+      distribution: {kind: generator}  # inputs.py: RMS 2^-14.6 (token-mean loss) or, by a coin per draw, 2^12 times that
+      description: >-
+        Gradient of the forward's topk_weights, each row in ascending expert id (inputs.py): root mean square
+        2^-21 sqrt(7168) (a token-mean loss without loss scaling) or, by a coin per draw, 2^12 times that (a token-sum
+        loss); one token in 8 on average is 2^-20 smaller and one in 64 (at least one) exactly zero, never a pinned or
+        constructed token; the first and the last token's rows are 0.5 and -0.25 times sqrt(n_tokens) times that root
+        mean square at their two raised experts (the lower id first) and 0 elsewhere. In cases whose id ends in
+        _saturated, a saturated or constructed token's row is divided by its hidden state's root mean square. Last, a
+        drawn nonzero row is redrawn (its scale kept) while the renormalization's backward g_i - sum(g s)/D cancels at
+        one of its experts to within 1e-3 of the row's root mean square (see README.md).
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v3/modeling_deepseek_v3.py
+    license: Apache-2.0
+    modifications: >-
+      DeepseekV3TopkRouter.forward (lines 133-158; the class at 120-158) with DeepSeek-V3's configuration (8 groups,
+      top-4 groups, top-8, norm_topk_prob, routed_scaling_factor 2.5) and the module's weight and
+      e_score_correction_bias passed in. run() makes the hidden states and the weight autograd leaves, runs that
+      forward, sorts each row's (id, weight) pairs by expert id (the order of the task's grad_topk_weights), takes the
+      backward with torch.autograd.grad and copies the two gradients into the preallocated outputs.
+compare:
+  grad_hidden_states: {bound: baseline_relative}
+  grad_weight: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
