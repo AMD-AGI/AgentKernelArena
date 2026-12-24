@@ -1,0 +1,80 @@
+schema_version: 3
+description: >-
+  MoE router of DeepSeek-V3 and DeepSeek-V3.2 (Transformers DeepseekV3TopkRouter) in a training forward.
+  router_logits = hidden_states @ weight.T (bfloat16 operands; the module forms the product in float32);
+  scores = sigmoid(router_logits); the selection score is scores + e_score_correction_bias. The 256 experts form 8
+  groups of 32 consecutive ids; each group is scored by the sum of its two largest selection scores and the 4 best
+  groups are kept. The 8 experts with the largest selection scores in the kept groups are chosen (experts of the
+  other groups never are, whatever the sign of the scores). topk_weights are the chosen experts' unbiased scores
+  divided by (their sum + 1e-20), times routed_scaling_factor = 2.5, in float32; topk_ids are int64. Each row of
+  topk_ids must list its 8 expert ids in ascending order, each weight in its expert's slot. The generator redraws
+  every row whose choice has a near tie (a chosen and an unchosen selection score, or a kept and a dropped group
+  score, within their summed tolerances; see README.md), so the choice is the same for every kernel that forms the
+  logits in float32 as the module does.
+operator:
+  name: biased_grouped_topk_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 7168, description: Model hidden size.}
+    n_experts: {kind: const, value: 256, description: "Routed experts (n_routed_experts), 8 groups of 32."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 8 outlier channels, a shared mean
+      description: >-
+        Post-attention RMS-norm outputs (inputs.py). The first and the last token of every case are pinned: least-norm
+        hidden states whose logits are -12 except two at 3 (expert 0 or 255 and its group's expert with the largest
+        bias). In cases whose id ends in _saturated, one token in 16 (at least 2) has 1 or 2 logits moved to between
+        90 and 120 and 2 to between -120 and -90, and three tokens are the least-norm hidden states whose 256 logits
+        all equal -25, -48 and -120.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1.5/sqrt(7168), rows scaled by exp(0.2 z), logits about -3
+      description: >-
+        Normal with standard deviation 1.5/sqrt(7168), each expert's row scaled by exp(0.2 z), plus -3 m/|m|^2 for the
+        hidden states' mean m (inputs.py). In cases whose id ends in _collapsed, a random expert's row reads m with
+        +8 m/|m|^2 instead, so its logit is about 8 for every token.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}  # inputs.py: auxiliary-loss-free balancing of this router's loads
+      description: >-
+        float32 (the checkpoint keeps the buffer in float32): what auxiliary-loss-free balancing learns for this
+        router, plus noise of 0.002 (inputs.py); selection scores take both signs. Cases whose id ends in _negbias
+        subtract 1.5 (every selection score negative); cases whose id ends in _posbias add 11, a common offset
+        (selection scores near 11, group scores near 23).
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: float32}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v3/modeling_deepseek_v3.py
+    license: Apache-2.0
+    modifications: >-
+      DeepseekV3TopkRouter.forward (lines 133-158; the class at 120-158) with DeepSeek-V3's configuration (8 groups,
+      top-4 groups, top-8, norm_topk_prob, routed_scaling_factor 2.5) and the module's weight and
+      e_score_correction_bias passed in. Its torch.topk(sorted=False) leaves the order of a row's 8 entries
+      unspecified; run() sorts each row's (id, weight) pairs by expert id after the module's computation (the task's
+      order), copies the weights and ids into the preallocated outputs and drops the logits the module also returns.
+compare:
+  topk_weights: {bound: sqnr, min_db: 104}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

@@ -1,0 +1,81 @@
+schema_version: 3
+description: >-
+  MoE router of MiniMax-M2.7 (Transformers MiniMaxM2TopKRouter) in a training forward. router_logits = hidden_states @
+  weight.T in float32 (bfloat16 hidden states, float32 weight, as the checkpoint stores it; the module casts the
+  hidden states to the weight's dtype); scores = sigmoid(router_logits); the selection score is scores +
+  e_score_correction_bias (a float32 buffer of the MoE block). There is no group step (n_group = topk_group = 1 in
+  this operator's terms): the 8 experts with the largest selection scores are chosen. topk_weights are the chosen
+  experts' unbiased scores divided by their sum, with nothing added to the denominator (eps 0) and no
+  routed_scaling_factor (1.0), in float32. Each row of topk_ids (int64) is in ascending expert id, and topk_weights
+  follow the same order; a candidate returns that order. The inputs' logits lie within +-120.01 and the chosen
+  experts' at -88.08 or above; a chosen expert's float32 sigmoid below the normal range must be kept, not flushed. The
+  module's router_logits, which the MoE block discards, are not an output.
+operator:
+  name: biased_grouped_topk_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 3072, description: Model hidden size.}
+    n_experts: {kind: const, value: 256, description: "Routed experts (num_local_experts), no grouping (n_group 1, topk_group 1)."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 8 outlier channels at 16
+        times the median scale, unit mean square, plus a mean of norm 20 shared by every token. Tokens whose choice
+        is not clear of float32 rounding are redrawn; the first token's choice holds expert 0 and the last token's
+        expert 255. In cases whose id ends in _saturated one token in 16 (at least 2) has 1 or 2 experts' logits
+        moved to 90 to 120 and 2 others' to -120 to -90, and three tokens are least-norm rows whose 256 logits all
+        equal -25, -50 and -88 (the bias alone routes them); in cases whose id ends in _collapsed every token carries
+        a shared component 16 v that four experts' rows read.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32, the config's initializer_range 0.02 (inputs.py), with a component along the hidden states' mean that
+        sets every token's logits to about -3. In cases whose id ends in _collapsed four experts' rows also carry (6,
+        7, 8, 9) / 16 v.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32: auxiliary-loss-free balancing of this router plus noise of 0.002 (inputs.py); selection scores take
+        both signs. In cases whose id ends in _negbias 2 is subtracted (every selection score negative); in cases whose
+        id ends in _posbias 8 is added (selection scores near 8 to 9).
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: float32}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/minimax_m2/modeling_minimax_m2.py
+    license: Apache-2.0
+    modifications: >-
+      MiniMaxM2TopKRouter.forward (lines 54-64; the class at 46-64) with MiniMax-M2.7's configuration (top-8) and the
+      module's weight passed in; the correction bias, a buffer of MiniMaxM2SparseMoeBlock (lines 107-124), is an
+      argument of the module's forward as upstream. Its torch.topk(sorted=False) leaves the order of a row's 8
+      entries unspecified; run() sorts each row's (id, weight) pairs by expert id after the module's computation (the
+      task's order) and copies the weights and ids into the preallocated outputs (the router_logits it also returns
+      are not used by the MoE block).
+compare:
+  topk_weights: {bound: sqnr, min_db: 96}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
