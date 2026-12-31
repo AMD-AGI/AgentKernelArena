@@ -1,5 +1,5 @@
 {
-  "description": "Gemma 4 31B's full-attention layers (attention_k_eq_v) in training micro-batches of 1-8 sequences of 128-8192 tokens, every sequence attending causally to itself from position 0. Nine performance cases from 128 to 32768 tokens: 1 x 128, 8 x 128, 1 x 2048, the Census inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048, 8 x 1024), 8 x 4096 and 4 x 8192. Correctness-only cases: both axes at their maximum (8 x 8192, first); token counts at every residue modulo 32, sequence lengths at every residue modulo 16, and token counts at every residue modulo 4 within each power-of-two band from 128 up; long sequences whose last 64-, 128- and 256-row tiles hold 1 row, a few rows or one row short of a tile, alone and in batches; sequences whose last 512- to 4096-row chunks hold 2 or 3 rows; lengths one short of 144, 160, 192 and 256; odd batches of short, mid-length and long sequences; token counts above 4096 that are odd multiples of 16, 32, 64, 128, 256 and 512; full logits on both sides of 2^31 elements. Every case above 32768 tokens follows one of at most 2048 tokens.",
+  "description": "Gemma 4 31B's full-attention layers (attention_k_eq_v) in training micro-batches of 1-8 sequences of 128-8192 tokens, every sequence attending causally to itself from position 0. Nine performance cases from 128 to 32768 tokens: 1 x 128, 8 x 128, 1 x 2048, the Census inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048, 8 x 1024), 8 x 4096 and 4 x 8192. Correctness-only cases: both axes at their maximum (8 x 8192, first); token counts at every residue modulo 32, sequence lengths at every residue modulo 16, and token counts at every residue modulo 4 within each power-of-two band from 128 up; long sequences whose last 64-, 128- and 256-row tiles hold 1 row, a few rows or one row short of a tile, alone and in batches; sequences whose last 512- to 4096-row chunks hold 2 or 3 rows; lengths one short of 144, 160, 192 and 256; sequence lengths that are odd multiples of 64 (192 to 8128, alone and in batches) and of 128, 256, 512, 1024 and 2048 (384 to 7936); odd batches of short, mid-length and long sequences; token counts above 4096 that are odd multiples of 16 to 2048; full logits on both sides of 2^31 elements. Every case above 32768 tokens follows one of at most 2048 tokens.",
   "cases": [
     {
       "id": "b8_s8192",
@@ -614,6 +614,116 @@
         "performance"
       ],
       "source": "batch 4 x sequence 8192 (32768 tokens): token count 0 mod 32; length 0 mod 16; full logits past 2^31 elements"
+    },
+    {
+      "id": "b1_s192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 192: token count 0 mod 32; length 0 mod 16; length an odd multiple of 64 (3 x 64)"
+    },
+    {
+      "id": "b7_s8000",
+      "axes": {
+        "batch": 7,
+        "seq_len": 8000
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 8000 (56000 tokens): token count 0 mod 32; length 0 mod 16; length an odd multiple of 64 (125 x 64); full logits past 2^31 elements"
+    },
+    {
+      "id": "b3_s320",
+      "axes": {
+        "batch": 3,
+        "seq_len": 320
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 320 (960 tokens): token count 0 mod 32; length 0 mod 16; length an odd multiple of 64 (5 x 64)"
+    },
+    {
+      "id": "b1_s8128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8128: token count 0 mod 32; length 0 mod 16; length an odd multiple of 64 (127 x 64)"
+    },
+    {
+      "id": "b5_s384",
+      "axes": {
+        "batch": 5,
+        "seq_len": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 384 (1920 tokens): token count 0 mod 32; length 0 mod 16; length an odd multiple of 128 (3 x 128)"
+    },
+    {
+      "id": "b3_s7936",
+      "axes": {
+        "batch": 3,
+        "seq_len": 7936
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 7936 (23808 tokens): token count 0 mod 32; length 0 mod 16; length an odd multiple of 256 (31 x 256); full logits past 2^31 elements"
+    },
+    {
+      "id": "b2_s1088",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1088
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 1088 (2176 tokens): token count 0 mod 32; length 0 mod 16; length an odd multiple of 64 (17 x 64)"
+    },
+    {
+      "id": "b3_s6144",
+      "axes": {
+        "batch": 3,
+        "seq_len": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 6144 (18432 tokens): token count 0 mod 32; length 0 mod 16; length an odd multiple of 2048 (3 x 2048); full logits past 2^31 elements"
+    },
+    {
+      "id": "b3_s2560",
+      "axes": {
+        "batch": 3,
+        "seq_len": 2560
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2560 (7680 tokens): token count 0 mod 32; length 0 mod 16; length an odd multiple of 512 (5 x 512)"
+    },
+    {
+      "id": "b1_s7168",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7168
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7168: token count 0 mod 32; length 0 mod 16; length an odd multiple of 1024 (7 x 1024)"
     }
   ]
 }

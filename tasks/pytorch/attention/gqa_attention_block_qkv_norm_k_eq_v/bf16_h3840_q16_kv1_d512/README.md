@@ -67,7 +67,7 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 65 cases. Nine performance cases run from 128
+`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 75 cases. Nine performance cases run from 128
 to 32768 tokens: 1 x 128, 8 x 128, 1 x 2048, the inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048,
 8 x 1024), 8 x 4096 and 4 x 8192. Correctness-only cases: both axes at their maximum (8 x 8192); sequence lengths and
 token counts at every residue modulo 32, and token counts at every residue modulo 4 within each power-of-two band from
@@ -75,7 +75,9 @@ token counts at every residue modulo 32, and token counts at every residue modul
 1 x 7425, 8 x 7169), a few rows (1 x 7687, 6 x 7429) or one row short of a tile (1 x 7935, 7 x 7167); sequences whose
 last 512- to 4096-row chunks hold 1 to 3 rows (2 x 1026, 1 x 4097, 1 x 4098, 1 x 4099, 8 x 7169, 3 x 7171); lengths one
 short of 144, 160, 192 and 256; odd batches of short, mid-length and long sequences; token counts above 4096 that are
-odd multiples of 16, 32, 64, 128, 256 and 512. The largest timed case has 32768 tokens, the largest checked one 65536.
+odd multiples of 16, 32, 64, 128, 256 and 512; sequence lengths that are odd multiples of 64, short and at the
+largest, alone and in batches (1 x 192, 3 x 320, 2 x 1088, 1 x 8128, 8 x 8128), and of 128, 256, 512, 1024 and 2048
+(up to 4480, 7936, 7680, 3072 and 6144). The largest timed case has 32768 tokens, the largest checked one 65536.
 
 ## Inputs
 
@@ -96,7 +98,7 @@ All drawn by `inputs.py`. Weight scales follow per-tensor statistics of the trai
   98.7% of a query's mass on its own key on average (the other heads at most 5.9%). The other heads spread their mass
   over the causal prefix about as uniform attention does: on the draws with sequences of 2048 tokens or more, 85.7% or
   more of it lies more than 64 keys from the query (uniform attention: 85.9% at 2048 tokens, 95.4% at 8192).
-- Logits: the bound is 53.4 to 66.5 on the scored draws; the largest logit (float64 from the inputs, every row of every
+- Logits: the bound is 53.4 to 69.4 on the scored draws; the largest logit (float64 from the inputs, every row of every
   scored draw) is 12.28 to 15.83 per draw.
 
 ## Comparison
@@ -109,5 +111,5 @@ same keys and values, so their errors share a mean that takes correct implementa
 bias test's threshold. The rule: the baseline and every implementation tried (the eager module, flash-style kernels
 with float32 logits and bfloat16 or float32 probabilities, fused projections, norms and rotary embedding in float32
 rounded once, a float32 attention output into a float32 output projection, float32 throughout) stays within the bound
-on every draw with its errors doubled: over the 130 scored draws and 1240 fresh ones their largest
+on every draw with its errors doubled: over the 150 scored draws and 1540 fresh ones their largest
 `2 |err| - 2^-8 |y|` is 0.04099 (0.819 of `atol`), the eager module's; the baseline's is 0.0374.

@@ -65,15 +65,16 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 52 cases. Nine performance cases run from 128
+`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 62 cases. Nine performance cases run from 128
 to 32768 tokens: 1 x 128, 8 x 128, 1 x 2048, the inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048,
 8 x 1024), 8 x 4096 and 4 x 8192. Correctness-only cases: both axes at their maximum (8 x 8192, whose full logits pass
 2^31 elements; 4 x 8192 holds exactly 2^31); token counts at every residue modulo 32, sequence lengths at every residue
 modulo 16, and token counts at every residue modulo 4 within each power-of-two band from 128 up ([128, 256) to [32768,
-65536]); long sequences whose last 64-, 128- and 256-row tiles hold 1 row (1 x 4097, 1 x 7425, 8 x 7169), a few rows (1
-x 7687, 6 x 7429) or one row short of a tile (1 x 7935, 7 x 7167); lengths one short of 144, 160, 192 and 256; odd
-batches of short, mid-length and long sequences; token counts above 4096 that are odd multiples of 16, 32, 64, 128, 256
-and 512.
+65536]); long sequences whose last 64-, 128- and 256-row tiles hold 1 row (1 x 4097, 1 x 7425, 8 x 7169), a few rows
+(1 x 7687, 6 x 7429) or one row short of a tile (1 x 7935, 7 x 7167); lengths one short of 144, 160, 192 and 256;
+sequence lengths that are odd multiples of 64 (1 x 192, 3 x 320, 2 x 1088, 1 x 4160, 1 x 8128, 7 x 8128) and of each
+power of two from 128 to 2048 (6 x 896, 1 x 4480; 2 x 2816; 1 x 2560, 3 x 7680; 5 x 3072; 3 x 6144); odd batches of
+short, mid-length and long sequences; token counts above 4096 that are odd multiples of 16, 32, 64, 128, 256 and 512.
 
 ## Inputs
 
@@ -93,10 +94,10 @@ All drawn by `inputs.py`. Gemma 3n's checkpoint is under the Gemma license, so t
 - Self heads: in the other key/value head, 2 of its 4 query heads add `m` times that head's key rows to their own (`m`
   uniform on [0.3, 0.5]), so a query puts a large share of its mass on its own key.
 - On the scored draws (float64 logits from the inputs, every row of every sequence and head): the largest logit of a
-  draw lies between 15.7 and 21.1; the two self heads put 0.414 to 0.999 of a query's mass on its own key (the mean over
-  the queries of a draw; at most 0.067 in every other head), and on the draws with sequences longer than 4000 tokens the
-  two long-range heads put 0.710 to 0.888 of the mass of the queries at positions 4000 and later on the keys 2000 to
-  4000 positions back (0.342 to 0.495 under uniform attention).
+  draw lies between 15.10 and 21.11; the two self heads put 0.414 to 0.999 of a query's mass on its own key (the mean
+  over the queries of a draw; at most 0.067 in every other head), and on the draws with sequences longer than 4000
+  tokens the two long-range heads put 0.682 to 0.888 of the mass of the queries at positions 4000 and later on the keys
+  2000 to 4000 positions back (0.342 to 0.495 under uniform attention).
 
 ## Comparison
 
@@ -109,6 +110,6 @@ at `k = 8` on a scored draw (4 x 8192) where the baseline's own mean error was s
 implementation tried that keeps the logits and softmax in float32 (probabilities rounded to bfloat16 for the product
 with the values, normalized before or after it, or kept in float32; the norms and rotary embedding rounded where the
 module rounds them or once; fused projections; float32 throughout) stays within the bound on every draw with its errors
-doubled: over the 104 scored draws and 2505 fresh ones their largest `|err| - 2^-8 |y|` is 0.0239 (0.434 of `atol`).
+doubled: over the 124 scored draws and 2688 fresh ones their largest `|err| - 2^-8 |y|` is 0.0239 (0.434 of `atol`).
 Transformers' eager attention, which rounds the logits to bfloat16, is not in that set: it passes every draw (its
 largest 0.0310, 0.564 of `atol`), but not with its errors doubled.

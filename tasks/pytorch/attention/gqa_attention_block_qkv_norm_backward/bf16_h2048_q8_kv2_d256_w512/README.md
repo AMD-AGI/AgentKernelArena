@@ -60,14 +60,16 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 55 cases. Eleven performance cases, 128 to
+`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 65 cases. Eleven performance cases, 128 to
 32768 tokens: 1 x 128, 8 x 128, 1 x 512, 1 x 2048, the inventory point 1 x 4093, 4 x 2048, 1 x 8192, 3 x 4096, 2 x 8192,
 8 x 4096, 4 x 8192. Correctness-only: 8 x 8192; sequences one key shorter and one to four longer than the window; long
 sequences ending in a 1-, 2-, 3-, 12-, 30- or 31-row tile or one row short of a multiple of 64, 128 and 256 rows, alone
-and in batches up to the largest such token counts (7 x 8191, 8 x 8191); odd and even batches of short, mid-length and
-long sequences whose lengths and token counts, with the others', take every residue modulo 32, the token counts every
-residue modulo 4 in each power-of-two range from 128 up; odd multiples of 16 to 2048 tokens between 4096 and 8192.
-1 x 7937, 5 x 7939, 7 x 8191 and 8 x 8191 are `_tails` cases (Inputs).
+and in batches up to the largest such token counts (7 x 8191, 8 x 8191); sequence lengths that are odd multiples of 64
+(1 x 192, 3 x 320, 1 x 8128, 8 x 8128) and of each power of two from 128 to 2048 (5 x 384, 3 x 8064, 1 x 3840, 2 x 7680,
+1 x 7168 and 3 x 6144 among them); odd and even batches of short, mid-length and long sequences whose lengths and token
+counts, with the others', take every residue modulo 32, the token counts every residue modulo 4 in each power-of-two
+range from 128 up; odd multiples of 16 to 2048 tokens between 4096 and 8192. 1 x 7937, 5 x 7939, 7 x 8191 and 8 x 8191
+are `_tails` cases (Inputs).
 
 ## Inputs
 
@@ -94,9 +96,9 @@ used: the projection weights take the configuration's `initializer_range`.
   `256 R max(q_norm_weight) max(k_norm_weight)`, with `R` the tables' largest `cos^2 + sin^2`, 50.5 to 65.8 per draw,
   and the largest logit is 15.90. Over the queries past the window of the draws longer than 600 tokens, the window's
   farthest key takes on average at least 0.86% of a row's mass in each edge head and at most 0.28% in the other heads
-  (0.195% under uniform attention); the self heads put 6.3% to 56.3% of a query's mass on its own key on average (the
-  other heads at most 0.42% on draws of 4093 tokens or more). 52 of the 110 draws, one of 8 x 8192's two among them,
-  take the token-sum magnitude.
+  (0.195% under uniform attention); the self heads put 6.0% to 66.5% of a query's mass on its own key on average (the
+  other heads at most 0.42% on sequences of 4093 tokens or more). 59 of the 130 draws, one of 8 x 8192's two among
+  them, take the token-sum magnitude.
 
 ## Comparison
 
@@ -104,12 +106,12 @@ used: the projection weights take the configuration's `initializer_range`.
 violation): implementations rounding at other points than the baseline make independent errors of similar size, and at
 128 tokens rows that few queries or keys feed leave single elements whose error is an independent rounding sample. The
 rule: the fraction admits fewer elements than a zeroed token row puts past the bound at every size (1342 at 65536
-tokens, against at least 1671 on every draw measured), and the 2 elements the implementations below put past it on one
-of 3002 draws of 1 x 128. Over the 110 scored and 5372 other draws, the baseline and implementations rounding at fewer
+tokens, against at least 1659 on every draw measured), and the 2 elements the implementations below put past it on one
+of 3002 draws of 1 x 128. Over the 130 scored and 6774 other draws, the baseline and implementations rounding at fewer
 or other points (flash-style attention with `D` from the float32 or bfloat16 output or as `rowsum(P dP)`, probabilities
 and `dS` in bfloat16 or float32, normalized and rotated queries and keys rounded once, float32 projections into the
 norms, a fused input-gradient product, the module's rounding with flash-style attention, float32 throughout) stay within
-1.42 times the bound and below 0.77 of the bias test's threshold.
+1.42 times the bound and below 0.79 of the bias test's threshold.
 
 The projection weight gradients use `sqnr` with `min_db` 34.5 (`grad_q_proj_weight`, `grad_k_proj_weight`) and 35
 (`grad_v_proj_weight`, `grad_o_proj_weight`), the norm-weight gradients 32.5, against the reference rounded to bfloat16:
@@ -117,4 +119,4 @@ at 128 tokens a weight gradient sums few tokens and those implementations needed
 gradient is one row of 256 elements. Each floor is at least 3 dB below the least accurate of them over the same draws
 (lowest SQNRs 39.09, 38.97, 40.28, 40.35, 35.63 and 35.84 dB in that order). Transformers' eager attention, which rounds
 the logits to bfloat16, is not in that set: it stays above every floor on those draws (lowest 37.33, 37.09, 37.60,
-37.66, 34.30 and 35.22 dB) but put 9 elements of `grad_hidden_states` past its bound on one 128-token draw.
+37.66, 34.30 and 34.58 dB) but put 9 elements of `grad_hidden_states` past its bound on one 128-token draw.

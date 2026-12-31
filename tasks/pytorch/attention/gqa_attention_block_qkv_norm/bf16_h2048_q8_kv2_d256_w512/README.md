@@ -63,16 +63,17 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 53 cases. Eleven performance cases run from
+`batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens), 63 cases. Eleven performance cases run from
 128 to 32768 tokens: 1 x 128, 8 x 128, 1 x 512, 1 x 2048, the inventory point 1 x 4093, 4 x 2048, 1 x 8192, 3 x 4096,
 2 x 8192, 8 x 4096 and 4 x 8192. Correctness-only cases: both axes at their maximum (8 x 8192); sequences one key
 shorter and one to four keys longer than the window (2 x 511, 3 x 513, 8 x 516); long sequences ending in a 1-, 2-, 3-,
 12-, 30- or 31-row tile, or one row short of a multiple of 64, 128 and 256 rows, alone and in batches up to the largest
 such token counts (1 x 7937, 1 x 7938, 1 x 7948, 1 x 7966, 1 x 8191, 8 x 7937, 6 x 7169, 5 x 7939, 4 x 7967, 7 x 8191,
-8 x 8191); short, mid-length and long sequences in odd and even batches whose sequence lengths and token counts, with
-the performance cases', take every residue modulo 32, the token counts every residue modulo 4 within each power-of-two
-range from 128 up; and odd multiples of 16 to 512 tokens above 4096. The largest timed case has 32768 tokens, the
-largest checked one 65536.
+8 x 8191); sequence lengths that are odd multiples of 64 (1 x 192, 3 x 320, 1 x 8128, 8 x 8128) and of each power of two
+from 128 to 2048 (5 x 384, 3 x 8064, 1 x 3840, 2 x 7680, 1 x 7168 and 3 x 6144 among them); short, mid-length and long
+sequences in odd and even batches whose sequence lengths and token counts, with the performance cases', take every
+residue modulo 32, the token counts every residue modulo 4 within each power-of-two range from 128 up; and odd multiples
+of 16 to 512 tokens above 4096. The largest timed case has 32768 tokens, the largest checked one 65536.
 
 ## Inputs
 
@@ -92,7 +93,7 @@ used: the projection weights take the configuration's `initializer_range`.
   the largest term of their logits at distance 511.5, between the window's farthest key and the first key past it.
 - On the scored draws (float64 logits from the inputs, every row of every sequence and head): a logit is at most
   `256 R max(q_norm_weight) max(k_norm_weight)`, with `R` the tables' largest `cos^2 + sin^2` (at most 1 + 361/65536),
-  49.3 to 65.7 per draw, and the largest logit (float64, every row of every scored draw) is 14.96, so no logit nears
+  49.3 to 65.7 per draw, and the largest logit (float64, every row of every scored draw) is 16.68, so no logit nears
   88.7, where `exp` overflows float32. Over the queries past the window of the draws longer than 600 tokens, the
   window's farthest key takes on average at least 0.86% of a row's mass in each edge head and at most 0.26% in the other
   heads (0.195% under uniform attention).
@@ -108,8 +109,8 @@ on 6 of 556 draws measured, past the fallback allowance at `k = 8` on one). The 
 `atol` is at least twice the largest error (beyond 2^-8 |reference|) of the baseline and of implementations that round
 at fewer or other points (flash-style attention with the probabilities rounded to bfloat16 before or after their
 normalization or kept in float32, the normalized and rotated queries and keys rounded once or kept in float32, float32
-projections into the norms, a float32 attention output into the output projection, float32 throughout), over the 106
-scored and 1600 other draws (twice the largest is 0.0639, the module's rounding on a fresh 8 x 8192 draw), and below the
+projections into the norms, a float32 attention output into the output projection, float32 throughout), over the 126
+scored and 2202 other draws (twice the largest is 0.0639, the module's rounding on a fresh 8 x 8192 draw), and below the
 change that scaling a token row by 0.8 makes at its largest element (at least 0.080; zeroing a row, at least 0.40), so
 that one wrong token row fails at every size. Transformers' eager attention, which rounds the logits to bfloat16, is not
 in that set: its errors stay within the bound on every one of those draws (0.64 of it at most), but not doubled.
