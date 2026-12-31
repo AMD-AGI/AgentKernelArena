@@ -68,12 +68,14 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 `batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens). Nine performance cases run from 128 to
 32768 tokens: 1 x 128, 1 x 2048, the inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048,
 8 x 1024), 8 x 128, and 32768 tokens two ways (8 x 4096, 4 x 8192). Correctness-only cases cover the window's edges
-(3 x 129, exactly one window; 2 x 130 and 7 x 131, one and two keys past it), token counts (at 1207 tokens or fewer)
-and lengths at every residue modulo 16, tails of 15 to 255 tokens past tiles of 16 to 256 (2 x 255), odd batches of
-short sequences, odd multiples of 16 to 512 tokens above 4096, full logits past 2^31 elements (3 x 4093), partial
-blocks of 3 to 255 tokens for dropped remainders (1 x 1207, 1 x 2943, 1 x 8191, 3 x 5781, 7 x 3849, 7 x 8137,
-8 x 8191), and both axes at their maximum (8 x 8192). Four add peak heads (Inputs): 1 x 1023, 8 x 257, 1 x 6143
-and 8 x 8191, the largest token count with a partial last tile.
+(3 x 129, one window; 2 x 130 and 7 x 131, one and two keys past it), token counts (at 1207 tokens or fewer) and
+lengths at every residue modulo 16, tails of 15 to 255 tokens past tiles of 16 to 256 (2 x 255), odd batches of short
+sequences, odd multiples of 16 to 512 tokens above 4096, full logits past 2^31 elements (3 x 4093), partial blocks of
+3 to 255 tokens for dropped remainders (1 x 1207, 1 x 2943, 1 x 8191, 3 x 5781, 7 x 3849, 7 x 8137, 8 x 8191), and
+both axes at their maximum (8 x 8192). Four add peak heads (Inputs): 1 x 1023, 8 x 257, 1 x 6143 and 8 x 8191, the
+largest token count with a partial last tile. Ten `_seqtail` cases (Inputs) end every sequence 1 to 3 rows past a
+multiple of 512, 1024, 2048 or 4096: 1 x 513, 1 x 1025, 7 x 1026, 2 x 2049, 4 x 2051, 1 x 4097, 1 x 4098, 1 x 4099,
+5 x 6145 and 7 x 7169.
 
 ## Inputs
 
@@ -101,6 +103,13 @@ its sliding-attention layers (MIT; read once, not part of the task).
   draws self-peak heads put 63.8% to 81.7% of their mass on the own key, edge-peak heads 62.6% to 74.0% on the
   farthest key from position 128 on (averaged over the queries; other heads at most 2.5% and 7.1%), at logits up to
   35.9.
+- Cases whose id ends in `_seqtail` make every sequence's last token attend to its own key: 8 more channels (q and k
+  projection columns 0.01 times the usual) form a direction `w`; channels 180-181 (not rotated) of every key head read
+  `w`, those of its query heads read it, and every sequence's last token takes a component of 128 along `w`, a query
+  term of about 40 to 48 on its own key, whose key and value only that query sees. On their scored draws that
+  token's row norm is 142.0 to 144.2 (other tokens' at most 73.9), its own key's logit 11.3 to 53.7, leading the rest
+  of its row by at least 9.8 in every head but the marker heads with a marker in the window (logit 77.5 or more), and
+  each last output row's sum of squares is 32.9 to 98.0 times the case's mean row's.
 - On the scored draws of 1 x 4093, 4 x 2048, 1 x 8192 and 8 x 128 (float64 logits, every query row): the largest
   logit per draw is 154.59 to 176.39, on a marker key; 2.73% to 4.56% of the (head, query) rows have a logit past
   88.7 (where `exp` overflows float32), all in the marker heads, their next logit at least 75.0 lower; no other logit
@@ -116,4 +125,4 @@ correct implementation rounding values, rotated queries and keys or probabilitie
 rounding error across many rows, which `o_proj_weight` carries into every row's mean (up to 1.13 times the bias test's
 fallback allowance at `k = 8` on the scored draws). The floor is 3.2 dB below the least accurate correct implementation
 measured (the module, float32 throughout, flash-style kernels rounding elsewhere), 35.745 dB over every scored draw and
-3994 fresh draws; SQNR is measured against the reference rounded to bfloat16.
+5884 fresh draws; SQNR is measured against the reference rounded to bfloat16.

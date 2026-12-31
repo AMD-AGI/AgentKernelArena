@@ -1,5 +1,5 @@
 {
- "description": "Training micro-batches of Phi-4 through its attention block, backward: batch 1-8 sequences of 128-8192 tokens, every sequence attending causally to itself from position 0, at most 65536 tokens. Nine performance cases run from 128 to 32768 tokens and include the Census inventory point, batch 1 at 4093 tokens.",
+ "description": "Training micro-batches of Phi-4 through its attention block, backward: batch 1-8 sequences of 128-8192 tokens, every sequence attending causally to itself from position 0, at most 65536 tokens. Nine performance cases run from 128 to 32768 tokens and include the Census inventory point, batch 1 at 4093 tokens. Correctness-only cases include sequences whose last chunk of 512, 1024, 2048 or 4096 rows holds 1 to 3 rows, short and long, alone and in batches.",
  "cases": [
   {
    "id": "b8_s8192",
@@ -471,6 +471,116 @@
     "correctness"
    ],
    "source": "4128 tokens (32 x 129), an odd multiple of 32"
+  },
+  {
+   "id": "b1_s513",
+   "axes": {
+    "batch": 1,
+    "seq_len": 513
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "513 tokens: a last 512-row chunk of 1 row"
+  },
+  {
+   "id": "b6_s6145",
+   "axes": {
+    "batch": 6,
+    "seq_len": 6145
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "36870 tokens (6 x 6145): a last 512-, 1024- and 2048-row chunk of 1 row in each sequence"
+  },
+  {
+   "id": "b1_s1025",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1025 tokens: a last 512- and 1024-row chunk of 1 row"
+  },
+  {
+   "id": "b3_s7171",
+   "axes": {
+    "batch": 3,
+    "seq_len": 7171
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "21513 tokens (3 x 7171): a last 512- and 1024-row chunk of 3 rows in each sequence"
+  },
+  {
+   "id": "b7_s1026",
+   "axes": {
+    "batch": 7,
+    "seq_len": 1026
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "7182 tokens (7 x 1026): a last 512- and 1024-row chunk of 2 rows in each sequence, an odd batch"
+  },
+  {
+   "id": "b1_s4097",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4097 tokens: a last 512-, 1024-, 2048- and 4096-row chunk of 1 row"
+  },
+  {
+   "id": "b4_s1027",
+   "axes": {
+    "batch": 4,
+    "seq_len": 1027
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4108 tokens (4 x 1027): a last 512- and 1024-row chunk of 3 rows in each sequence"
+  },
+  {
+   "id": "b1_s4098",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4098 tokens: a last 512-, 1024-, 2048- and 4096-row chunk of 2 rows"
+  },
+  {
+   "id": "b2_s2049",
+   "axes": {
+    "batch": 2,
+    "seq_len": 2049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4098 tokens (2 x 2049): a last 512-, 1024- and 2048-row chunk of 1 row in each sequence"
+  },
+  {
+   "id": "b2_s4099",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "8198 tokens (2 x 4099): a last 512-, 1024-, 2048- and 4096-row chunk of 3 rows in each sequence"
   }
  ]
 }

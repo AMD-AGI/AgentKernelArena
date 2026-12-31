@@ -59,7 +59,7 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-4 sequences of `seq_len` 128-8192 tokens (128 is the shortest training sample), at most 32768 tokens. 58
+`batch` 1-4 sequences of `seq_len` 128-8192 tokens (128 is the shortest training sample), at most 32768 tokens. 68
 cases; the nine timed ones are the table above (4 x 8192 is the largest checked size too). Sequence lengths and token
 counts take every residue modulo 16 at 417 tokens or fewer (128 to 143 tokens, three sequences where the token residue
 needs it). The correctness-only cases add batches of two or three sequences, odd multiples of 32 to 2048 tokens in
@@ -72,7 +72,9 @@ and from 128 to 32768 tokens (1 x 128, 3 x 129, 2 x 513, 1 x 2079, 3 x 2079, 1 x
 multiple of 256). Sequences of 2055 to 8095 tokens end 7, 15 or 31 past a multiple of 64 and 128, alone and in batches
 up to 32380 tokens: 1 x 2079, 1 x 8095 and 4 x 8095 (31 past; 8095 is the longest length 1-31 past a multiple of 128)
 with `epsilon` 1e-6 and 2.0, 3 x 2079 (31) with 2.0, 3 x 2055 and 2 x 4103 (7) and 1 x 7951 and 4 x 7951 (15) with
-1e-6; all but 8095 are as far past a multiple of 256.
+1e-6; all but 8095 are as far past a multiple of 256. Further correctness-only cases have sequence lengths that are odd
+multiples of 64 (1 x 192, 3 x 320, 2 x 1088, 1 x 8128 and 4 x 8128), 128 (3 x 384), 256 (1 x 3840), 512 (3 x 7680), 1024
+(2 x 7168) and 2048 (1 x 6144).
 
 ## Inputs
 
@@ -111,8 +113,8 @@ Every output uses `sqnr` instead of the default `baseline_relative`, against the
 `min_db` 28.6 (`grad_hidden_states`), 28.9 (`grad_q_proj_weight`), 28.1 (`grad_k_proj_weight`), 31.9
 (`grad_v_proj_weight`), 31.8 (`grad_o_proj_weight`), 26.1 (`grad_q_norm_weight`) and 28.9 (`grad_k_norm_weight`). Each
 gradient sums many attention terms that a correct implementation rounds at its own points, so its error at an element is
-an independent sample, not a multiple of the baseline's. Each floor is at least 3 dB below the least accurate, over 1943
-fresh and the 116 scored draws, of the baseline and implementations with float32 logits and softmax (flash-style:
+an independent sample, not a multiple of the baseline's. Each floor is at least 3 dB below the least accurate, over 2094
+fresh and the 136 scored draws, of the baseline and implementations with float32 logits and softmax (flash-style:
 probabilities rounded to bfloat16 before or after normalization, `D` from the float32 or bfloat16 output or
 `rowsum(P * dP)`, float32 or module-rounded norms and rotary embedding): lowest SQNRs 31.644, 31.931, 31.116, 34.951,
 34.874, 29.181 and 31.989 dB in that order. An implementation that rounds the logits to bfloat16, as Transformers' eager

@@ -1,5 +1,5 @@
 {
- "description": "Training micro-batches of Qwen3-Coder-480B-A35B through its attention layer, backward: batch 1-8 sequences of 128-8192 tokens, at most 65536 tokens. Nine performance cases run from 128 to 32768 tokens.",
+ "description": "Training micro-batches of Qwen3-Coder-480B-A35B through its attention layer, backward: batch 1-8 sequences of 128-8192 tokens, at most 65536 tokens. Nine performance cases run from 128 to 32768 tokens. Correctness-only cases include sequences whose last 512- to 4096-row chunks hold 1 to 3 rows, alone and in batches up to 7 x 7169, and lengths that are odd multiples of 64 (up to 8 x 8128), 256 and 512.",
  "cases": [
   {
    "id": "b1_s128",
@@ -725,6 +725,141 @@
    "scalars": {
     "epsilon": 2.0
    }
+  },
+  {
+   "id": "b1_s192",
+   "axes": {
+    "batch": 1,
+    "seq_len": 192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "192 tokens, an odd multiple of 64 (3 x 64)"
+  },
+  {
+   "id": "b8_s8128",
+   "axes": {
+    "batch": 8,
+    "seq_len": 8128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "65024 tokens (8 x 8128): sequences of an odd multiple of 64 (127 x 64), the longest such length"
+  },
+  {
+   "id": "b2_s513",
+   "axes": {
+    "batch": 2,
+    "seq_len": 513
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1026 tokens (2 x 513): sequences whose last 512-row chunks hold 1 row"
+  },
+  {
+   "id": "b7_s7169_hardtail",
+   "axes": {
+    "batch": 7,
+    "seq_len": 7169
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "50183 tokens (7 x 7169): sequences whose last 512- and 1024-row chunks hold 1 row; the batch's last 16 tokens carry 64 times grad_out (Inputs)"
+  },
+  {
+   "id": "b1_s1025",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1025 tokens: a last 512- and 1024-row chunk of 1 row"
+  },
+  {
+   "id": "b6_s4099_hardtail",
+   "axes": {
+    "batch": 6,
+    "seq_len": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "24594 tokens (6 x 4099): sequences whose last 512-, 1024-, 2048- and 4096-row chunks hold 3 rows; the batch's last 16 tokens carry 64 times grad_out (Inputs)"
+  },
+  {
+   "id": "b3_s320",
+   "axes": {
+    "batch": 3,
+    "seq_len": 320
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "960 tokens (3 x 320): sequences of an odd multiple of 64 (5 x 64)"
+  },
+  {
+   "id": "b3_s7680_eps1.5",
+   "axes": {
+    "batch": 3,
+    "seq_len": 7680
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "23040 tokens (3 x 7680): sequences of an odd multiple of 512 (15 x 512), epsilon 1.5 (not a power of two)",
+   "scalars": {
+    "epsilon": 1.5
+   }
+  },
+  {
+   "id": "b5_s2049_hardtail",
+   "axes": {
+    "batch": 5,
+    "seq_len": 2049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "10245 tokens (5 x 2049): sequences whose last 512-, 1024- and 2048-row chunks hold 1 row; the batch's last 16 tokens carry 64 times grad_out (Inputs)"
+  },
+  {
+   "id": "b1_s4097_hardtail",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4097 tokens: a last 512-, 1024-, 2048- and 4096-row chunk of 1 row; the batch's last 16 tokens carry 64 times grad_out (Inputs)"
+  },
+  {
+   "id": "b7_s1026",
+   "axes": {
+    "batch": 7,
+    "seq_len": 1026
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "7182 tokens (7 x 1026): sequences whose last 512- and 1024-row chunks hold 2 rows"
+  },
+  {
+   "id": "b1_s7936",
+   "axes": {
+    "batch": 1,
+    "seq_len": 7936
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "7936 tokens, an odd multiple of 256 (31 x 256)"
   }
  ]
 }

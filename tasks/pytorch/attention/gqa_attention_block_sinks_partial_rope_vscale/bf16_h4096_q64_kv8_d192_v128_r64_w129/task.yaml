@@ -31,6 +31,10 @@ interface:
       kind: tensor
       shape: [batch, seq_len, hidden_size]
       dtype: bfloat16
+      description: >-
+        In cases whose id ends in _seqtail (and only there), the last token of every sequence takes a component of 128
+        along a direction over 8 more channels, which every query and key head reads, so that its query attends to its
+        own key (README.md, Inputs).
       distribution: {kind: generator}
     cos:
       kind: tensor
@@ -57,7 +61,9 @@ interface:
         In cases whose id ends in _peak (and only there), the query heads of two more key/value heads are peak heads:
         their rotary pairs 0-7 read the residual stream's mean direction so that a query puts most of its weight on
         its own key (self-peak heads) or on the window's farthest key (edge-peak heads) (README.md, Inputs). Cases
-        without the suffix, those QA adds included, have no peak heads.
+        without the suffix, those QA adds included, have no peak heads. In cases whose id ends in _seqtail, channels
+        180 and 181 of every query head read the direction of the last tokens' added component, and the columns of its
+        8 channels are 0.01 times the usual.
       distribution: {kind: generator}
     k_proj_weight:
       kind: tensor
@@ -67,7 +73,8 @@ interface:
       description: >-
         In cases whose id ends in _peak, the peak heads' two key/value heads keep their content rows without the
         temperature the other heads' rows take, and their rotary pairs 0-7 read the residual stream's mean direction
-        (README.md, Inputs).
+        (README.md, Inputs). In cases whose id ends in _seqtail, channels 180 and 181 of every key head read the
+        direction of the last tokens' added component, and the columns of its 8 channels are 0.01 times the usual.
       distribution: {kind: generator}
     v_proj_weight:
       kind: tensor

@@ -70,12 +70,13 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 `batch` 1-8 sequences of `seq_len` 128-8192 tokens (at most 65536 tokens). Nine performance cases run from 128 to
 32768 tokens: 1 x 128, 1 x 2048, the inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048,
 8 x 1024), 8 x 128, and 32768 tokens two ways (8 x 4096, 4 x 8192). Correctness-only cases cover the window's edges
-(3 x 129, exactly one window; 2 x 130 and 7 x 131, one and two keys past it), token counts (at 1207 tokens or fewer)
-and lengths at every residue modulo 16, tails of 15 to 255 tokens past tiles of 16 to 256 (2 x 255), odd batches of
-short sequences, an odd multiple of every power of two from 16 to 65536 tokens, three sequences whose full logits
-together pass 2^31 elements (3 x 4093), cases ending in a partial block of 3 to 511 tokens placed for dropped
-remainders (1 x 767, 1 x 1207, 1 x 1919, 1 x 4607, 1 x 8191, 3 x 5781, 7 x 3849), both axes at their maximum
-(8 x 8192), and two `_hardtail` cases (7 x 8185 and 8 x 8191).
+(3 x 129, one window; 2 x 130 and 7 x 131, one and two keys past it), token counts (at 1207 tokens or fewer) and
+lengths at every residue modulo 16, tails of 15 to 255 tokens past tiles of 16 to 256 (2 x 255), odd batches of short
+sequences, an odd multiple of every power of two from 16 to 65536 tokens, full logits past 2^31 elements (3 x 4093),
+partial blocks of 3 to 511 tokens for dropped remainders (1 x 767, 1 x 1207, 1 x 1919, 1 x 4607, 1 x 8191,
+3 x 5781, 7 x 3849), both axes at their maximum (8 x 8192), two `_hardtail` cases (7 x 8185 and 8 x 8191), and ten
+`_seqtail` cases whose sequences end 1 to 3 rows past a multiple of 512, 1024, 2048 or 4096 (1 x 513, 1 x 1025,
+7 x 1026, 2 x 2049, 4 x 2051, 1 x 4097, 1 x 4098, 1 x 4099, 5 x 6145 and 7 x 7169).
 
 ## Inputs
 
@@ -84,7 +85,8 @@ its sliding-attention layers (MIT; read once, not part of the task).
 
 - `grad_out`, drawn first: normal with standard deviation 2^-20 (a token-mean loss's gradient in bfloat16 training
   without loss scaling). In cases whose id ends in `_hardtail` (keyed on that suffix; cases added later do not carry
-  it) the batch's last 16 tokens' rows are 64 times larger.
+  it) the batch's last 16 tokens' rows are 64 times larger, and in those ending in `_seqtail` every sequence's last
+  token's row is 4 times larger (that token never a marker).
 - `cos`, `sin`: `MiMoV2FlashRotaryEmbedding`'s sliding-layer tables (`10000^(-i/32)` inverse frequencies in float32,
   `[freqs, freqs]`, rounded to bfloat16).
 - `hidden_states`: the input RMS norm's output. Normal, each channel scaled by `exp(0.5 z)` with 4 outlier channels at
@@ -117,8 +119,8 @@ Every output uses `sqnr` against the reference rounded to bfloat16, with `min_db
 the inputs make a gradient small by construction (the marker heads' one-hot rows, whose query gradient cancels to
 rounding noise; heads whose sink takes nearly all of the mass; a sequence's last keys) the baseline's error is one
 rounding sample and a correct implementation's another, many times larger: on the scored and 300 fresh 1 x 128 draws,
-correct implementations rounding elsewhere than the module needed `k` up to 93.5, 2656, 30.0, 158 and 14.9 in that
+correct implementations rounding elsewhere than the module needed `k` up to 93.5, 2656, 30.0, 181 and 14.9 in that
 order (the largest `(|err| - 2^-8 |y|) / max(|baseline err|, row RMS)`). `grad_sinks` uses `sqnr` as well, so that
-its floor bounds the whole error, scale errors included. Each floor is at least 3.1 dB below the least accurate
-correct implementation over 3258 fresh draws and every scored draw (35.247, 34.919, 34.943, 37.643, 36.527 and 30.115
-dB in that order).
+its floor bounds the whole error, scale errors included. Each floor but `grad_sinks`'s is at least 3.1 dB below the
+least accurate correct implementation over 4514 fresh draws and every scored draw (35.247, 34.919, 34.943, 37.643 and
+36.527 dB in that order); `grad_sinks`'s is 2.2 dB below it (28.747 dB, on one fresh 1 x 4099 draw).

@@ -35,6 +35,16 @@ largest at d0, one key past the query's reach, so that among the keys a query se
 d0 = -1 (the key after the query's own; "self-peak heads", whose largest visible term is on the own key) and
 d0 = 129 (the key past the window's far end; "edge-peak heads", largest on the window's farthest key). Their logit
 offset against the sink is uniform on [-1, 1].
+
+In cases whose id ends in _seqtail, drawn after every other input, every sequence's last query gets a large logit on
+its own key in every head: 8 more random channels (none massive, of the mean direction or an outlier) form a direction
+w, the columns of those channels are 0.01 times the usual in the q and k projections, channels 180 and 181 (not
+rotated) of every key head read w along a random direction (their other entries 0.3 times the usual) and the same
+channels of each of its 8 query heads read w along it, and the last token of every sequence takes the component 128
+along w (its other components kept, so its row norm is about 2.2 times another token's). Its query then has a logit
+term of about 40 to 48 (set uniform per query head; the rows' other entries move it by a few units) on its own key, a
+key and value only that query sees, so the last output row of every sequence puts nearly all of each head's weight on
+its own value (except where a marker key leads) and carries a large share of the output's sum of squares.
 """
 import math
 
@@ -80,6 +90,13 @@ PEAK_LOGIT = (14.0, 18.0)  # S, a peak head's largest positional logit term (its
 PEAK_DISTANCES = (-1, 129)  # where the positional term peaks: the key after the query's own (self-peak heads), the
                             # key past the window's far end (edge-peak heads)
 PEAK_OFFSET = (-1.0, 1.0)  # peak heads' logit offset against the sink, uniform
+TAIL_SUFFIX = "_seqtail"  # cases whose id ends in it: every sequence's last token attends to itself, drawn last
+TAIL_CHANNELS = 8
+TAIL_COLUMN = 0.01  # q and k projection columns of the tail channels, times the usual
+TAIL_ROWS = (180, 181)  # channels of every query and key head (not rotated) that read the tail direction
+TAIL_KEY = 0.2  # the key side of the term small and the query side large, so that the rows' other entries add little
+TAIL_NORM = 128.0  # the last token's component along the tail direction
+TAIL_LOGIT = (40.0, 48.0)  # the last query's logit term on its own key, uniform per query head
 
 
 def rotary_inv_freq(dim):
@@ -119,7 +136,8 @@ def make_inputs(case, inputs, generator, device):
 
     # Hidden states: the input RMS norm's output.
     scale = torch.randn(hidden, generator=generator, device=device).mul_(CHANNEL_SPREAD).exp_()
-    scale[torch.randperm(hidden, generator=generator, device=device)[:OUTLIER_CHANNELS]] = OUTLIER_SCALE * scale.median()
+    outliers = torch.randperm(hidden, generator=generator, device=device)[:OUTLIER_CHANNELS]
+    scale[outliers] = OUTLIER_SCALE * scale.median()
     scale /= scale.square().mean().sqrt()
     channels = torch.randperm(hidden, generator=generator, device=device)[:MARKER_CHANNELS + MEAN_CHANNELS]
     massive, mean_channels = channels[:MARKER_CHANNELS], channels[MARKER_CHANNELS:]
@@ -231,6 +249,32 @@ def make_inputs(case, inputs, generator, device):
                 w_q[g * group:(g + 1) * group, pair] += reads[:, None, None] * query_angle[None, :, None] * shared
             strength = (peak_offset - offset[heads_g]) / (scaling * NOPE_KEY * SHARED_NORM ** 2)
             w_q[g * group:(g + 1) * group, nope_rows] += (strength[:, None] * direction[g])[:, :, None] * shared
+
+    if case["id"].endswith(TAIL_SUFFIX):
+        # Every sequence's last query gets a large logit on its own key in every head, drawn after every other input:
+        # a direction w over TAIL_CHANNELS more channels, whose q and k projection columns shrink to TAIL_COLUMN;
+        # TAIL_ROWS of every key head read w along a random direction and the same rows of its query heads read it
+        # along that direction, so that a token's component c along w gives its query a logit term
+        # TAIL_LOGIT * (c / TAIL_NORM)^2 on its own key; the last token of every sequence takes the component
+        # TAIL_NORM. Key and value of that token are visible to its own query only.
+        taken = set(channels.tolist()) | set(outliers.tolist())
+        pool = torch.randperm(hidden, generator=generator, device=device).tolist()
+        tail = torch.tensor([c for c in pool if c not in taken][:TAIL_CHANNELS], device=device)
+        w = torch.zeros(hidden, device=device)
+        w[tail] = _unit(TAIL_CHANNELS, generator, device)
+        for name in ("q_proj_weight", "k_proj_weight"):
+            weights[name][:, tail] *= TAIL_COLUMN
+        tail_rows = list(TAIL_ROWS)
+        w_q[:, tail_rows] *= ROLE_ROW_RANDOM
+        w_k[:, tail_rows] *= ROLE_ROW_RANDOM / temperature[:, None, None]
+        tail_direction = _unit((kv_heads, len(tail_rows)), generator, device)
+        w_k[:, tail_rows] += TAIL_KEY * tail_direction[:, :, None] * w
+        target = _uniform((heads,), TAIL_LOGIT, generator, device)
+        reads = target / (scaling * TAIL_KEY * TAIL_NORM ** 2)
+        w_q[:, tail_rows] += (reads[:, None] * tail_direction[kv_of])[:, :, None] * w
+        last = hidden_states[:, -1].float()
+        last += (TAIL_NORM - last @ w)[:, None] * w
+        hidden_states[:, -1] = last.to(torch.bfloat16)
 
     cos, sin = rotary_tables(length, rotary_dim, device)
     return {"hidden_states": hidden_states, "cos": cos, "sin": sin,

@@ -1,5 +1,5 @@
 {
-  "description": "Training micro-batches of MiMo-V2-Flash through a sliding-window attention layer, backward: batch 1-8 sequences of 128-8192 tokens, at most 65536 tokens. Nine performance cases run from 128 to 32768 tokens.",
+  "description": "Training micro-batches of MiMo-V2-Flash through a sliding-window attention layer, backward: batch 1-8 sequences of 128-8192 tokens, at most 65536 tokens. Nine performance cases run from 128 to 32768 tokens. Correctness-only cases whose id ends in _seqtail end every sequence 1 to 3 rows past a multiple of 512, 1024, 2048 or 4096, with every sequence's last token (never a marker) carrying 4 times the gradient; those ending in _hardtail scale the batch's last 16 tokens' rows by 64 (README.md, Inputs).",
   "cases": [
     {
       "id": "b8_s8192",
@@ -515,6 +515,116 @@
         "correctness"
       ],
       "source": "49152 tokens (32768 + 16384), an odd multiple of 16384"
+    },
+    {
+      "id": "b1_s513_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "513 tokens: sequence length 1 past a multiple of 512 (a last query chunk of 1 row at that width); token count 1 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b7_s7169_seqtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 7169
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "50183 tokens (7 x 7169): sequence length 1 past a multiple of 512 and 1024 (a last query chunk of 1 row at those widths); token count 7 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b1_s1025_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1025 tokens: sequence length 1 past a multiple of 512 and 1024 (a last query chunk of 1 row at those widths); token count 1 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b5_s6145_seqtail",
+      "axes": {
+        "batch": 5,
+        "seq_len": 6145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "30725 tokens (5 x 6145): sequence length 1 past a multiple of 512, 1024 and 2048 (a last query chunk of 1 row at those widths); token count 5 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b1_s4097_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4097 tokens: sequence length 1 past a multiple of 512, 1024, 2048 and 4096 (a last query chunk of 1 row at those widths); token count 1 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b7_s1026_seqtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "7182 tokens (7 x 1026): sequence length 2 past a multiple of 512 and 1024 (a last query chunk of 2 rows at those widths); token count 14 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b1_s4098_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4098 tokens: sequence length 2 past a multiple of 512, 1024, 2048 and 4096 (a last query chunk of 2 rows at those widths); token count 2 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b2_s2049_seqtail",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4098 tokens (2 x 2049): sequence length 1 past a multiple of 512, 1024 and 2048 (a last query chunk of 1 row at those widths); token count 2 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b1_s4099_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4099 tokens: sequence length 3 past a multiple of 512, 1024, 2048 and 4096 (a last query chunk of 3 rows at those widths); token count 3 mod 32; every sequence's last token carries 4 times the gradient"
+    },
+    {
+      "id": "b4_s2051_seqtail",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8204 tokens (4 x 2051): sequence length 3 past a multiple of 512, 1024 and 2048 (a last query chunk of 3 rows at those widths); token count 12 mod 32; every sequence's last token carries 4 times the gradient"
     }
   ]
 }

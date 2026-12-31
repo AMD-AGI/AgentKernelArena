@@ -35,6 +35,9 @@ interface:
       kind: tensor
       shape: [batch, seq_len, hidden_size]
       dtype: bfloat16
+      description: >-
+        In cases whose id ends in _seqtail (and only there), no sequence's last token is a marker token (README.md,
+        Inputs).
       distribution: {kind: generator}
     cos:
       kind: tensor
@@ -90,7 +93,8 @@ interface:
       description: >-
         Gradient of the loss with respect to the block's output: normal with standard deviation 2^-20, drawn first; in
         cases whose id ends in _hardtail (keyed on that suffix; cases added later do not carry it) the batch's last 16
-        tokens' rows are 64 times larger.
+        tokens' rows are 64 times larger, and in cases whose id ends in _seqtail every sequence's last token's row is 4
+        times larger.
       distribution: {kind: generator}
   outputs:
     grad_hidden_states: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}

@@ -60,7 +60,7 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-4 sequences of `seq_len` 1-8192 tokens, at most 32768 tokens. 55 cases; the nine timed ones are the table
+`batch` 1-4 sequences of `seq_len` 1-8192 tokens, at most 32768 tokens. 65 cases; the nine timed ones are the table
 above, from 128 to 32768 tokens (4 x 8192, the largest checked size too). The correctness-only cases cover one token
 (1 x 1, 4 x 1) and short runs of several sequences (4 x 2, 2 x 3, 4 x 8, 4 x 16, 3 x 33), sequence lengths and token
 counts at every residue modulo 16 at 417 tokens or fewer (129 to 143 tokens, three sequences where the token residue
@@ -71,7 +71,9 @@ needs it), sequences one token past or short of a multiple of 128, 512, 1024, 40
 (`_nosink`), and sequences of 2055 to 8095 tokens 7, 15 or 31 past a multiple of 64 and 128, alone and in batches up
 to 32380 tokens: 1 x 2079, 1 x 8095 and 4 x 8095 (31 past; 8095 is the longest length 1-31 past a multiple of 128) with
 `epsilon` 1e-6 and 2.0, 3 x 2079 (31) with 2.0, 3 x 2055 and 2 x 4103 (7) and 1 x 7951 and 4 x 7951 (15) with 1e-6; all
-but 8095 are as far past a multiple of 256.
+but 8095 are as far past a multiple of 256. Further correctness-only cases have sequence lengths that are odd multiples
+of 64 (1 x 192, 3 x 320, 2 x 1088, 1 x 8128 and 4 x 8128), 128 (3 x 384), 256 (1 x 3840), 512 (3 x 7680), 1024
+(2 x 7168) and 2048 (1 x 6144).
 
 ## Inputs
 
@@ -112,7 +114,7 @@ points errs as much at other elements. An element-wise bound relative to the bas
 sequences a token row's error comes from a few roundings, and correct implementations would need `k` of 15 or more (at a
 fraction of at most 2e-5) to stay within such a bound with their errors doubled; those that round the normalized,
 rotated queries and keys once also lean past the bias test's threshold on draws where the baseline does not. Over the
-110 scored and 4214 fresh draws, the least accurate of the baseline and implementations with float32 logits and softmax
+130 scored and 4596 fresh draws, the least accurate of the baseline and implementations with float32 logits and softmax
 that round at other or fewer points (flash-style, probabilities rounded to bfloat16 before or after normalization; the
 attention output kept in float32 for the output projection; the query and key projections, norms and rotary embedding in
 float32, rounded once; float32 throughout) reads 34.295 dB on one fresh 1 x 7951 draw (the baseline 34.320 dB), 2.49

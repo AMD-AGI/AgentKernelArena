@@ -66,9 +66,11 @@ short sequences of 1 to 96 tokens alone and in batches of 2 to 8 (one query, sho
 markers), token counts and lengths at every residue modulo 16 at 1207 tokens or fewer, tails of 15 to 255 tokens past
 tiles of 16 to 256 (2 x 255), odd multiples of 32 and 64 above 4096 tokens, logits of more than 2^31 elements (1 x 8191,
 3 x 4093), cases one token short of a multiple of 4 to 64 placed for dropped remainders (1 x 1207, 1 x 2943, 3 x 5781,
-7 x 3849), and both axes at their maximum (8 x 8192, the largest checked case). Seventeen cases take another `epsilon`
-(0.25 to 2.0), at every batch size and in every power-of-two band of token counts from 2 to 65536 (8 x 8192 included)
-and of lengths from 2 to 8192. The largest timed case has 32768 tokens.
+7 x 3849), sequences whose last 512- to 4096-row chunks hold 1 to 7 rows (2 x 513, 1 x 1025, 7 x 1026, 6 x 2050,
+4 x 2051, 2 x 4099, 4 x 4100, 1 x 4103), lengths that are odd multiples of 64 (1 x 192, 8 x 8128), 256 (1 x 7936) and
+512 (3 x 7680, at `epsilon` 1.5), and both axes at their maximum (8 x 8192, the largest checked case). Eighteen cases
+take another `epsilon` (0.25 to 2.0), at every batch size and in every power-of-two band of token counts from 2 to 65536
+(8 x 8192 included) and of lengths from 2 to 8192. The largest timed case has 32768 tokens.
 
 ## Inputs
 
@@ -94,10 +96,10 @@ read once and not part of the task).
   `u` on both marker channels and `-u` on the sink's; the other 88 heads read `u` on the sink channel with a strength
   uniform on [0, 0.2].
 - Logits (float64 from the inputs, every query row of every scored draw of 128 tokens or more at `epsilon` 1e-6): the
-  largest per draw is 115.6 to 119.8, on the first sequence's top marker; 3.7% to 6.2% of the (head, query) rows have a
-  maximum past 88.7 (where `exp` overflows float32); the row maxima range from -111.2 to 119.8, a span of at least 226
-  in every draw; every draw has rows whose second key is above 88 and 6.0 to 11.9 below their top. Inputs in this domain
-  keep every logit within about 120 in magnitude.
+  largest per draw is 115.6 to 119.8, each sequence's largest on its top marker; 3.7% to 6.2% of the (head, query) rows
+  have a maximum past 88.7 (where `exp` overflows float32); the row maxima range from -111.2 to 119.8, a span of at
+  least 226 in every draw; every draw has rows whose second key is above 88 and 6.0 to 11.9 below their top. Inputs in
+  this domain keep every logit within about 120 in magnitude.
 
 ## Comparison
 
@@ -110,8 +112,8 @@ scored draws. The implementations tried that keep the logits and the softmax in 
 the probabilities to bfloat16 before the product with the values, as flash-attention kernels do; a float32 core; a
 float32 norm and rotary embedding; float32 throughout) reach 38.03 dB or more there, 5 dB above the floor. On some
 draws, rows of the other 88 heads reach logits of 20 or more among near-tied keys, whose split the bfloat16 rounding of
-the queries and keys moves: over 4745 fresh draws the flash-style core, the least accurate of them on long sequences,
-comes within 3 dB of the floor only on two single sequences of 8192 tokens, where the baseline itself reads 35.71 and
-33.53 dB. Transformers' eager attention path, which rounds every logit to bfloat16 twice, is not in that set: it reads
-33.57 dB or more on the scored draws and falls below the floor on some of those fresh draws (30.86 dB where the baseline
-reads 33.53).
+the queries and keys moves: over 7563 fresh draws the flash-style core, the least accurate of them on long sequences,
+comes within 3 dB of the floor only on three single sequences, two of 8192 tokens and one of 7936, where the baseline
+itself reads 35.71, 33.53 and 34.96 dB. Transformers' eager attention path, which rounds every logit to bfloat16 twice,
+is not in that set: it reads 33.57 dB or more on the scored draws and falls below the floor on some of those fresh draws
+(30.86 dB where the baseline reads 33.53).

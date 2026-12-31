@@ -66,12 +66,13 @@ and 32768 tokens two ways (8 x 4096, 4 x 8192). Correctness-only cases cover tok
 1207 tokens or fewer and lengths at every residue but 4 there (that in 8 x 516), tails of 15 to 255 tokens past tiles of
 16 to 256 (2 x 255), odd multiples of 32 and 64 above 4096 tokens, logits of more than 2^31 elements (1 x 8191,
 3 x 4093), cases one token short of a multiple of 4 to 64 (1 x 1207, 1 x 2943, 3 x 5781, 7 x 3849), `_hardtail` cases
-(Inputs) 7 x 8185, 8 x 8191 and 1 x 8190, both axes at their maximum (8 x 8192), and sequences ending 1 to 31 rows past
-a multiple of 64, 128 or 256 (1 x 2051, 1 x 2079, 8 x 2079, 7 x 2055, 1 x 4127 twice, 2 x 4111, 8 x 4127, 8 x 7937,
-8 x 7939, and the largest such token counts, past 256, 128 and 64: 8 x 7967, 8 x 8095 twice, 8 x 8159), all `_hardtail`
-but 8 x 2079 and one each of 1 x 4127 and 8 x 8095, at `epsilon` 2.0. Fifteen cases take another `epsilon` (0.25 to
-2.0), at every batch size and in every power-of-two band of token counts from 128 to 65536 (8 x 8192 included) and of
-lengths from 128 to 8192.
+(Inputs) 7 x 8185, 8 x 8191 and 1 x 8190, both axes at their maximum (8 x 8192), sequences of 2051 to 8159 tokens ending
+1 to 31 rows past a multiple of 64, 128 or 256, alone and in batches up to the largest such token counts (all
+`_hardtail` but 8 x 2079 and, at `epsilon` 2.0, 1 x 4127 and 8 x 8095), sequences whose last 512- to 4096-row chunks
+hold 1 to 3 rows (2 x 513, 1 x 1025, 7 x 1026, and `_hardtail` 5 x 2049, 1 x 4097, 6 x 4099, 7 x 7169), and lengths that
+are odd multiples of 64 (1 x 192, 3 x 320, 8 x 8128), 256 (1 x 7936) and 512 (3 x 7680, at `epsilon` 1.5). Sixteen cases
+take another `epsilon` (0.25 to 2.0), at every batch size and in every power-of-two band of token counts from 128 to
+65536 (8 x 8192 included) and of lengths from 128 to 8192.
 
 ## Inputs
 
@@ -97,8 +98,8 @@ with `s` 0.3 and 0.4 and 2 and 6 channels near zero. The special tokens and head
   scaling) or, on a fair coin per draw, 2^-8 (a token-sum loss's), drawn last. In cases whose id ends in `_hardtail` the
   batch's last 16 tokens' rows are 64 times larger.
 - Logits (float64 from the inputs, every query row of every scored draw at `epsilon` 1e-6): the largest per draw is
-  141.2 to 154.9, each sequence's largest on its top marker; 0.11% to 0.49% of the (head, query) rows have a maximum
-  past 88.7; the row maxima range from -125.7 to 154.9, a span of at least 266 in every draw; every draw has rows whose
+  141.2 to 154.9, each sequence's largest on its top marker; 0.11% to 0.50% of the (head, query) rows have a maximum
+  past 88.7; the row maxima range from -125.9 to 154.9, a span of at least 266 in every draw; every draw has rows whose
   second key is above 88 and 4.7 to 15.9 below their top. Inputs in this domain keep every logit within about 155 in
   magnitude.
 
@@ -110,12 +111,13 @@ Every output uses `sqnr` against the reference rounded to bfloat16, with `min_db
 query after a marker or the sink reads the same dominant key, so a correct implementation that rounds elsewhere than the
 module shares one rounding error across many rows, and where the inputs make a gradient small by construction (saturated
 sink and marker rows, a sequence's last keys) the baseline's error is one rounding sample and a correct implementation's
-another. The baseline's lowest SQNRs on the scored draws are 35.74, 35.90, 35.77, 38.18, 38.25, 34.79 and 35.39 dB in
+another. The baseline's lowest SQNRs on the scored draws are 35.24, 35.83, 34.98, 38.18, 38.25, 34.79 and 35.39 dB in
 that order. Each floor sits at least 3 dB below the least accurate of the baseline and the implementations tried that
 keep the logits, the softmax and the attention backward's `dP` and `D` in float32 (flash-style cores with bfloat16 `P`
 and `dS` operands and `D` from the float32 output, the bfloat16 output or `rowsum(P * dP)`; a float32 core; a float32
-norm and rotary embedding; float32 throughout), over the scored draws and 5099 fresh ones (lowest 34.18, 34.32, 33.95,
-37.38, 37.40, 32.54 and 32.30 dB, on single sequences of 4093, 8190 and 8191 tokens), except `grad_k_norm_weight`'s,
-2.80 dB below on one fresh `_hardtail` draw of 1 x 8190. Transformers' eager attention path, which rounds every logit to
-bfloat16 twice, is not in that set: it falls below the `grad_v_proj_weight` and `grad_o_proj_weight` floors on a scored
-draw of 8 x 7967 and below floors on rare fresh draws, the one setting the first five figures above among them.
+norm and rotary embedding; float32 throughout), over the scored draws and 7177 fresh ones (lowest 34.18, 34.32, 33.95,
+37.38, 37.40, 31.74 and 32.30 dB, on single sequences of 4093 to 8191 tokens), except `grad_q_norm_weight`'s, 2.24 and
+2.28 dB below on two fresh `_hardtail` draws of 1 x 4097, and `grad_k_norm_weight`'s, 2.80 dB below on one of 1 x 8190.
+Transformers' eager attention path, which rounds every logit to bfloat16 twice, is not in that set: it falls below the
+`grad_v_proj_weight` and `grad_o_proj_weight` floors on a scored draw of 8 x 7967 and below floors on rare fresh draws,
+the one setting the first five figures above among them.

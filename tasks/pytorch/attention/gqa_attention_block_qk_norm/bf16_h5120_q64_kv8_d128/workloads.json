@@ -1,5 +1,5 @@
 {
-  "description": "Training micro-batches of Qwen3-32B: batch 1-4 sequences of 1-8192 tokens (at most 32768), every sequence attending causally to itself from position 0. Nine performance cases from 128 to 32768 tokens (256x) include the Census inventory point, batch 1 at 4093 tokens, and both axes at their maximum, 4 x 8192. Correctness-only cases cover one token, short runs of several sequences, sequence lengths and token counts at every residue modulo 16 at 417 tokens or fewer, sequences one token past or short of a multiple of 128, 512, 1024, 4096 or 8192, a sequence whose [64, seq_len, seq_len] logits pass 2^31 elements, epsilon 0.25, 1.0 or 2.0 at every batch size and from 32 to 32768 tokens, one case without an attention sink (_nosink), and sequences of 2055 to 8095 tokens whose last 64- and 128-row tiles (and, up to 7951 tokens, 256-row tiles) hold 7, 15 or 31 rows, alone and in batches up to 32380 tokens, at epsilon 1e-6 and (2079 and 8095 tokens per sequence) 2.0. The largest case runs first.",
+  "description": "Training micro-batches of Qwen3-32B: batch 1-4 sequences of 1-8192 tokens (at most 32768), every sequence attending causally to itself from position 0. Nine performance cases from 128 to 32768 tokens (256x) include the Census inventory point, batch 1 at 4093 tokens, and both axes at their maximum, 4 x 8192. Correctness-only cases cover one token, short runs of several sequences, sequence lengths and token counts at every residue modulo 16 at 417 tokens or fewer, sequences one token past or short of a multiple of 128, 512, 1024, 4096 or 8192, a sequence whose [64, seq_len, seq_len] logits pass 2^31 elements, epsilon 0.25, 1.0 or 2.0 at every batch size and from 32 to 32768 tokens, one case without an attention sink (_nosink), and sequences of 2055 to 8095 tokens whose last 64- and 128-row tiles (and, up to 7951 tokens, 256-row tiles) hold 7, 15 or 31 rows, alone and in batches up to 32380 tokens, at epsilon 1e-6 and (2079 and 8095 tokens per sequence) 2.0. Further correctness-only cases have sequence lengths that are odd multiples of 64 (192 to 8128 tokens, alone and in batches up to 32512 tokens) and of 128, 256, 512, 1024 and 2048. The largest case runs first.",
   "cases": [
     {
       "id": "b4_s8192",
@@ -647,6 +647,116 @@
         "performance"
       ],
       "source": "batch 4 x sequence 128, 512 tokens"
+    },
+    {
+      "id": "b1_s192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "sequence length 192 (3 x 64), an odd multiple of 64"
+    },
+    {
+      "id": "b4_s8128",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32512 tokens (4 x 8128): four sequences of 127 x 64 tokens, the longest odd multiple of 64"
+    },
+    {
+      "id": "b3_s320",
+      "axes": {
+        "batch": 3,
+        "seq_len": 320
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "960 tokens (3 x 320): three sequences of 5 x 64 tokens, an odd multiple of 64"
+    },
+    {
+      "id": "b3_s7680",
+      "axes": {
+        "batch": 3,
+        "seq_len": 7680
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "23040 tokens (3 x 7680): three sequences of 15 x 512 tokens, an odd multiple of 512"
+    },
+    {
+      "id": "b3_s384",
+      "axes": {
+        "batch": 3,
+        "seq_len": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1152 tokens (3 x 384): three sequences of 3 x 128 tokens, an odd multiple of 128"
+    },
+    {
+      "id": "b2_s7168",
+      "axes": {
+        "batch": 2,
+        "seq_len": 7168
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "14336 tokens (2 x 7168): two sequences of 7 x 1024 tokens, an odd multiple of 1024"
+    },
+    {
+      "id": "b2_s1088",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1088
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2176 tokens (2 x 1088): two sequences of 17 x 64 tokens, an odd multiple of 64"
+    },
+    {
+      "id": "b1_s8128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "sequence length 8128 (127 x 64), the longest odd multiple of 64"
+    },
+    {
+      "id": "b1_s3840",
+      "axes": {
+        "batch": 1,
+        "seq_len": 3840
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "sequence length 3840 (15 x 256), an odd multiple of 256"
+    },
+    {
+      "id": "b1_s6144",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "sequence length 6144 (3 x 2048), an odd multiple of 2048"
     }
   ]
 }

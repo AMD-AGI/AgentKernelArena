@@ -60,15 +60,17 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 ## Workloads
 
 `batch` 1-8 sequences of `seq_len` 128-8192 tokens (128 is the shortest training sample, 8192 the longest sequence
-taken; at most 65536 tokens). `workloads.json` has 42 cases, all checked for correctness; 9 are also timed, from 128 to
+taken; at most 65536 tokens). `workloads.json` has 52 cases, all checked for correctness; 9 are also timed, from 128 to
 32768 tokens: 1 x 128, 1 x 2048, the inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048, 8 x 1024),
 8 x 128, and 32768 tokens two ways (8 x 4096, 4 x 8192). Across single and batched cases, the correctness-only cases
 cover sequence lengths and token counts at every residue modulo 16 (nine lengths from 129 to 143 among them), one token
 past a 128-query tile in several sequences (3 x 129), tails of 15 to 255 tokens past tiles of 16 to 256 (2 x 255,
 1 x 767, 1 x 4607, 7 x 8191 and 8 x 8191 among them), odd batches of short sequences (7 x 131, 7 x 300), odd multiples
 of 16 to 16384 tokens, sizes 31 tokens past a multiple of 2048 (3 x 693, 5 x 7379), the largest token count that is not
-a multiple of 4 (7 x 8191), one sequence's `[40, seq_len, seq_len]` logits past 2^31 elements (from 7328 tokens), and
-both axes at their maximum (8 x 8192, the largest checked case). The largest timed case has 32768 tokens.
+a multiple of 4 (7 x 8191), one sequence's `[40, seq_len, seq_len]` logits past 2^31 elements (from 7328 tokens),
+sequences whose last chunk of 512, 1024, 2048 or 4096 rows holds 1 to 3 rows, short and long, alone and in batches
+(1 x 513, 1 x 1025, 7 x 1026, 4 x 1027, 2 x 2049, 1 x 4097, 1 x 4098, 2 x 4099, 6 x 6145, 3 x 7171), and both axes at
+their maximum (8 x 8192, the largest checked case). The largest timed case has 32768 tokens.
 
 ## Inputs
 

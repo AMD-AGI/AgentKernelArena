@@ -2,7 +2,8 @@
 
 grad_out, drawn first, is normal with standard deviation 2^-20 (a token-mean loss's residual-stream gradient in bfloat16
 training without loss scaling), independent of the other inputs. In cases whose id ends in _hardtail the batch's last
-HARDTAIL_TOKENS tokens' grad_out rows are HARDTAIL_FACTOR times larger.
+HARDTAIL_TOKENS tokens' grad_out rows are HARDTAIL_FACTOR times larger; in cases whose id ends in _seqtail every
+sequence's last token's grad_out row is SEQTAIL_FACTOR times larger, and that token is never a marker.
 
 The rotary tables are MiMoV2FlashRotaryEmbedding's for sliding-attention layers (default rotary embedding, theta 10000,
 over the first int(192 * 0.334) = 64 channels of a head, attention scaling 1) at positions 0 .. seq_len - 1: the
@@ -13,7 +14,8 @@ hidden_states is the input RMS norm's output: normal, each channel scaled by exp
 random outlier channels at 8 times the median scale, normalized to unit mean square, and with its component along a
 random direction u over 4 random channels (the residual stream's mean direction) replaced by 3 (1 + 0.1 z) per token.
 Marker tokens, the first at a random position from 32 to 96 of every sequence and then one every 129 to 257 positions
-(so a window of 129 keys holds at most one), lie almost entirely on 3 random "massive" channels.
+(so a window of 129 keys holds at most one; in _seqtail cases none at a sequence's last position), lie almost entirely
+on 3 random "massive" channels.
 
 The projections are normal with the trained checkpoint's median standard deviations over its sliding-attention layers
 (q 0.02, k 0.02, v 0.0165, o 0.017), and the sinks normal with mean 0.75 and standard deviation 0.55. The columns of
@@ -79,6 +81,7 @@ SELF_OFFSET = (-1.0, 1.0)  # their logit offset against the sink, uniform
 GRAD_OUT_STD = 2.0 ** -20  # 9.5e-7
 HARDTAIL_TOKENS = 16  # the batch's last tokens whose grad_out rows are scaled in cases whose id ends in _hardtail
 HARDTAIL_FACTOR = 64.0
+SEQTAIL_FACTOR = 4.0  # every sequence's last token's grad_out row, in cases whose id ends in _seqtail
 
 
 def rotary_inv_freq(dim):
@@ -123,6 +126,11 @@ def make_inputs(case, inputs, generator, device):
         # The batch's last HARDTAIL_TOKENS tokens carry HARDTAIL_FACTOR times the gradient (a power of two: their
         # bfloat16 roundings scale with it), so that a dropped remainder of the token axis shows in the sqnr outputs.
         grad_out.view(-1, hidden)[-HARDTAIL_TOKENS:] *= HARDTAIL_FACTOR
+    if case["id"].endswith("_seqtail"):
+        # Every sequence's last token carries SEQTAIL_FACTOR times the gradient (a power of two), so that an output
+        # row dropped at the end of a sequence (its query's gradients and its key and value terms) shows in the sqnr
+        # outputs.
+        grad_out[:, -1] *= SEQTAIL_FACTOR
 
     # Hidden states: the input RMS norm's output.
     scale = torch.randn(hidden, generator=generator, device=device).mul_(CHANNEL_SPREAD).exp_()
@@ -148,6 +156,10 @@ def make_inputs(case, inputs, generator, device):
     rows = torch.arange(batch, device=device)[:, None].expand_as(starts)
     keep = starts < length
     is_marker[rows[keep], starts[keep]] = True
+    if case["id"].endswith("_seqtail"):
+        # The scaled last token of every sequence stays an ordinary token: a marker's query attends about uniformly,
+        # so its gradients are small and would hide the row it carries.
+        is_marker[:, -1] = False
     states[is_marker] = states[is_marker].mul_(MARKER_NOISE).add_(hidden ** 0.5 * marker)
     hidden_states = states.to(torch.bfloat16)
     del states, along
