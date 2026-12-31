@@ -45,9 +45,9 @@ unit's size.
 
 Cases whose id ends in "_tailexperts" give four of the rank's experts row counts just past a multiple of a GEMM tile
 (see tail_experts, which draws no random numbers): the four with the most pairs of weight 0.25 or more keep only such
-pairs, the fewest of them moved to each token's next most probable expert, until their counts are 1, 3, 31 and 255
-past a multiple of 256 (or of 128 or 64 where fewer pairs exist); the grad_out rows of the tokens with a pair on one of
-them are then 16 times larger, so that each of their rows carries a visible share of every gradient.
+pairs, the fewest of them moved to each token's next most probable expert, until their counts are 1, 3, 31 and -1
+modulo 256 (or modulo 128 or 64 where fewer pairs exist); the grad_out rows of the tokens with a pair on one of them
+are then 16 times larger, so that each of their rows carries a visible share of every gradient.
 
 grad_out, the gradient of the loss with respect to the layer's output, is normal with each token's row scaled by exp(0.5
 z), normalized to a root mean square of 2^-20 (9.5e-7): the size of the residual-stream gradient that reaches an MoE
@@ -153,10 +153,10 @@ def _tail_count(available, residue):
 
 def tail_experts(hidden_states, router, weights, ids, local):
     """_tailexperts cases: the four of the rank's experts with the most pairs of weight TAIL_MIN_WEIGHT or more keep
-    only such pairs, the fewest of them moved away until their row counts are 1, 3, 31 and 255 past a multiple of
-    256 (or of 128 or 64 where fewer pairs exist). A moved pair goes to the token's most probable expert of the layer
-    outside its 8 and the tail experts, and the token's 8 weights are its experts' probabilities renormalized again,
-    largest first. No random numbers are drawn. Returns (weights, ids, [(expert, rows)])."""
+    only such pairs, the fewest of them moved away until their row counts are 1, 3, 31 and -1 modulo 256 (or modulo
+    128 or 64 where fewer pairs exist). A moved pair goes to the token's most probable expert of the layer outside
+    its 8 and the tail experts, and the token's 8 weights are its experts' probabilities renormalized again, largest
+    first. No random numbers are drawn. Returns (weights, ids, [(expert, rows)])."""
     experts = router.shape[0]
     eligible = (weights >= TAIL_MIN_WEIGHT) & (ids < local)
     counts = torch.zeros(experts, dtype=torch.long, device=ids.device).index_add_(

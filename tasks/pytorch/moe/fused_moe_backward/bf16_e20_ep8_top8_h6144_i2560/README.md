@@ -99,7 +99,7 @@ All drawn by `inputs.py`; hidden states and weights are synthetic.
   `_peaked`: logits of standard deviation 4 (28.4% to 33.6% of the on-rank weights below 0.01). `_sparse`: 7 of the
   rank's experts never chosen. `_onrank`: every slot on the rank. `_tailexperts`: the four experts with the most
   pairs of weight 0.25 or more keep only those, the fewest moved to the token's next expert, until their counts are
-  1, 3, 31 and 255 past a multiple of 256 (of 128 or 64 where fewer pairs exist).
+  1, 3, 31 and -1 modulo 256 (128 or 64 where fewer pairs exist).
 - `grad_out`: normal with rows scaled by `exp(0.5 z)` and root mean square 2^-20 (a token-mean loss, below float16's
   normal range) or, with probability one half per draw, 2^-8 (a token-sum loss; 39 of the 90 scored draws). The last
   256 rows are 16 times larger in `_hardtail`, and the rows of tokens with a pair on a tail expert in `_tailexperts`;

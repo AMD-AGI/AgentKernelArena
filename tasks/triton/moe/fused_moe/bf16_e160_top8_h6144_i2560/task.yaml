@@ -60,9 +60,9 @@ interface:
       description: >-
         Qwen3MoeTopKRouter's top 8 of the 160 experts in float64, distinct within a token. Up to four experts (all
         four on the scored draws from 5121 tokens up) hold only pairs of weight 0.25 or more, their row counts 1, 3,
-        31 and 255 past a multiple of 256 (or of 128 or 64 where fewer pairs exist). Structure keyed on the case
-        id's suffix: _collapsed, 4 experts in nearly every token's top 8; _peaked, router logits of std 4 instead of
-        2; _sparse, 16 experts never chosen (the first 4, the last 4 and a run of 8 consecutive experts between).
+        31 and -1 modulo 256 (or 128 or 64 where fewer pairs exist). Structure keyed on the case id's suffix:
+        _collapsed, 4 experts in nearly every token's top 8; _peaked, router logits of std 4 instead of 2; _sparse,
+        16 experts never chosen (the first 4, the last 4 and a run of 8 consecutive experts between).
   outputs:
     out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
   generator: {file: inputs.py, symbol: make_inputs}

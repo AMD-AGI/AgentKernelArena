@@ -67,8 +67,8 @@ checked with a collapsed router. Across the cases:
   to 512 above 4096; 143, 159, 191, 255; 1025, 5121, 8193; 2079 and 36895 (31 past a multiple of 2048); in each
   factor of 4 of the timed sizes a count more than half a 128- and a 256-token tile past a multiple of 256; 40937,
   just below the maximum;
-- each of the baseline's tile sizes, and up to four experts per case whose row counts end 1, 3, 31 and 255 rows
-  past a multiple of a 64-, 128- or 256-row tile (see Inputs);
+- each of the baseline's tile sizes, and up to four experts per case whose row counts are 1, 3, 31 and -1 modulo a
+  64-, 128- or 256-row tile (see Inputs);
 - stress cases, small and large: `_collapsed` (2724, 40960), `_peaked` (1538, 38918), `_sparse` (3002, 24579) and
   `_hardtail` (20490, 40937).
 
@@ -90,11 +90,12 @@ All drawn by `inputs.py`; hidden states and weights are synthetic, the weights a
   scaled by `exp(0.2 z)` per expert. Outside the stress cases the busiest expert gets 2.24 to 4.13 times the mean
   load, the mean first and eighth weights are 0.39 to 0.48 and 0.034 to 0.043, 1.80% to 5.95% of the weights are
   below 0.01 and up to 8 experts get no row.
-- Tail experts: in every case the four experts with the most pairs of weight 0.25 or more keep only such pairs, and
-  their lowest-weight pairs move to the token's next most probable expert (weights renormalized) until their counts
-  are 1, 3, 31 and 255 past a multiple of 256 (at least 257, 259, 287 and 511 rows), or of 128 or 64 where fewer
-  pairs exist (at least one whole tile and the residue), else left as drawn. On the scored draws all four exist from
-  5121 tokens up (1023 to 3073 rows from 32768 tokens up outside `_collapsed`), up to four from 830 and none below.
+- Tail experts: up to four experts (the four with the most pairs of weight 0.25 or more, `_collapsed`'s 4 hot
+  experts excepted) keep only such pairs, and their lowest-weight pairs move to the token's next most probable expert
+  (weights renormalized) until their counts are 1, 3, 31 and -1 modulo 256 (at least 257, 259, 287 and 511 rows), or
+  128 or 64 where fewer pairs exist (at least 129, 131, 159 and 255, or 65, 67, 95 and 127 rows), else left as drawn.
+  On the scored draws all four exist from 5121 tokens up (1023 to 3073 rows from 32768 tokens up outside
+  `_collapsed`), up to four from 830 and none below.
 - `_collapsed`: 4 experts' router rows point along the common component (logits about 7), so they are in nearly
   every token's top 8. `_peaked`: logits of standard deviation 4; 30.0% to 35.9% of the weights below 0.01, the
   smallest 8.9e-12. `_sparse`: 16 experts (the first 4, the last 4 and a run of 8) never chosen. `_hardtail`: the
