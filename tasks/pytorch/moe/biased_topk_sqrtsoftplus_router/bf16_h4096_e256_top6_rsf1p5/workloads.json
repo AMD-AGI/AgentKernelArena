@@ -1,0 +1,663 @@
+{
+  "description": "Training micro-batches of DeepSeek-V4-Flash (batch x sequence 128-8192) flattened to n_tokens: the router acts on each token alone. 128 to 65536 tokens (8 x 8192). Timed cases, all plain draws: 128, 1536, 4093 (the Census inventory point, batch 1), 6144, 12288, 24576, 49152 and 64512. The correctness cases cover every residue modulo 32, every residue modulo 4 in each power-of-two bucket from 128, in each bucket a last 128-token tile of 1-3, 17-32, 33-63, 65-96 and 97-127 tokens, tails of 1, 2 and 3 tokens past multiples of 512 to 4096 short and near the maximum, odd multiples of 64 to 2048 short and near the maximum, and the _saturated, _early, _highbias and _deepbias inputs in every bucket; _collapsed routers at 768, 63488 and 65536 tokens.",
+  "cases": [
+    {
+      "id": "t65536_collapsed",
+      "axes": {
+        "n_tokens": 65536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8192: 65536, a power of two, 0 mod 32, the axis maximum; a router collapsed onto 4 experts"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128: 128, a power of two, 0 mod 32, the axis minimum"
+    },
+    {
+      "id": "t65535",
+      "axes": {
+        "n_tokens": 65535
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 15 x sequence 4369: a last 128-token tile of 127 (97-127), 31 mod 32"
+    },
+    {
+      "id": "t131_saturated",
+      "axes": {
+        "n_tokens": 131
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 131: a last 128-token tile of 3 (1-3), 3 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t65472_early",
+      "axes": {
+        "n_tokens": 65472
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8184: 1023 x 64, an odd multiple of 64, 0 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t146_early",
+      "axes": {
+        "n_tokens": 146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 146: a last 128-token tile of 18 (17-32), 18 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t65453_saturated",
+      "axes": {
+        "n_tokens": 65453
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 29 x sequence 2257: a last 128-token tile of 45 (33-63), 13 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t177_deepbias",
+      "axes": {
+        "n_tokens": 177
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 177: a last 128-token tile of 49 (33-63), 17 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t65408_saturated",
+      "axes": {
+        "n_tokens": 65408
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8176: 511 x 128, an odd multiple of 128, 0 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t192_saturated",
+      "axes": {
+        "n_tokens": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 192: 3 x 64, an odd multiple of 64, 0 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t65364_deepbias",
+      "axes": {
+        "n_tokens": 65364
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 12 x sequence 5447: a last 128-token tile of 84 (65-96), 20 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t198_highbias",
+      "axes": {
+        "n_tokens": 198
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 198: a last 128-token tile of 70 (65-96), 6 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t65280_highbias",
+      "axes": {
+        "n_tokens": 65280
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8160: 255 x 256, an odd multiple of 256, 0 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "n_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 255: a last 128-token tile of 127 (97-127), 31 mod 32"
+    },
+    {
+      "id": "t65024_deepbias",
+      "axes": {
+        "n_tokens": 65024
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8128: 127 x 512, an odd multiple of 512, 0 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t257_deepbias",
+      "axes": {
+        "n_tokens": 257
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 257: a last 128-token tile of 1 (1-3), 1 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t64512",
+      "axes": {
+        "n_tokens": 64512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 8 x sequence 8064: 63 x 1024, an odd multiple of 1024, 0 mod 32"
+    },
+    {
+      "id": "t280_saturated",
+      "axes": {
+        "n_tokens": 280
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 280: a last 128-token tile of 24 (17-32), 24 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t63519_early",
+      "axes": {
+        "n_tokens": 63519
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 31 x sequence 2049: a last 128-token tile of 31 (17-32), 31 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t302",
+      "axes": {
+        "n_tokens": 302
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 302: a last 128-token tile of 46 (33-63), 14 mod 32"
+    },
+    {
+      "id": "t63488_collapsed",
+      "axes": {
+        "n_tokens": 63488
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 7936: 31 x 2048, an odd multiple of 2048, 0 mod 32; a router collapsed onto 4 experts"
+    },
+    {
+      "id": "t335_early",
+      "axes": {
+        "n_tokens": 335
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 335: a last 128-token tile of 79 (65-96), 15 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t61441_highbias",
+      "axes": {
+        "n_tokens": 61441
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "61441 tokens (7 x 8192 + 4097): a last 128-token tile of 1 (1-3), 1 past a multiple of 4096, 1 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t361_highbias",
+      "axes": {
+        "n_tokens": 361
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 361: a last 128-token tile of 105 (97-127), 9 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t57346_deepbias",
+      "axes": {
+        "n_tokens": 57346
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 53 x sequence 1082: a last 128-token tile of 2 (1-3), 2 past a multiple of 4096, 2 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t384_early",
+      "axes": {
+        "n_tokens": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 384: 3 x 128, an odd multiple of 128, 0 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t53251_saturated",
+      "axes": {
+        "n_tokens": 53251
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 11 x sequence 4841: a last 128-token tile of 3 (1-3), 3 past a multiple of 4096, 3 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t513_early",
+      "axes": {
+        "n_tokens": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 513: a last 128-token tile of 1 (1-3), 1 past a multiple of 512, 1 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t49152",
+      "axes": {
+        "n_tokens": 49152
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 6 x sequence 8192: 3 x 16384, an odd multiple of 16384, 0 mod 32"
+    },
+    {
+      "id": "t539_highbias",
+      "axes": {
+        "n_tokens": 539
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 539: a last 128-token tile of 27 (17-32), 27 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t32768_highbias",
+      "axes": {
+        "n_tokens": 32768
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8192: 32768, a power of two, 0 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t566_saturated",
+      "axes": {
+        "n_tokens": 566
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 566: a last 128-token tile of 54 (33-63), 22 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t29291_deepbias",
+      "axes": {
+        "n_tokens": 29291
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 17 x sequence 1723: a last 128-token tile of 107 (97-127), 11 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t584_deepbias",
+      "axes": {
+        "n_tokens": 584
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 584: a last 128-token tile of 72 (65-96), 8 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t24666_early",
+      "axes": {
+        "n_tokens": 24666
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 4111: a last 128-token tile of 90 (65-96), 26 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t768_collapsed",
+      "axes": {
+        "n_tokens": 768
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 768: 3 x 256, an odd multiple of 256, 0 mod 32; a router collapsed onto 4 experts"
+    },
+    {
+      "id": "t24576",
+      "axes": {
+        "n_tokens": 24576
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 3 x sequence 8192: 3 x 8192, an odd multiple of 8192, 0 mod 32"
+    },
+    {
+      "id": "t1023",
+      "axes": {
+        "n_tokens": 1023
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1023: a last 128-token tile of 127 (97-127), 31 mod 32"
+    },
+    {
+      "id": "t20014_saturated",
+      "axes": {
+        "n_tokens": 20014
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "20014 tokens (2 x 8192 + 3630): a last 128-token tile of 46 (33-63), 14 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t1026_highbias",
+      "axes": {
+        "n_tokens": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1026: a last 128-token tile of 2 (1-3), 2 past a multiple of 1024, 2 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t16409_highbias",
+      "axes": {
+        "n_tokens": 16409
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 61 x sequence 269: a last 128-token tile of 25 (17-32), 25 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t1053",
+      "axes": {
+        "n_tokens": 1053
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1053: a last 128-token tile of 29 (17-32), 29 mod 32"
+    },
+    {
+      "id": "t16387",
+      "axes": {
+        "n_tokens": 16387
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 2341: a last 128-token tile of 3 (1-3), 3 past a multiple of 4096, 3 mod 32"
+    },
+    {
+      "id": "t1060_early",
+      "axes": {
+        "n_tokens": 1060
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1060: a last 128-token tile of 36 (33-63), 4 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t12288",
+      "axes": {
+        "n_tokens": 12288
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 2 x sequence 6144: 3 x 4096, an odd multiple of 4096, 0 mod 32"
+    },
+    {
+      "id": "t1095_saturated",
+      "axes": {
+        "n_tokens": 1095
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1095: a last 128-token tile of 71 (65-96), 7 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t11877_highbias",
+      "axes": {
+        "n_tokens": 11877
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 3959: a last 128-token tile of 101 (97-127), 5 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t1536",
+      "axes": {
+        "n_tokens": 1536
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 1536: 3 x 512, an odd multiple of 512, 0 mod 32"
+    },
+    {
+      "id": "t10060",
+      "axes": {
+        "n_tokens": 10060
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 5030: a last 128-token tile of 76 (65-96), 12 mod 32"
+    },
+    {
+      "id": "t1648_deepbias",
+      "axes": {
+        "n_tokens": 1648
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1648: a last 128-token tile of 112 (97-127), 16 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t9015_deepbias",
+      "axes": {
+        "n_tokens": 9015
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 3005: a last 128-token tile of 55 (33-63), 23 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t2051_saturated",
+      "axes": {
+        "n_tokens": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2051: a last 128-token tile of 3 (1-3), 3 past a multiple of 2048, 3 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t8213_saturated",
+      "axes": {
+        "n_tokens": 8213
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 43 x sequence 191: a last 128-token tile of 21 (17-32), 21 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t2079_deepbias",
+      "axes": {
+        "n_tokens": 2079
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2079: a last 128-token tile of 31 (17-32), 31 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t8194_early",
+      "axes": {
+        "n_tokens": 8194
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4097: a last 128-token tile of 2 (1-3), 2 past a multiple of 4096, 2 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t2730_early",
+      "axes": {
+        "n_tokens": 2730
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2730: a last 128-token tile of 42 (33-63), 10 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    },
+    {
+      "id": "t8191_saturated",
+      "axes": {
+        "n_tokens": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8191: a last 128-token tile of 127 (97-127), 31 mod 32; saturated, exponential-tail and deep-tail tokens (see README.md Inputs)"
+    },
+    {
+      "id": "t3027_highbias",
+      "axes": {
+        "n_tokens": 3027
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 3027: a last 128-token tile of 83 (65-96), 19 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t6144",
+      "axes": {
+        "n_tokens": 6144
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 6144: 3 x 2048, an odd multiple of 2048, 0 mod 32"
+    },
+    {
+      "id": "t3072_deepbias",
+      "axes": {
+        "n_tokens": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 3072: 3 x 1024, an odd multiple of 1024, 0 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t5212",
+      "axes": {
+        "n_tokens": 5212
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 5212: a last 128-token tile of 92 (65-96), 28 mod 32"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "n_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093: a last 128-token tile of 125 (97-127), 29 mod 32, the Census inventory point"
+    },
+    {
+      "id": "t4775_highbias",
+      "axes": {
+        "n_tokens": 4775
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4775: a last 128-token tile of 39 (33-63), 7 mod 32; correction bias offset 27.5, selection scores one float32 binade higher"
+    },
+    {
+      "id": "t4097_deepbias",
+      "axes": {
+        "n_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: a last 128-token tile of 1 (1-3), 1 past a multiple of 4096, 1 mod 32; correction bias below -1.7e38, the bias alone chooses"
+    },
+    {
+      "id": "t4126_early",
+      "axes": {
+        "n_tokens": 4126
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4126: a last 128-token tile of 30 (17-32), 30 mod 32; correction bias offset to a median token's 6th selection score, selection scores of both signs"
+    }
+  ]
+}

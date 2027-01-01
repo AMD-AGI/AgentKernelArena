@@ -1,0 +1,83 @@
+schema_version: 3
+description: >-
+  MoE router of LongCat-Flash (Transformers LongcatFlashTopkRouter) in a training forward. router_logits =
+  hidden_states @ weight.T in float32 (bfloat16 hidden states, float32 classifier weight, as the checkpoint stores
+  it; no router bias); p = softmax of a token's 768 logits in float32; the selection score is p +
+  e_score_correction_bias (float32). The 12 experts with the largest selection scores are chosen; topk_weights are
+  their unbiased probabilities times routed_scaling_factor = 6.0, in float32, with no renormalization; topk_ids are
+  int64. Experts 0-511 are routed experts and 512-767 zero-computation experts; the router treats them alike. Each
+  row of topk_ids must list its 12 expert ids in ascending order, each weight in its expert's slot. The generator
+  redraws every row whose choice has a near tie (a chosen and an unchosen selection score within their summed
+  tolerances; see README.md), so the choice is the same for every kernel that forms the logits and probabilities in
+  float32 as the module does.
+operator:
+  name: biased_topk_softmax_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 6144, description: Model hidden size.}
+    n_experts: {kind: const, value: 768, description: "Experts the router scores: 512 routed (n_routed_experts) and 256 zero-computation (zero_expert_num)."}
+    top_k: {kind: const, value: 12, description: Experts selected per token (moe_topk).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 8 outlier channels at 16
+        times the median scale, unit mean square, plus a mean of norm 28 shared by every token. In cases whose id ends
+        in _saturated, one token in 16 (at least 2) is scaled so that its largest logit lies at 160 to 250 (the second
+        at least 20 below) and two tokens are lowered along the common row's direction (largest logit -60 to -50); in
+        cases whose id ends in _collapsed, every token carries a shared component 16 v that four routed experts' rows
+        read.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32 classifier weight, from the trained per-tensor statistics by expert kind (inputs.py): routed own parts
+        of norm 1.69 exp(0.149 z), zero-computation own parts of norm 1.04 exp(0.08 z) plus a shared vector of norm
+        1.54, columns scaled by exp(0.19 z) and 1.4% of them by 5 more, a common row of norm 1.5. In cases whose id
+        ends in _collapsed, four routed experts' rows also carry (5, 5.5, 6, 6.5) / 16 v.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32 (the checkpoint keeps the buffer in float32): auxiliary-loss-free balancing over all 768 experts
+        (inputs.py), the zero-computation experts' biases averaging 0, noise of 1e-5 (redrawn in cases whose id ends
+        in _saturated until the values ranked 11 to 13 are clearly apart), and two routed experts at -0.97; selection
+        scores take both signs. Cases whose id ends in _negbias subtract 1.5 (every selection score negative).
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: float32}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/longcat_flash/modeling_longcat_flash.py
+    license: Apache-2.0
+    modifications: >-
+      LongcatFlashTopkRouter.forward (lines 142-149) and get_topk_indices (lines 151-155, its @torch.no_grad() decorator
+      included; the class at 130-155) with LongCat-Flash's configuration (512 routed and 256 zero-computation experts,
+      top-12, routed_scaling_factor 6.0, no router bias) and the module's classifier weight and e_score_correction_bias
+      passed in. Its torch.topk(sorted=False) leaves the order of a row's 12 entries unspecified; run() sorts each row's
+      (id, weight) pairs by expert id after the module's computation (the task's order) and copies the weights and ids
+      into the preallocated outputs; the router_logits the module also returns are not an output (LongcatFlashMoE
+      discards them).
+compare:
+  topk_weights: {bound: sqnr, min_db: 95}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

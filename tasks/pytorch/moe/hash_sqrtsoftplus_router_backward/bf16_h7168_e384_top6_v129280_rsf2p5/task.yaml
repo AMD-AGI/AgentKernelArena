@@ -1,0 +1,109 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the hash-routing MoE router of DeepSeek-V4-Pro's first three MoE layers
+  (Transformers DeepseekV4HashRouter) in a training step. The forward, as the module computes it in bfloat16: each
+  token's 6 experts are tid2eid[input_ids], its token id's row of the hash table (6 distinct expert ids in [0,
+  n_experts); input_ids lie in [0, vocab_size)); router_logits = hidden_states @ weight.T (bfloat16 operands, rounded
+  to bfloat16); s = sqrt(softplus(router_logits)) (F.softplus, threshold 20); topk_weights = 2.5 * s_chosen /
+  (sum(s_chosen) + 1e-20), bfloat16, each row in ascending expert id. Given grad_topk_weights in that order
+  (bfloat16), the outputs are the gradients of hidden_states and weight (bfloat16): with g a token's 6 gradients and D
+  = sum(s_chosen) + 1e-20, grad_s = 2.5 / D * (g - sum(g * s_chosen) / D) and grad_logits = grad_s *
+  sigmoid(router_logits) / (2 s) at the token's 6 experts (above 20 softplus is the identity, so sigmoid is replaced
+  by 1 there) and 0 at the other 378, then grad_hidden_states = grad_logits @ weight and grad_weight = grad_logits.T @
+  hidden_states. tid2eid is a frozen buffer the module does not train by gradient and input_ids are indices: neither
+  gets a gradient; nothing the forward saved is given. The module rounds every step of its forward and backward to
+  bfloat16; keeping any of them in float32 is correct as well. Input domain: every router logit (all 384 experts') at
+  -81.1 or above (the draws reach -81.01).
+operator:
+  name: hash_sqrtsoftplus_router_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 7168, description: Model hidden size.}
+    n_experts: {kind: const, value: 384, description: Routed experts (n_routed_experts).}
+    top_k: {kind: const, value: 6, description: "Experts per token (num_experts_per_tok), the table's row width."}
+    vocab_size: {kind: const, value: 129280, description: Token ids the table maps (vocab_size).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm outputs (inputs.py); the first and the last hidden channel have 4 times the median
+        channel scale. The first and the last token's 6 looked-up logits are pinned to -1, -2.5, -2, -3, -1.5 and
+        -0.5 in ascending expert id. In cases whose id ends in _saturated, one token in 16
+        has logits between 92 and 108 and between 14 and 90 for two of its 6 experts, two tokens have their logits
+        spread over -24 to -16, and one token in 64 more (at least 16) all its logits over -81 to -77 (on bfloat16's
+        grid).
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Gate weight with the trained hash-layer gates' shape statistics, logits about -2 +- 2; the first and the last
+        column 4 times their drawn factor (inputs.py).
+    input_ids:
+      kind: tensor
+      shape: [n_tokens]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+      description: >-
+        Zipf-distributed token ids in [0, vocab_size) (inputs.py); the first token carries id 0 and the last id
+        vocab_size - 1 in every case. In cases whose id ends in _collapsed, 90% of the tokens carry one of three ids;
+        in cases whose id ends in _repeated, a run of all but n_tokens // 64 of the tokens carries one id, so that
+        each of its 6 experts receives at least that many tokens.
+    tid2eid:
+      kind: tensor
+      shape: [vocab_size, top_k]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+      description: >-
+        The module's frozen hash table (a buffer, not trained by gradient; it gets no gradient), 6 distinct expert ids
+        in [0, n_experts) per token id in random order (inputs.py); row 0 holds expert 0 and the last row expert
+        n_experts - 1.
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Gradient of topk_weights, in its ascending expert-id order (inputs.py): RMS 2^-21 sqrt(7168), about 2^-14.6
+        (a token-mean loss) or, by a coin per draw, 2^12 times that (a token-sum loss), a token's row at most 3 times
+        that RMS. The first and the last token's rows are +0.5 sqrt(n_tokens) and -0.25 sqrt(n_tokens) times the RMS at
+        their first and last slot (expert 0's and expert n_experts - 1's) and 0 elsewhere; one token in 64 (at least
+        one, never a pinned or constructed token) has an exactly zero row. In cases whose id ends in _saturated, the
+        saturated tokens' rows are 16 times larger and the two exponential-tail tokens' rows 2 times larger.
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v4/modeling_deepseek_v4.py
+    license: Apache-2.0
+    modifications: >-
+      DeepseekV4HashRouter.forward (lines 1117-1126; the class at 1098-1126) with DeepSeek-V4-Pro's configuration
+      (top-6, scoring_func sqrtsoftplus, routed_scaling_factor 2.5) and the module's weight and tid2eid buffer and the
+      token ids passed in; the score function is ACT2FN["sqrtsoftplus"] (src/transformers/activations.py lines 217-221),
+      written as F.softplus(logits).sqrt(). The module keeps the table's order of a row's 6 experts; run() makes the
+      hidden states and the weight autograd leaves, runs the module's computation, puts each row's (id, weight) pairs in
+      ascending expert id (the task's order of grad_topk_weights), takes the backward with torch.autograd.grad and
+      copies the two gradients into the preallocated outputs. The router logits, which the MoE block discards, get no
+      gradient.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 35.2}
+  grad_weight: {bound: sqnr, min_db: 37.1}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

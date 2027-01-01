@@ -1,0 +1,703 @@
+{
+  "description": "DeepSeek-V4-Flash hash router forward: 128 to 65536 tokens (8 x 8192), the router acting on each token alone; every residue of the token count modulo 32, every residue modulo 4 and last 128-token tiles of 1-3, 17-32, 33-63, 65-96 and 97-127 tokens in each power-of-two range from 128 up; 1-3 past multiples of 512 to 4096; odd multiples of 16 to 32768; saturated, collapsed and repeated-id stresses in small and large cases.",
+  "cases": [
+    {
+      "id": "t65536_collapsed",
+      "axes": {
+        "n_tokens": 65536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "65536 tokens (8 x 8192): the axis maximum, a collapsed token stream"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "128 tokens (1 x 128): the axis minimum; odd multiple of 128"
+    },
+    {
+      "id": "t65535",
+      "axes": {
+        "n_tokens": 65535
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "65535 tokens (15 x 4369): one below the axis maximum; last 128-token tile of 127"
+    },
+    {
+      "id": "t130",
+      "axes": {
+        "n_tokens": 130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "130 tokens (1 x 130): last 128-token tile of 2"
+    },
+    {
+      "id": "t65504",
+      "axes": {
+        "n_tokens": 65504
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "65504 tokens (8 x 8188): last 128-token tile of 96; odd multiple of 32"
+    },
+    {
+      "id": "t159",
+      "axes": {
+        "n_tokens": 159
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "159 tokens (1 x 159): last 128-token tile of 31"
+    },
+    {
+      "id": "t65472",
+      "axes": {
+        "n_tokens": 65472
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "65472 tokens (8 x 8184): last 128-token tile of 64; odd multiple of 64"
+    },
+    {
+      "id": "t191",
+      "axes": {
+        "n_tokens": 191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "191 tokens (1 x 191): last 128-token tile of 63"
+    },
+    {
+      "id": "t65408",
+      "axes": {
+        "n_tokens": 65408
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "65408 tokens (8 x 8176): odd multiple of 128"
+    },
+    {
+      "id": "t197",
+      "axes": {
+        "n_tokens": 197
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "197 tokens (1 x 197): last 128-token tile of 69"
+    },
+    {
+      "id": "t65280",
+      "axes": {
+        "n_tokens": 65280
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "65280 tokens (8 x 8160): odd multiple of 256"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "n_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "255 tokens (1 x 255): last 128-token tile of 127"
+    },
+    {
+      "id": "t65024",
+      "axes": {
+        "n_tokens": 65024
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "65024 tokens (8 x 8128): odd multiple of 512"
+    },
+    {
+      "id": "t257",
+      "axes": {
+        "n_tokens": 257
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "257 tokens (1 x 257): last 128-token tile of 1"
+    },
+    {
+      "id": "t64512",
+      "axes": {
+        "n_tokens": 64512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "64512 tokens (8 x 8064): odd multiple of 1024"
+    },
+    {
+      "id": "t276",
+      "axes": {
+        "n_tokens": 276
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "276 tokens (1 x 276): last 128-token tile of 20"
+    },
+    {
+      "id": "t63519_saturated",
+      "axes": {
+        "n_tokens": 63519
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "63519 tokens (31 x 2049): 31 past a multiple of 2048; saturated, exponential-tail, deep-tail and subnormal rows; last 128-token tile of 31"
+    },
+    {
+      "id": "t318",
+      "axes": {
+        "n_tokens": 318
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "318 tokens (1 x 318): 62 past a 256-token block; last 128-token tile of 62"
+    },
+    {
+      "id": "t63488",
+      "axes": {
+        "n_tokens": 63488
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "63488 tokens (8 x 7936): odd multiple of 2048"
+    },
+    {
+      "id": "t327",
+      "axes": {
+        "n_tokens": 327
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "327 tokens (1 x 327): last 128-token tile of 71"
+    },
+    {
+      "id": "t61446",
+      "axes": {
+        "n_tokens": 61446
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "61446 tokens (11 x 5586): 6 past a multiple of 4096; last 128-token tile of 6"
+    },
+    {
+      "id": "t363",
+      "axes": {
+        "n_tokens": 363
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "363 tokens (1 x 363): last 128-token tile of 107"
+    },
+    {
+      "id": "t61441",
+      "axes": {
+        "n_tokens": 61441
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "61441 tokens (a token count): 1 past a multiple of 4096; last 128-token tile of 1"
+    },
+    {
+      "id": "t512",
+      "axes": {
+        "n_tokens": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "512 tokens (1 x 512): odd multiple of 512"
+    },
+    {
+      "id": "t57346",
+      "axes": {
+        "n_tokens": 57346
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "57346 tokens (53 x 1082): 2 past a multiple of 4096; last 128-token tile of 2"
+    },
+    {
+      "id": "t513",
+      "axes": {
+        "n_tokens": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "513 tokens (1 x 513): 1 past a multiple of 512; last 128-token tile of 1"
+    },
+    {
+      "id": "t53251",
+      "axes": {
+        "n_tokens": 53251
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "53251 tokens (11 x 4841): 3 past a multiple of 4096; last 128-token tile of 3"
+    },
+    {
+      "id": "t534",
+      "axes": {
+        "n_tokens": 534
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "534 tokens (1 x 534): last 128-token tile of 22"
+    },
+    {
+      "id": "t49196_repeated",
+      "axes": {
+        "n_tokens": 49196
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "49196 tokens (7 x 7028): 16428 past a multiple of 32768; one repeated token id over 63/64 of the tokens; last 128-token tile of 44"
+    },
+    {
+      "id": "t559",
+      "axes": {
+        "n_tokens": 559
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "559 tokens (1 x 559): last 128-token tile of 47"
+    },
+    {
+      "id": "t32768",
+      "axes": {
+        "n_tokens": 32768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "32768 tokens (4 x 8192): odd multiple of 32768"
+    },
+    {
+      "id": "t580",
+      "axes": {
+        "n_tokens": 580
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "580 tokens (1 x 580): last 128-token tile of 68"
+    },
+    {
+      "id": "t30705",
+      "axes": {
+        "n_tokens": 30705
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "30705 tokens (5 x 6141): last 128-token tile of 113"
+    },
+    {
+      "id": "t617_saturated",
+      "axes": {
+        "n_tokens": 617
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "617 tokens (1 x 617): saturated, exponential-tail, deep-tail and subnormal rows; last 128-token tile of 105"
+    },
+    {
+      "id": "t28764",
+      "axes": {
+        "n_tokens": 28764
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "28764 tokens (4 x 7191): last 128-token tile of 92"
+    },
+    {
+      "id": "t1026",
+      "axes": {
+        "n_tokens": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1026 tokens (1 x 1026): 2 past a multiple of 1024; last 128-token tile of 2"
+    },
+    {
+      "id": "t24618",
+      "axes": {
+        "n_tokens": 24618
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "24618 tokens (6 x 4103): last 128-token tile of 42"
+    },
+    {
+      "id": "t1048",
+      "axes": {
+        "n_tokens": 1048
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1048 tokens (1 x 1048): last 128-token tile of 24"
+    },
+    {
+      "id": "t20505",
+      "axes": {
+        "n_tokens": 20505
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "20505 tokens (3 x 6835): last 128-token tile of 25"
+    },
+    {
+      "id": "t1069",
+      "axes": {
+        "n_tokens": 1069
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1069 tokens (1 x 1069): last 128-token tile of 45"
+    },
+    {
+      "id": "t16387",
+      "axes": {
+        "n_tokens": 16387
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16387 tokens (7 x 2341): 3 past a multiple of 4096; last 128-token tile of 3"
+    },
+    {
+      "id": "t1114",
+      "axes": {
+        "n_tokens": 1114
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1114 tokens (1 x 1114): last 128-token tile of 90"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "n_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "16384 tokens (2 x 8192): odd multiple of 16384"
+    },
+    {
+      "id": "t1919",
+      "axes": {
+        "n_tokens": 1919
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1919 tokens (1 x 1919): last 128-token tile of 127"
+    },
+    {
+      "id": "t2048",
+      "axes": {
+        "n_tokens": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "2048 tokens (1 x 2048): odd multiple of 2048"
+    },
+    {
+      "id": "t2051",
+      "axes": {
+        "n_tokens": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2051 tokens (1 x 2051): 3 past a multiple of 2048; last 128-token tile of 3"
+    },
+    {
+      "id": "t2079",
+      "axes": {
+        "n_tokens": 2079
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2079 tokens (1 x 2079): 31 past a multiple of 2048; last 128-token tile of 31"
+    },
+    {
+      "id": "t2094",
+      "axes": {
+        "n_tokens": 2094
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2094 tokens (1 x 2094): last 128-token tile of 46"
+    },
+    {
+      "id": "t2120_collapsed",
+      "axes": {
+        "n_tokens": 2120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2120 tokens (1 x 2120): a collapsed token stream; last 128-token tile of 72"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "n_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "4093 tokens (1 x 4093): the inventory point; last 128-token tile of 125"
+    },
+    {
+      "id": "t4097",
+      "axes": {
+        "n_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4097 tokens (1 x 4097): 1 past a multiple of 4096; last 128-token tile of 1"
+    },
+    {
+      "id": "t4101",
+      "axes": {
+        "n_tokens": 4101
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4101 tokens (1 x 4101): 5 past a multiple of 4096; last 128-token tile of 5"
+    },
+    {
+      "id": "t4128",
+      "axes": {
+        "n_tokens": 4128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4128 tokens (1 x 4128): last 128-token tile of 32; odd multiple of 32"
+    },
+    {
+      "id": "t4144",
+      "axes": {
+        "n_tokens": 4144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4144 tokens (1 x 4144): last 128-token tile of 48; odd multiple of 16"
+    },
+    {
+      "id": "t4160",
+      "axes": {
+        "n_tokens": 4160
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4160 tokens (1 x 4160): last 128-token tile of 64; odd multiple of 64"
+    },
+    {
+      "id": "t4178",
+      "axes": {
+        "n_tokens": 4178
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4178 tokens (1 x 4178): last 128-token tile of 82"
+    },
+    {
+      "id": "t4211",
+      "axes": {
+        "n_tokens": 4211
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4211 tokens (1 x 4211): last 128-token tile of 115"
+    },
+    {
+      "id": "t4224",
+      "axes": {
+        "n_tokens": 4224
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4224 tokens (1 x 4224): odd multiple of 128"
+    },
+    {
+      "id": "t4352",
+      "axes": {
+        "n_tokens": 4352
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4352 tokens (1 x 4352): odd multiple of 256"
+    },
+    {
+      "id": "t4608",
+      "axes": {
+        "n_tokens": 4608
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4608 tokens (1 x 4608): odd multiple of 512"
+    },
+    {
+      "id": "t5120",
+      "axes": {
+        "n_tokens": 5120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "5120 tokens (1 x 5120): odd multiple of 1024"
+    },
+    {
+      "id": "t6144",
+      "axes": {
+        "n_tokens": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6144 tokens (1 x 6144): odd multiple of 2048"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "n_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "8192 tokens (1 x 8192): odd multiple of 8192"
+    },
+    {
+      "id": "t8194",
+      "axes": {
+        "n_tokens": 8194
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8194 tokens (2 x 4097): 2 past a multiple of 4096; last 128-token tile of 2"
+    },
+    {
+      "id": "t8213",
+      "axes": {
+        "n_tokens": 8213
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8213 tokens (43 x 191): last 128-token tile of 21"
+    },
+    {
+      "id": "t8247",
+      "axes": {
+        "n_tokens": 8247
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8247 tokens (3 x 2749): last 128-token tile of 55"
+    },
+    {
+      "id": "t12288",
+      "axes": {
+        "n_tokens": 12288
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12288 tokens (2 x 6144): odd multiple of 4096"
+    },
+    {
+      "id": "t12358_repeated",
+      "axes": {
+        "n_tokens": 12358
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12358 tokens (2 x 6179): one repeated token id over 63/64 of the tokens; last 128-token tile of 70"
+    },
+    {
+      "id": "t16379_saturated",
+      "axes": {
+        "n_tokens": 16379
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16379 tokens (11 x 1489): saturated, exponential-tail, deep-tail and subnormal rows; last 128-token tile of 123"
+    }
+  ]
+}
