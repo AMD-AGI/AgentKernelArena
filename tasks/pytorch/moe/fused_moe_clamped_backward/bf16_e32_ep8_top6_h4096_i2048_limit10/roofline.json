@@ -1,0 +1,17 @@
+{
+ "schema": "roofline/1",
+ "version": "2026-12-26.1",
+ "arch": "gfx950",
+ "method": "analytical_model",
+ "cases": {
+  "t128": {"estimate_us": 466.6189, "bound_us": 369.0251, "data_dependent": true},
+  "t32768": {"estimate_us": 1684.4032, "bound_us": 1161.0052, "data_dependent": true},
+  "t16384": {"estimate_us": 1159.3835, "bound_us": 643.7288, "data_dependent": true},
+  "t12302_onrank": {"estimate_us": 4500.6933, "bound_us": 3936.6125, "data_dependent": true},
+  "t512": {"estimate_us": 497.7759, "bound_us": 394.7565, "data_dependent": true},
+  "t8192": {"estimate_us": 755.2608, "bound_us": 417.864, "data_dependent": true},
+  "t2053_onrank": {"estimate_us": 1253.9606, "bound_us": 656.9554, "data_dependent": true},
+  "t2048": {"estimate_us": 557.7414, "bound_us": 399.378, "data_dependent": true},
+  "t4093": {"estimate_us": 611.917, "bound_us": 405.531, "data_dependent": true}
+ }
+}

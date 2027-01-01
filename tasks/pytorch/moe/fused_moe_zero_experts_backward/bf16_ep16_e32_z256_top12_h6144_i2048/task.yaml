@@ -1,0 +1,117 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the experts of the LongCat-Flash MoE block (Transformers LongcatFlashExperts)
+  in bfloat16, for one rank of 16-way expert parallelism: 32 of the layer's 512 routed SwiGLU experts and the 256
+  zero-computation (identity) experts, with the rank's local routing. Each token keeps its 12 routing slots: ids 0 to
+  31 are the rank's routed experts, 32 to 287 the zero-computation experts, and 288 (num_experts + num_zero_experts)
+  marks a slot whose routed expert is on another rank, which is no pair of this rank. The forward is out[t] = sum over
+  the token's slots k of y * topk_weights[t, k] with e = topk_ids[t, k]: if e < 32, y = (silu(gate) * up) @ w2[e].T
+  with [gate | up] = hidden_states[t] @ w13[e].T (gate the first, up the second 2048 of the 4096 outputs; w13 is
+  gate_up_proj, w2 is down_proj); if 32 <= e < 288, y = hidden_states[t]; an off-rank slot adds nothing. The routing
+  weights are float32 and already include routed_scaling_factor 6. Given grad_out, the outputs are the gradients of
+  hidden_states, w13, w2 (bfloat16) and topk_weights (float32). For a routed pair, with a = silu(gate) * up and g =
+  grad_out[t] @ w2[e] * topk_weights[t, k]: grad_up = g * silu(gate), grad_gate = g * up * silu'(gate),
+  grad_hidden_states[t] += [grad_gate | grad_up] @ w13[e], grad_w13[e] += [grad_gate | grad_up]^T hidden_states[t],
+  grad_w2[e] += topk_weights[t, k] grad_out[t]^T a and grad_topk_weights[t, k] = grad_out[t] . (a @ w2[e].T). For a
+  zero-computation pair: grad_hidden_states[t] += topk_weights[t, k] grad_out[t] and grad_topk_weights[t, k] =
+  grad_out[t] . hidden_states[t]. Off-rank slots get a zero grad_topk_weights and routed experts without rows zero
+  weight gradients. The router decisions (topk_ids) are given; nothing the forward saved is.
+operator:
+  name: fused_moe_zero_experts_backward
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch the expert-parallel group shares (batch x sequence length).}
+    top_k: {kind: const, value: 12, description: "Experts selected per token, on any rank (moe_topk)."}
+    num_experts: {kind: const, value: 32, description: "Routed experts of the rank (n_routed_experts 512 over 16 expert-parallel ranks)."}
+    num_zero_experts: {kind: const, value: 256, description: "Zero-computation (identity) experts (zero_expert_num), ids num_experts to num_experts + 255."}
+    hidden_size: {kind: const, value: 6144, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 2048, description: Expert intermediate width (expert_ffn_hidden_size).}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, a common component, spike tokens
+      description: "Post-attention RMS-norm output: per-channel scales exp(0.25 z), unit mean square, plus a common component of norm 22 every token shares (in cases whose id ends in _collapsed also a shared component of norm 20); one spike token in 256 (at least one) holds 16 times the median channel scale in 4 shared channels."
+    w13:
+      kind: tensor
+      shape: [num_experts, gate_up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 0.02, 10 units per expert with gate rows 32x and up rows 1/32x, 20 with gate rows 5x and up rows 1/5x
+    w2:
+      kind: tensor
+      shape: [num_experts, hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 0.02, the 32x units' columns 1/32x (outside _tails)
+      description: "Down projections (down_proj): normal with std 0.02; the columns of the 10 units per expert whose gate rows in w13 are 32 times larger are 32 times smaller, except in cases whose id ends in _tails, which keep them at that scale."
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: "The router's softmax scores of each token's 12 chosen experts (routed on and off the rank, and zero-computation) times routed_scaling_factor 6, in float32, in the slot order of topk_ids."
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      empty_id: num_experts + num_zero_experts
+      distribution: {kind: generator}  # 0-31 the rank's routed experts, 32-287 zero-computation experts, 288 off-rank
+      description: "Local routing of LongcatFlashTopkRouter over all 768 experts (the 12 best biased softmax scores of 512 routed and 256 zero-computation experts; the rank holds routed experts 0-31): a token's ids other than 288 are distinct, listed in a random order per token. Up to four of the rank's experts keep only pairs of weight 0.1 or more and the last 32 tokens' pairs, their row counts 1, 3, 31 and 255 modulo 256, or modulo 128 or 64 where fewer pairs exist (an expert with too few for 64 rows is left as drawn). Some tokens are routed with experts left out, by position: of the last 32 tokens, counted back from the last (j = 0, 1, ...), j = 0 mod 4 with every routed slot on the rank, j = 1 mod 4 as drawn, j = 2 mod 4 with 12 zero-computation slots, j = 3 mod 4 with 12 routed slots on the rank; of the earlier tokens, t = 21 mod 64 with 12 zero-computation slots and t = 45 mod 64 with no zero-computation slot. The case-id suffix sets the router: _onrank (every routed slot on the rank, except those of the tokens t = 45 mod 64), _dense (12 routed slots on the rank for every token but the last 32 tokens' j = 0 and 2 mod 4 ones; the tokens t = 21 and 45 mod 64 routed like the others), _collapsed (4 of the rank's experts in nearly every token's top 12), _sparse (7 dead experts on the rank); other cases, and cases added without a suffix, the default router."
+    grad_out:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: RMS 2^-20 or 2^-8 (per draw), per-token scales
+      description: "Gradient of the layer's output: RMS 2^-20 (a token-mean loss) or, with probability one half per draw, 2^-8 (a token-sum loss), rows scaled by exp(0.5 z); in cases whose id contains _hardtail the last 256 tokens' rows are then 16 times larger, and in cases whose id ends in _tailexperts the rows of tokens with a pair on a tail expert. Cases whose id ends in _masked have the rows of the last floor(T / 32) of the T tokens (at least 16) and of floor(T / 64) (at least 8) of the earlier tokens, drawn among those with a routed slot on the rank that are not spike tokens, exactly zero (right-padded tokens, and loss-masked ones at the last MoE layer)."
+  outputs:
+    grad_hidden_states: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+    grad_w13: {shape: [num_experts, gate_up_size, hidden_size], dtype: bfloat16}
+    grad_w2: {shape: [num_experts, hidden_size, intermediate_size], dtype: bfloat16}
+    grad_topk_weights: {shape: [num_tokens, top_k], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/longcat_flash/modeling_longcat_flash.py
+    license: Apache-2.0
+    modifications: >-
+      The backward that autograd takes through LongcatFlashExperts.forward (lines 180-204; the class at 158-204), the
+      eager per-expert loop the Census inventory recorded for LongcatFlashMoE (lines 208-226), taking the rank's routed
+      experts' weights as arguments (gate_up_proj without the zero-computation experts' slots, which forward never
+      reads) and the float32 routing weights the router hands (line 149). Slots with the off-rank id belong to no
+      expert of the rank: they add nothing and get zero gradients. Nothing the forward saved is given, so the forward
+      is recomputed and its backward written out node by node with autograd's dtypes and rounding points: each pair's
+      row receives its token's grad_out in float32 (index_add_ and the cast to bfloat16); the routing weight's gradient
+      is the float32 product with the row (the down product's bfloat16 output, or the hidden state for a
+      zero-computation expert) summed over the hidden dimension, and the row's gradient that product with the routing
+      weight, rounded to bfloat16; the products' input gradients are bfloat16 matrix products and their weight
+      gradients one product per expert, rounded once to bfloat16; SiLU-and-mul's backward is taken by
+      torch.autograd.grad; the per-expert gradients of hidden_states[token_idx] are added in bfloat16 in the order
+      autograd runs the experts' backward, decreasing expert id. The loop synchronizes with the host (nonzero, .item(),
+      torch.where per expert), so it is replaced by fixed-shape operations with the same rounding points: the routed
+      experts' (token, expert) pairs are sorted by expert and gathered into blocks of a power-of-two size chosen from
+      the slot count, each expert's rows padded to whole blocks, and each product is a torch.bmm of the blocks against
+      their experts' gathered weights; the number of blocks is the most any routing needs (every slot of every token
+      on one of the rank's routed experts), padding rows get a zero routing weight, and the blocks run 16 at a time. A
+      weight gradient is one float32 torch.bmm per block, added into a float32 accumulator per expert one block at a
+      time and rounded once to bfloat16. Each token's 12 row gradients are added in bfloat16 in decreasing id into the
+      preallocated output, 2048 tokens at a time.
+compare:
+  grad_hidden_states: {bound: baseline_relative, k: 4, max_violation_fraction: 0.01}
+  grad_w13: {bound: sqnr, min_db: 42.5}
+  grad_w2: {bound: sqnr, min_db: 43.5}
+  grad_topk_weights: {bound: sqnr, min_db: 45}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

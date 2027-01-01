@@ -1,0 +1,118 @@
+schema_version: 3
+description: >-
+  Routed experts of the DeepSeek-V4-Pro MoE block (Transformers DeepseekV4Experts) in a training forward, bfloat16,
+  with the clamped SwiGLU, for one rank of 4-way expert parallelism: 96 of the layer's 384 experts, with the rank's
+  local routing. Each token keeps its 6 routing slots; a slot whose expert is on the rank has its id (0 to 95), and a
+  slot routed to another rank has the off-rank id 96 (num_experts, the empty_id of topk_ids) and is no pair of this
+  rank: its weight, finite as every router weight is, adds nothing. For each token t and each on-rank slot k, e =
+  topk_ids[t, k]: [gate | up] = hidden_states[t] @ w13[e].T (gate the first, up the second 3072 of the 6144 outputs;
+  w13 is gate_up_proj); gate = min(gate, 10), up = clamp(up, -10, 10) (swiglu_limit 10); a = silu(gate) * up; y = (a @
+  w2[e].T) * topk_weights[t, k] (w2 is down_proj); out[t] = sum over the token's on-rank slots of y, rounded to
+  bfloat16 (zero for a token without one). The router decisions (topk_ids, topk_weights, the weights already
+  multiplied by routed_scaling_factor 2.5) are given.
+operator:
+  name: fused_moe_clamped
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch the expert-parallel group shares (batch x sequence length).}
+    top_k: {kind: const, value: 6, description: "Experts selected per token, on any rank (num_experts_per_tok)."}
+    num_experts: {kind: const, value: 96, description: "Routed experts of the rank (n_routed_experts 384 over 4 expert-parallel ranks), also the off-rank id."}
+    hidden_size: {kind: const, value: 7168, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 3072, description: Expert intermediate width (moe_intermediate_size).}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): unit mean square, per-channel scales exp(0.5 z), 4 outlier channels
+        at 16 times the median scale, a common component of norm 24, and one massive-activation token in 1024 holding
+        +-84.7 in one channel.
+    w13:
+      kind: tensor
+      shape: [num_experts, gate_up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        gate_up_proj, gate rows first: normal with std 0.02; per expert 32 units with gate and up rows 4.5 times
+        larger, 8 with gate rows and 8 with up rows 24 times larger, one unit holding +-4 in the massive channel, and 8
+        dead units whose gate rows read the common component with weight -30/24 and up rows with 16/24.
+    w2:
+      kind: tensor
+      shape: [num_experts, hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        down_proj: normal with std 0.02; the columns of the 4.5x, 24x and massive-channel units 8 times smaller, the
+        dead units' columns positive (0.02 exp(0.25 z)). Structure keyed on the case id's suffix: _hardtail, the tail
+        experts' w2 8 times larger.
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        The router's sqrt-softplus scores of each token's 6 experts (on and off the rank) renormalized to sum to one
+        and multiplied by routed_scaling_factor 2.5, in float32.
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      empty_id: num_experts
+      distribution: {kind: generator}
+      description: >-
+        DeepseekV4TopKRouter's top 6 of all 384 experts in float64, in descending order of the biased score, as the
+        rank's local ids: 0 to 95 for the rank's experts (distinct within a token), 96 for a slot routed to another
+        rank. The last 4 tokens always have a slot on the rank. Up to four of the rank's experts hold only pairs of
+        weight 0.5 or more, their row counts 1, 3 and 31 past a multiple of 256 and one short of one (or of 128 or 64
+        where fewer pairs exist). Structure keyed on the case id's suffix: _collapsed, 4 of the rank's experts in
+        nearly every token's top 6; _peaked, router logits of std 7 about a mean of -20 instead of 4 about -10;
+        _sparse, 16 of the rank's experts never chosen (its first 4, its last 4 and a run of 8 consecutive experts
+        between); _onrank, every slot of every token on the rank.
+  outputs:
+    out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path:
+      - src/transformers/integrations/moe.py
+      - src/transformers/models/deepseek_v4/modeling_deepseek_v4.py
+    license: Apache-2.0
+    modifications: >-
+      grouped_mm_experts_forward (src/transformers/integrations/moe.py lines 424-537), the experts implementation
+      Transformers selects by default for DeepseekV4Experts, with _grouped_linear (386-421), specialized to
+      DeepseekV4Experts (src/transformers/models/deepseek_v4/modeling_deepseek_v4.py lines 1036-1074: gate and up
+      concatenated, not transposed, no bias, no post-expert norm) with its _apply_gate (lines 1067-1074: the gate
+      clamped from above and up from both sides at swiglu_limit 10, then SiLU and the product) copied, at the per-rank
+      expert count of 4-way expert parallelism, taking the weights as arguments. Off-rank slots (id num_experts) are
+      handled as upstream's expert-parallel path does (sorted after every expert's rows, left out of the per-expert
+      counts, a zero row); instead of masking their rows, the port never computes them and reads a zero row for
+      them. torch._grouped_mm is replaced by a fixed-shape equivalent, because on ROCm it copies its offsets to the
+      host and cannot be captured in a CUDA graph: the sorted rows are gathered into blocks of a power-of-two size
+      chosen from the slot count, each expert's rows padded to whole blocks, and each grouped product is a torch.bmm
+      of the blocks against their experts' gathered weights; the number of blocks is the most any routing needs
+      (every slot on the rank). The blocks run a fixed number at a time (both products and the gate for each group
+      of blocks, the down product written into one buffer of all blocks), and the routing weights multiply the rows
+      after they are restored to token order (the same products), a fixed number of tokens at a time, so the
+      gathered weights and float32 rows stay a few GB. The routing weights are float32, the operator's interface (the
+      bfloat16 model's router hands bfloat16 weights, with which upstream rounds each weighted row to bfloat16 before
+      the float32 sum), so the weighted rows are float32 products. The sum over the top-k rows is written into the
+      preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 1.0e-5}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
