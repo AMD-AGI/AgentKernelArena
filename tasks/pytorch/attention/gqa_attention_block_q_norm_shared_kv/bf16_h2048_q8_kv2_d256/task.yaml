@@ -1,0 +1,103 @@
+schema_version: 3
+description: >-
+  Forward of a Gemma 3n E4B full-attention block in a layer that reuses an earlier layer's keys and values (Transformers
+  Gemma3nTextAttention in a full_attention layer with kv_sharing_modes "reuse", training: no cache, no padding, dropout
+  0) in bfloat16, per sequence of seq_len tokens. q = hidden_states @ q_proj_weight^T (8 heads of 256); every q head is
+  RMS-normalized over its 256 channels, x * (mean(x^2) + 1e-6)^-0.5, times q_norm_weight; then the rotary embedding of
+  q, x * cos + rotate_half(x) * sin, where rotate_half(x) = [-x[128:], x[:128]], with the model's tables (positions 0 ..
+  seq_len - 1, theta 1e6; the two halves of each row are equal); for query head h, softmax attention with scale 1 (no
+  1/sqrt(d)) over the given key_states and value_states [batch, 2, seq_len, 256] of key/value head h // 4 at positions 0
+  .. p of a query at position p (causal); out = attention @ o_proj_weight^T, bfloat16 [batch, seq_len, 2048].
+operator: {name: gqa_attention_block_q_norm_shared_kv, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 8, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 2048, description: Model width.}
+    num_attention_heads: {kind: const, value: 8, description: Query heads.}
+    num_key_value_heads: {kind: const, value: 2, description: Key/value heads of the stored keys and values (4 query heads read each).}
+    head_dim: {kind: const, value: 256, description: Channels per head.}
+  derived_axes:
+    q_size: num_attention_heads * head_dim
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's full-attention rotary cosine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's full-attention rotary sine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    key_states:
+      kind: tensor
+      shape: [batch, num_key_value_heads, seq_len, head_dim]
+      dtype: bfloat16
+      description: The normalized, rotated keys the storing full-attention layer computed (shared_kv_states["full_attention"]).
+      distribution: {kind: generator}
+    value_states:
+      kind: tensor
+      shape: [batch, num_key_value_heads, seq_len, head_dim]
+      dtype: bfloat16
+      description: The normalized values the storing full-attention layer computed (shared_kv_states["full_attention"]).
+      distribution: {kind: generator}
+    q_proj_weight:
+      kind: tensor
+      shape: [q_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_weight:
+      kind: tensor
+      shape: [hidden_size, q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    q_norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        The query norm's weight. The task's domain is the inputs the generator draws (README.md, Inputs), where attention
+        stays moderate: no logit, and no row's sum of exp(logit) over up to 8192 keys, leaves float32's range.
+      distribution: {kind: generator}
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma3n/modeling_gemma3n.py
+    license: Apache-2.0
+    modifications: >-
+      Gemma3nTextAttention.forward (lines 1200-1257) in a full_attention layer that reuses stored keys and values
+      (kv_sharing_modes "reuse") on its training path (no cache, no padding, dropout 0, the default "sdpa" attention
+      implementation) as a function of the input, the rotary tables, the stored keys and values and the module's
+      parameters, with the Gemma 3n E4B configuration as constants, and the helpers it calls: Gemma3nRMSNorm._norm and
+      forward (lines 139-142 and 144-148 of the class at lines 130-148) as a function, rotate_half (1087-1091),
+      apply_rotary_pos_emb (1140-1159), and sdpa_attention_forward of src/transformers/integrations/sdpa_attention.py
+      (lines 94-197) on its path for this call, with use_gqa_in_sdpa (42-51; the unreached NPU, XPU, MPS, pack_gqa,
+      repeat_kv, position-bias and cache branches dropped). The keys and values the module reads from
+      shared_kv_states["full_attention"] are inputs. The attention mask Gemma3nTextModel passes to full-attention
+      layers, create_causal_mask for "sdpa" without padding (src/transformers/masking_utils.py, lines 893-1019, with
+      _ignore_causal_mask_sdpa, lines 252-302), is None, so SDPA's is_causal applies with GQA inside SDPA. nn.Linear
+      calls are F.linear; the [seq_len, 256] tables get the leading batch axis of 1 that Gemma3nTextModel passes. run()
+      writes the result into the preallocated output.
+compare:
+  out: {bound: tolerance, atol: 0.042, rtol: 0.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

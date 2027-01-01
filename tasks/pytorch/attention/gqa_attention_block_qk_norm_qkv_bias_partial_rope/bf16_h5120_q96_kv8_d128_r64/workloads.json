@@ -1,0 +1,541 @@
+{
+  "description": "Training micro-batches of GLM-4.7 through its attention layer: batch 1-4 sequences of 1-8192 tokens, at most 32768 tokens. Eight performance cases run from 128 to 32768 tokens.",
+  "cases": [
+    {
+      "id": "b4_s8192",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "32768 tokens (4 x 8192): token count 0 modulo 32; 0 modulo 4 in [16384, 32768]; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements; both axes at their maximum"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "one sequence of 128 tokens: token count 0 modulo 32; 0 modulo 4 in [128, 256); training sample, the shortest training sequence"
+    },
+    {
+      "id": "b4_s8191",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32764 tokens (4 x 8191): a last 64-row tile of 63, 128-row tile of 127, 256-row tile of 255; token count 28 modulo 32; 0 modulo 4 in [16384, 32768]; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b4_s1",
+      "axes": {
+        "batch": 4,
+        "seq_len": 1
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4 tokens (4 x 1): one query per sequence; token count 4 modulo 32"
+    },
+    {
+      "id": "b4_s7939",
+      "axes": {
+        "batch": 4,
+        "seq_len": 7939
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "31756 tokens (4 x 7939): a last 64-row tile of 3, 128-row tile of 3, 256-row tile of 3; token count 12 modulo 32; 0 modulo 4 in [16384, 32768]; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b1_s1",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "a single token: one query per sequence; token count 1 modulo 32"
+    },
+    {
+      "id": "b2_s8192",
+      "axes": {
+        "batch": 2,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "16384 tokens (2 x 8192): token count 0 modulo 32; 0 modulo 4 in [16384, 32768]; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b1_s7",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 7 tokens: a short query run per sequence; token count 7 modulo 32"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "one sequence of 8192 tokens: token count 0 modulo 32; 0 modulo 4 in [8192, 16384); a sequence's [96, seq_len, seq_len] logits pass 2^31 elements; the longest training sequence"
+    },
+    {
+      "id": "b4_s4",
+      "axes": {
+        "batch": 4,
+        "seq_len": 4
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16 tokens (4 x 4): a short query run per sequence; token count 16 modulo 32"
+    },
+    {
+      "id": "b1_s8191",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 8191 tokens: a last 64-row tile of 63, 128-row tile of 127, 256-row tile of 255; token count 31 modulo 32; 3 modulo 4 in [4096, 8192); a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b4_s128",
+      "axes": {
+        "batch": 4,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "512 tokens (4 x 128): token count 0 modulo 32; 0 modulo 4 in [512, 1024)"
+    },
+    {
+      "id": "b3_s7169",
+      "axes": {
+        "batch": 3,
+        "seq_len": 7169
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "21507 tokens (3 x 7169): sequences 1 past a multiple of 512, 1024; a last 64-row tile of 1, 128-row tile of 1, 256-row tile of 1; token count 3 modulo 32; 3 modulo 4 in [16384, 32768]; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b1_s141",
+      "axes": {
+        "batch": 1,
+        "seq_len": 141
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 141 tokens: a last 64-row tile of 13, 128-row tile of 13; token count 13 modulo 32; 1 modulo 4 in [128, 256)"
+    },
+    {
+      "id": "b1_s2048",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "one sequence of 2048 tokens: token count 0 modulo 32; 0 modulo 4 in [2048, 4096)"
+    },
+    {
+      "id": "b1_s4093",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "one sequence of 4093 tokens: the Census v2 training inventory point (batch 1, 4093 tokens); token count 29 modulo 32; 1 modulo 4 in [2048, 4096)"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "8192 tokens (4 x 2048): token count 0 modulo 32; 0 modulo 4 in [8192, 16384)"
+    },
+    {
+      "id": "b1_s4097",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 4097 tokens: sequences 1 past a multiple of 512, 1024, 2048, 4096; a last 64-row tile of 1, 128-row tile of 1, 256-row tile of 1; token count 1 modulo 32; 1 modulo 4 in [4096, 8192)"
+    },
+    {
+      "id": "b1_s6145",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 6145 tokens: sequences 1 past a multiple of 512, 1024, 2048; a last 64-row tile of 1, 128-row tile of 1, 256-row tile of 1; token count 1 modulo 32; 1 modulo 4 in [4096, 8192); a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b4_s4098",
+      "axes": {
+        "batch": 4,
+        "seq_len": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16392 tokens (4 x 4098): sequences 2 past a multiple of 512, 1024, 2048, 4096; a last 64-row tile of 2, 128-row tile of 2, 256-row tile of 2; token count 8 modulo 32; 0 modulo 4 in [16384, 32768]"
+    },
+    {
+      "id": "b3_s4099",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12297 tokens (3 x 4099): sequences 3 past a multiple of 512, 1024, 2048, 4096; a last 64-row tile of 3, 128-row tile of 3, 256-row tile of 3; token count 9 modulo 32; 1 modulo 4 in [8192, 16384)"
+    },
+    {
+      "id": "b1_s6146",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 6146 tokens: sequences 2 past a multiple of 512, 1024, 2048; a last 64-row tile of 2, 128-row tile of 2, 256-row tile of 2; token count 2 modulo 32; 2 modulo 4 in [4096, 8192); a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b2_s6147",
+      "axes": {
+        "batch": 2,
+        "seq_len": 6147
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12294 tokens (2 x 6147): sequences 3 past a multiple of 512, 1024, 2048; a last 64-row tile of 3, 128-row tile of 3, 256-row tile of 3; token count 6 modulo 32; 2 modulo 4 in [8192, 16384); a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b1_s513",
+      "axes": {
+        "batch": 1,
+        "seq_len": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 513 tokens: sequences 1 past a multiple of 512; a last 64-row tile of 1, 128-row tile of 1, 256-row tile of 1; token count 1 modulo 32; 1 modulo 4 in [512, 1024)"
+    },
+    {
+      "id": "b2_s515",
+      "axes": {
+        "batch": 2,
+        "seq_len": 515
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1030 tokens (2 x 515): sequences 3 past a multiple of 512; a last 64-row tile of 3, 128-row tile of 3, 256-row tile of 3; token count 6 modulo 32; 2 modulo 4 in [1024, 2048)"
+    },
+    {
+      "id": "b1_s2051",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 2051 tokens: sequences 3 past a multiple of 512, 1024, 2048; a last 64-row tile of 3, 128-row tile of 3, 256-row tile of 3; token count 3 modulo 32; 3 modulo 4 in [2048, 4096)"
+    },
+    {
+      "id": "b3_s5193",
+      "axes": {
+        "batch": 3,
+        "seq_len": 5193
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "15579 tokens (3 x 5193): a last 64-row tile of 9, 128-row tile of 73, 256-row tile of 73; token count 27 modulo 32; 3 modulo 4 in [8192, 16384); a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b4_s4656",
+      "axes": {
+        "batch": 4,
+        "seq_len": 4656
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "18624 tokens (4 x 4656): token count 0 modulo 32; 0 modulo 4 in [16384, 32768]; an odd multiple of 64"
+    },
+    {
+      "id": "b4_s504",
+      "axes": {
+        "batch": 4,
+        "seq_len": 504
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2016 tokens (4 x 504): token count 0 modulo 32; 0 modulo 4 in [1024, 2048); an odd multiple of 32"
+    },
+    {
+      "id": "b2_s511",
+      "axes": {
+        "batch": 2,
+        "seq_len": 511
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1022 tokens (2 x 511): a last 64-row tile of 63, 128-row tile of 127, 256-row tile of 255; token count 30 modulo 32; 2 modulo 4 in [512, 1024)"
+    },
+    {
+      "id": "b3_s78",
+      "axes": {
+        "batch": 3,
+        "seq_len": 78
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "234 tokens (3 x 78): a last 64-row tile of 14; token count 10 modulo 32; 2 modulo 4 in [128, 256)"
+    },
+    {
+      "id": "b4_s5120",
+      "axes": {
+        "batch": 4,
+        "seq_len": 5120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "20480 tokens (4 x 5120): token count 0 modulo 32; 0 modulo 4 in [16384, 32768]; an odd multiple of 4096; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b1_s378",
+      "axes": {
+        "batch": 1,
+        "seq_len": 378
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 378 tokens: token count 26 modulo 32; 2 modulo 4 in [256, 512)"
+    },
+    {
+      "id": "b3_s121",
+      "axes": {
+        "batch": 3,
+        "seq_len": 121
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "363 tokens (3 x 121): token count 11 modulo 32; 3 modulo 4 in [256, 512)"
+    },
+    {
+      "id": "b1_s197",
+      "axes": {
+        "batch": 1,
+        "seq_len": 197
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 197 tokens: a last 64-row tile of 5, 128-row tile of 69; token count 5 modulo 32; 1 modulo 4 in [128, 256)"
+    },
+    {
+      "id": "b1_s1363",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1363
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 1363 tokens: a last 64-row tile of 19, 128-row tile of 83, 256-row tile of 83; token count 19 modulo 32; 3 modulo 4 in [1024, 2048)"
+    },
+    {
+      "id": "b4_s102",
+      "axes": {
+        "batch": 4,
+        "seq_len": 102
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "408 tokens (4 x 102): token count 24 modulo 32; 0 modulo 4 in [256, 512)"
+    },
+    {
+      "id": "b4_s3008",
+      "axes": {
+        "batch": 4,
+        "seq_len": 3008
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12032 tokens (4 x 3008): token count 0 modulo 32; 0 modulo 4 in [8192, 16384); an odd multiple of 256"
+    },
+    {
+      "id": "b2_s1035",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1035
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2070 tokens (2 x 1035): a last 64-row tile of 11, 128-row tile of 11, 256-row tile of 11; token count 22 modulo 32; 2 modulo 4 in [2048, 4096)"
+    },
+    {
+      "id": "b1_s1329",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1329
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 1329 tokens: token count 17 modulo 32; 1 modulo 4 in [1024, 2048)"
+    },
+    {
+      "id": "b1_s215",
+      "axes": {
+        "batch": 1,
+        "seq_len": 215
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 215 tokens: a last 64-row tile of 23, 128-row tile of 87; token count 23 modulo 32; 3 modulo 4 in [128, 256)"
+    },
+    {
+      "id": "b1_s8174",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8174
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one sequence of 8174 tokens: token count 14 modulo 32; 2 modulo 4 in [4096, 8192); a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b3_s5798",
+      "axes": {
+        "batch": 3,
+        "seq_len": 5798
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "17394 tokens (3 x 5798): token count 18 modulo 32; 2 modulo 4 in [16384, 32768]; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b3_s6599",
+      "axes": {
+        "batch": 3,
+        "seq_len": 6599
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "19797 tokens (3 x 6599): a last 64-row tile of 7, 128-row tile of 71, 256-row tile of 199; token count 21 modulo 32; 1 modulo 4 in [16384, 32768]; a sequence's [96, seq_len, seq_len] logits pass 2^31 elements"
+    },
+    {
+      "id": "b2_s3584",
+      "axes": {
+        "batch": 2,
+        "seq_len": 3584
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "7168 tokens (2 x 3584): token count 0 modulo 32; 0 modulo 4 in [4096, 8192); an odd multiple of 1024"
+    },
+    {
+      "id": "b3_s325",
+      "axes": {
+        "batch": 3,
+        "seq_len": 325
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "975 tokens (3 x 325): a last 64-row tile of 5, 128-row tile of 69, 256-row tile of 69; token count 15 modulo 32; 3 modulo 4 in [512, 1024)"
+    },
+    {
+      "id": "b3_s3548",
+      "axes": {
+        "batch": 3,
+        "seq_len": 3548
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "10644 tokens (3 x 3548): a last 64-row tile of 28, 128-row tile of 92, 256-row tile of 220; token count 20 modulo 32; 0 modulo 4 in [8192, 16384)"
+    },
+    {
+      "id": "b3_s147",
+      "axes": {
+        "batch": 3,
+        "seq_len": 147
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "441 tokens (3 x 147): a last 64-row tile of 19, 128-row tile of 19; token count 25 modulo 32; 1 modulo 4 in [256, 512)"
+    }
+  ]
+}

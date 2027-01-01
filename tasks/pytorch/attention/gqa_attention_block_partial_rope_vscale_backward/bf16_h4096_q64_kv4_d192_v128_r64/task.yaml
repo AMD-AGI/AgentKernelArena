@@ -1,0 +1,134 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of a MiMo-V2-Flash full-attention block (Transformers MiMoV2FlashAttention in a
+  full_attention layer, training: no cache, no padding, dropout 0) in bfloat16, per sequence of seq_len tokens. The
+  forward: q = hidden_states @ q_proj_weight^T (64 heads of 192), k = hidden_states @ k_proj_weight^T (4 heads of 192)
+  and v = (hidden_states @ v_proj_weight^T) * 0.707 (4 heads of 128), no biases; the rotary embedding of the first 64
+  channels of every q and k head, x[:32] * cos[:32] - x[32:64] * sin[:32] and x[32:64] * cos[32:] + x[:32] * sin[32:]
+  (positions 0 .. seq_len - 1), channels 64-191 unchanged; for query head h, causal softmax attention with scale
+  192^-0.5 over the keys of key/value head h // 16 at positions 0 .. p of a query at position p (no window, no sinks);
+  out = attention (64 heads of 128) @ o_proj_weight^T [batch, seq_len, 4096]. Given grad_out [batch, seq_len, 4096],
+  the outputs are the gradients of out . grad_out with respect to hidden_states and the four projection weights, each
+  bfloat16 in its tensor's shape (the rotary tables get none). Nothing the forward saved is given: an implementation
+  recomputes what it needs.
+operator: {name: gqa_attention_block_partial_rope_vscale_backward, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 8, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 4096, description: Model width.}
+    num_attention_heads: {kind: const, value: 64, description: Query heads.}
+    num_key_value_heads: {kind: const, value: 4, description: Key/value heads (16 query heads read each).}
+    head_dim: {kind: const, value: 192, description: Query and key channels per head.}
+    v_head_dim: {kind: const, value: 128, description: Value channels per head.}
+    rotary_dim: {kind: const, value: 64, description: 'Leading channels of a query or key head that the rotary embedding rotates.'}
+  derived_axes:
+    q_size: num_attention_heads * head_dim
+    k_size: num_key_value_heads * head_dim
+    v_size: num_key_value_heads * v_head_dim
+    o_size: num_attention_heads * v_head_dim
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, rotary_dim]
+      dtype: bfloat16
+      description: >-
+        The model's rotary cosine table for full-attention layers (theta 5000000) at positions 0 .. seq_len - 1,
+        [cos(p * inv_freq), cos(p * inv_freq)], shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, rotary_dim]
+      dtype: bfloat16
+      description: >-
+        The model's rotary sine table for full-attention layers (theta 5000000) at positions 0 .. seq_len - 1,
+        [sin(p * inv_freq), sin(p * inv_freq)], shared by the batch.
+      distribution: {kind: generator}
+    q_proj_weight:
+      kind: tensor
+      shape: [q_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_weight:
+      kind: tensor
+      shape: [k_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_weight:
+      kind: tensor
+      shape: [v_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_weight:
+      kind: tensor
+      shape: [hidden_size, o_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    grad_out:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: >-
+        Gradient of the loss with respect to the block's output: normal with standard deviation 2^-20, drawn first,
+        except that the batch's last 16 tokens' rows are f times larger, f the largest power of two with f^2 <= max(1,
+        batch * seq_len / 16). After every other input a fair coin multiplies it by 2^12 (a token-sum loss), and a
+        random 1/64 of the tokens (none among a sequence's last 32, no marker or spike token) get zero rows.
+      distribution: {kind: generator}
+  outputs:
+    grad_hidden_states: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+    grad_q_proj_weight: {shape: [q_size, hidden_size], dtype: bfloat16}
+    grad_k_proj_weight: {shape: [k_size, hidden_size], dtype: bfloat16}
+    grad_v_proj_weight: {shape: [v_size, hidden_size], dtype: bfloat16}
+    grad_o_proj_weight: {shape: [hidden_size, o_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/mimo_v2_flash/modeling_mimo_v2_flash.py
+    license: Apache-2.0
+    modifications: >-
+      MiMoV2FlashAttention.forward (lines 363-406 with its decorator; the class at 334-406) in a full_attention layer on
+      its training path (no cache, no padding, dropout 0, the model's default "eager" attention implementation:
+      MiMoV2FlashPreTrainedModel supports neither "sdpa" nor "flex_attention") as a function of the input, the rotary
+      tables and the module's parameters, with the MiMo-V2-Flash full-attention configuration as constants, and the
+      helpers it calls: rotate_half (lines 245-249), apply_rotary_pos_emb (252-285), repeat_kv (288-297) and
+      eager_attention_forward (300-331; dropout with p 0, the identity, dropped; the sink branches, which a
+      full-attention layer skips, left out). The attention mask MiMoV2FlashModel passes to full-attention layers is
+      built in run() as create_causal_mask builds it for the eager implementation without padding (eager_mask of
+      src/transformers/masking_utils.py, lines 552-618, over causal_mask_function, lines 74-78): 0 where a key is
+      visible, the bfloat16 minimum elsewhere, [1, 1, seq_len, seq_len] broadcast over the batch. run() takes the
+      backward with torch.autograd.grad and writes the five gradients into the preallocated outputs. To bound memory,
+      the attention runs on groups of sequences, or on blocks of queries of one sequence, whose logits hold at most 2^30
+      elements, with several sequences only when seq_len is a multiple of 64 (batched bfloat16 products of the logits'
+      shape over 128 or more batch entries intermittently return wrong values at other lengths in the scoring image;
+      every query row still spans all keys of its sequence), and each chunk's forward is differentiated right after it
+      runs; the chunks' key and value gradients add up in float32 and are rounded to bfloat16 once, where upstream
+      rounds each once from one product (the same values when a chunk holds whole sequences). The output projection's
+      input gradient, grad_out @ o_proj_weight, is computed before the attention runs, as F.linear's backward computes
+      it; its weight gradient is written out as autograd computes it through F.linear (grad_out^T times the attention
+      output over the flattened tokens), without the projection's forward output; the gradients of the q/k/v
+      projections, the value scale and the rotary embedding are taken with torch.autograd.grad through the ported code.
+      nn.Linear calls are F.linear; the [seq_len, 64] tables get the leading batch axis of 1 that MiMoV2FlashModel
+      passes.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 30.6}
+  grad_q_proj_weight: {bound: sqnr, min_db: 29.9}
+  grad_k_proj_weight: {bound: sqnr, min_db: 30}
+  grad_v_proj_weight: {bound: sqnr, min_db: 34.4}
+  grad_o_proj_weight: {bound: sqnr, min_db: 33.7}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
