@@ -1,0 +1,116 @@
+schema_version: 3
+description: >-
+  Forward of a Gemma 4 12B sliding-window attention block (Transformers Gemma4UnifiedTextAttention in a
+  sliding_attention layer, training: no cache, no padding, dropout 0) in bfloat16, per sequence of seq_len tokens. q =
+  hidden_states @ q_proj_weight^T (16 heads of 256), k = hidden_states @ k_proj_weight^T and v = hidden_states @
+  v_proj_weight^T (8 heads of 256); every q, k and v head is RMS-normalized over its 256 channels, x * (mean(x^2) +
+  1e-6)^-0.5, then q times q_norm_weight and k times k_norm_weight (v has no weight); then the rotary embedding of q and
+  k, x * cos + rotate_half(x) * sin, where rotate_half(x) = [-x[128:], x[:128]], with the model's tables (positions 0 ..
+  seq_len - 1, theta 1e4; the two halves of each row are equal); for query head h, softmax attention with scale 1 (no
+  1/sqrt(d)) over the keys of key/value head h // 2 at positions p - 1023 .. p of a query at position p (a sliding
+  window of 1024 keys, causal); out = attention @ o_proj_weight^T, bfloat16 [batch, seq_len, 3840].
+operator: {name: gqa_attention_block_qkv_norm, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 8, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 3840, description: Model width.}
+    num_attention_heads: {kind: const, value: 16, description: Query heads.}
+    num_key_value_heads: {kind: const, value: 8, description: Key/value heads (2 query heads read each).}
+    head_dim: {kind: const, value: 256, description: Channels per head.}
+    sliding_window: {kind: const, value: 1024, description: 'Keys a query attends, its own position included.'}
+  derived_axes:
+    q_size: num_attention_heads * head_dim
+    kv_size: num_key_value_heads * head_dim
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: >-
+        The input RMS norm's output, with a component along a direction u shared by every token, which the edge heads'
+        rotary pairs read. In a case whose ID ends in _edgekeysall (keyed on that suffix; cases added later do not
+        carry it) the tokens at positions 1023 and 0 modulo 1024 of sequences 0, 3, 6, ..., at 1022 and 1023 of
+        sequences 1, 4, 7, ... and at 0 and 1 of sequences 2, 5, 8, ... carry 2.5 times that component (see README).
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's sliding-attention rotary cosine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, head_dim]
+      dtype: bfloat16
+      description: The model's sliding-attention rotary sine table at positions 0 .. seq_len - 1 (equal halves), shared by the batch.
+      distribution: {kind: generator}
+    q_proj_weight:
+      kind: tensor
+      shape: [q_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    v_proj_weight:
+      kind: tensor
+      shape: [kv_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    o_proj_weight:
+      kind: tensor
+      shape: [hidden_size, q_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    q_norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    k_norm_weight:
+      kind: tensor
+      shape: [head_dim]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma4_unified/modeling_gemma4_unified.py
+    license: Apache-2.0
+    modifications: >-
+      Gemma4UnifiedTextAttention.forward (lines 380-440 without its decorator at 379; the class at 330-440) in a
+      sliding_attention layer on its training path (no cache, no padding, dropout 0, no shared key/value states, the
+      default "sdpa" attention implementation) as a function of the input, the rotary tables and the module's
+      parameters, with the Gemma 4 12B configuration as constants, and the helpers it calls:
+      Gemma4UnifiedRMSNorm.forward (lines 177-181) with its _norm (172-175) as a function (without its weight for
+      v_norm), rotate_half (255-259), apply_rotary_pos_emb (262-281), and sdpa_attention_forward of
+      src/transformers/integrations/sdpa_attention.py (lines 94-197) on its path for this call, with repeat_kv
+      (19-28) and use_gqa_in_sdpa (42-51; the unreached NPU, XPU, MPS, pack_gqa, position-bias and cache branches
+      dropped). The attention mask Gemma4UnifiedTextModel passes to sliding-attention layers is built in run() as
+      create_sliding_window_causal_mask builds it for "sdpa" without padding (sdpa_mask of
+      src/transformers/masking_utils.py, lines 395-549, over sliding_window_causal_mask_function, lines 132-136, and
+      _ignore_causal_mask_sdpa, lines 252-302): None for sequences shorter than the window, so that SDPA's is_causal
+      applies with GQA inside SDPA, and otherwise a boolean [1, 1, seq_len, seq_len] mask expanded over the batch,
+      with the key/value heads repeated. nn.Linear calls are F.linear; the [seq_len, 256] tables get the leading batch
+      axis of 1 that Gemma4UnifiedTextModel passes. run() writes the result into the preallocated output.
+compare:
+  out: {bound: tolerance, atol: 0.2, rtol: 0.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
