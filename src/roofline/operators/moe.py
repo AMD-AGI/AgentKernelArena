@@ -29,8 +29,8 @@ weights' gradient adds ``grad_out[t] . down_proj_bias[e]``, and its bias gradien
 backward (``fused_moe_clamped_backward``, ``fused_moe_backward``'s interface with gate and up clamped before the SiLU
 and the product) counts ``fused_moe_backward``'s products: the clamps and their masks are elementwise.
 
-A ``fused_moe``, ``fused_moe_clamped``, ``fused_moe_backward`` or ``fused_moe_clamped_backward`` scenario of one
-expert-parallel rank takes the rank's local routing: a slot whose expert is on another rank has the id ``num_experts``,
+A ``fused_moe``, ``fused_moe_clamped``, ``fused_moe_backward``, ``fused_moe_clamped_backward`` or
+``fused_moe_biased_clamped_swiglu_backward`` scenario of one expert-parallel rank takes the rank's local routing: a slot whose expert is on another rank has the id ``num_experts``,
 which its ``topk_ids`` declare as their ``empty_id``, and is no pair of the rank. Without the routing any slot may be
 off-rank, so only the activations, routing and output (for the backward, the output gradient and the gradients of all
 experts' weights, written whole) are counted; the routing-data model counts the on-rank pairs. Other operators, and
@@ -72,7 +72,8 @@ def _logical_rows(tensor: Tensor, axis: int = 1) -> int:
 
 # The operators with expert-parallel scenarios: one rank's local routing, whose topk_ids declare the off-rank id
 # num_experts as their empty_id.
-OFF_RANK_OPERATORS = ("fused_moe", "fused_moe_clamped", "fused_moe_backward", "fused_moe_clamped_backward")
+OFF_RANK_OPERATORS = ("fused_moe", "fused_moe_clamped", "fused_moe_backward", "fused_moe_clamped_backward",
+                      "fused_moe_biased_clamped_swiglu_backward")
 
 
 def is_off_rank(shapes: CaseShapes) -> bool:
