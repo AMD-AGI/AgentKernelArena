@@ -1224,3 +1224,37 @@ def test_csa_compressor_indexer_counts_nothing_negative_below_one_window():
     estimate = model_for("csa_compressor_indexer").estimate(case)
     assert all(flops == 0 for flops in estimate.flops_matrix.values())
     assert estimate.bytes_override >= 0
+
+
+def test_moe_backward_with_input_major_weights_of_an_expert_parallel_rank_counts_only_its_on_rank_pairs():
+    from src.roofline.generated import DATA_MODELS
+    # GPT-OSS experts' backward for one rank: a slot routed to another rank's expert has the id num_experts (8),
+    # which topk_ids declare as their empty_id; gate_up_proj [E, H, 2I] and down_proj [E, I, H] with biases.
+    symbols = {"num_tokens": 4, "top_k": 2, "hidden_size": 64, "intermediate_size": 48, "num_experts": 8,
+               "gate_up_size": 96}
+    expert_w1, expert_w2 = 64 * 96 * 2 + 96 * 2, 48 * 64 * 2 + 64 * 2  # each matrix with its bias
+    case = shapes("fused_moe_biased_clamped_swiglu_backward", symbols, [
+        tensor("hidden_states", (4, 64)), expert("gate_up_proj", (8, 64, 96)),
+        expert("gate_up_proj_bias", (8, 96)), expert("down_proj", (8, 48, 64)),
+        expert("down_proj_bias", (8, 64)),
+        tensor("topk_weights", (4, 2), dtype="float32", role="weight"),
+        tensor("topk_ids", (4, 2), dtype="int32", role="index", empty_id=8), tensor("grad_out", (4, 64)),
+        tensor("grad_hidden_states", (4, 64), direction="output"),
+        tensor("grad_gate_up_proj", (8, 64, 96), direction="output"),
+        tensor("grad_gate_up_proj_bias", (8, 96), direction="output"),
+        tensor("grad_down_proj", (8, 48, 64), direction="output"),
+        tensor("grad_down_proj_bias", (8, 64), direction="output"),
+        tensor("grad_topk_weights", (4, 2), dtype="float32", direction="output")])
+    inputs = 4 * 64 * 2 + 8 * 4 + 8 * 4 + 4 * 64 * 2
+    outputs = 4 * 64 * 2 + 8 * (expert_w1 + expert_w2) + 8 * 4
+    # Without the routing every slot may be off-rank: no product and no expert's weights read, but the weight
+    # gradients are written whole.
+    estimate = model_for("fused_moe_biased_clamped_swiglu_backward").estimate(case)
+    assert estimate.flops_matrix == {}
+    assert estimate.bytes_override == inputs + outputs
+    # Three on-rank pairs on experts 0 and 3: stage 1 (2I = 96 outputs over H = 64) recomputed with its two
+    # gradients, stage 2's (H = 64 outputs over I = 48) two gradients; the five off-rank slots need no product.
+    _, data_model = DATA_MODELS["fused_moe_biased_clamped_swiglu_backward"]
+    routed = data_model(case, {"topk_ids": FakeTensor([[0, 8], [8, 3], [8, 8], [3, 8]])})
+    assert routed.flops_matrix == {"matrix_bf16": 3 * (2 * 3 * 96 * 64) + 2 * (2 * 3 * 64 * 48)}
+    assert routed.bytes_override == 2 * (expert_w1 + expert_w2) + inputs + outputs
