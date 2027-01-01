@@ -1,0 +1,58 @@
+schema_version: 3
+description: >-
+  Root-mean-square normalization of each token row of the Gemma 4 31B text model's decoder-layer RMSNorm
+  (Gemma4RMSNorm, hidden size 5376) in a training step: out = weight * x * (mean(x^2) + epsilon)^(-1/2), the mean
+  taken over the hidden axis, computed in float32 and rounded to bfloat16 once. epsilon is 1e-6 (the model's
+  rms_norm_eps) except in the cases that set another value; the cases take values from 1e-6 to 2.0.
+operator:
+  name: rms_norm
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5376, description: Normalized width (the model's hidden size).}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    epsilon: {kind: scalar, dtype: float32, default: 1.0e-6}
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path: aiter/ops/triton/normalization/rmsnorm.py and aiter/ops/triton/_triton_kernels/normalization/rmsnorm.py
+    license: MIT
+    modifications: >-
+      Forward path only (the quantizing, fused-add and backward paths, the rsigma output and the autograd wrapper
+      are dropped); the helper for the number of compute units is inlined; the dispatch is wrapped in run() writing
+      into the preallocated output. The kernels' per-row inverse-RMS scratch buffer is allocated inside run().
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma4/modeling_gemma4.py
+    license: Apache-2.0
+    modifications: >-
+      Gemma4RMSNorm._norm (lines 214-217) and forward (lines 219-223) as run() over the input, the module's weight
+      (with_scale true, as in every decoder-layer norm) and its eps (the epsilon input); the final type_as conversion
+      writes into the preallocated output (out.copy_) instead of returning a new tensor.
+compare:
+  out: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

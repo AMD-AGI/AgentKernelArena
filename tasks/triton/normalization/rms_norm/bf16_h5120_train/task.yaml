@@ -1,0 +1,59 @@
+schema_version: 3
+description: >-
+  Root-mean-square normalization of each token row of the Phi-4 and GLM-4.7 decoder-layer RMSNorm (Phi3RMSNorm and
+  Glm4MoeRMSNorm, hidden size 5120) in a training step: out = x * rsqrt(mean(x^2) + epsilon) * weight, the mean taken
+  over the hidden axis, the result rounded to bfloat16. epsilon is 1e-5 (the models' rms_norm_eps) except in the cases
+  that set another value; the cases cover epsilon from 1e-6 to 2.0.
+operator:
+  name: rms_norm
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5120, description: Normalized width (the models' hidden size).}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    epsilon: {kind: scalar, dtype: float32, default: 1.0e-5}
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path: aiter/ops/triton/normalization/rmsnorm.py and aiter/ops/triton/_triton_kernels/normalization/rmsnorm.py
+    license: MIT
+    modifications: >-
+      Forward path only (the quantizing, fused-add and backward paths, the rsigma output and the autograd wrapper
+      are dropped); the helper for the number of compute units is inlined; the dispatch is wrapped in run() writing
+      into the preallocated output. The kernels' per-row inverse-RMS scratch buffer is allocated inside run().
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/phi3/modeling_phi3.py
+    license: Apache-2.0
+    modifications: >-
+      Phi3RMSNorm.forward (lines 266-271 of the class at lines 256-274) as run() over the input, the module's weight
+      and its variance_epsilon (the epsilon input); the final weight product writes into the preallocated output
+      (torch.mul with out=) instead of returning a new tensor. Glm4MoeRMSNorm.forward
+      (src/transformers/models/glm4_moe/modeling_glm4_moe.py lines 320-325) is the same code.
+compare:
+  out: {bound: tolerance, atol: 0.0, rtol: 0.012}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

@@ -1,0 +1,60 @@
+schema_version: 3
+description: >-
+  Backward pass of the bfloat16 RMSNorm y = x * rsigma * gamma of DeepSeek-V3's decoder layers (DeepseekV3RMSNorm,
+  hidden size 7168) in a training step, rsigma = rsqrt(mean(x^2) + 1e-6) per token, given the forward's per-token
+  rsigma and the output gradient dy. dx = dy * rsigma * gamma - rsigma^3 * x * mean(dy * x * gamma) over the hidden
+  axis, rounded to bfloat16; dgamma = sum over tokens of dy * x * rsigma, in float32.
+operator:
+  name: rms_norm_backward
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 7168, description: Normalized width (the model's hidden size).}
+  inputs:
+    dy:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    gamma:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    rsigma:
+      kind: tensor
+      shape: [n_tokens]
+      dtype: float32
+      distribution: {kind: generator}
+  outputs:
+    dx: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    dgamma: {shape: [hidden_size], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v3/modeling_deepseek_v3.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of DeepseekV3RMSNorm.forward (lines 47-52 of the class at 37-55) written out in the order and at
+      the rounding points of the module's autograd graph, with the given rsigma in place of the forward's
+      rsqrt(variance + eps) and without recomputing the forward output; dgamma, which the module returns in bfloat16
+      from its bfloat16-rounded normalized input, is summed in float32 from the float32 normalized input (the
+      interface's float32 dgamma).
+compare:
+  dx: {bound: baseline_relative, k: 3, max_violation_fraction: 1.0e-5}
+  dgamma: {bound: sqnr, min_db: 105}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

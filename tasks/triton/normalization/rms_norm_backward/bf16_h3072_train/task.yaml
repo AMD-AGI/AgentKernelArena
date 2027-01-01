@@ -1,0 +1,75 @@
+schema_version: 3
+description: >-
+  Backward pass of the bfloat16 RMSNorm y = x * rsigma * gamma of MiniMax-M2.7's decoder layers (MiniMaxM2RMSNorm,
+  hidden size 3072) in a training step, rsigma = rsqrt(mean(x^2) + 1e-6) per token, given the forward's per-token
+  rsigma and the output gradient dy. dx = dy * rsigma * gamma - rsigma^3 * x * mean(dy * x * gamma) over the hidden
+  axis, rounded to bfloat16; dgamma = sum over tokens of dy * x * rsigma, in float32.
+operator:
+  name: rms_norm_backward
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 3072, description: Normalized width (the model's hidden size).}
+  inputs:
+    dy:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+    gamma:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    rsigma:
+      kind: tensor
+      shape: [n_tokens]
+      dtype: float32
+      distribution: {kind: generator}
+  outputs:
+    dx: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    dgamma: {shape: [hidden_size], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path: >-
+      aiter/ops/triton/_triton_kernels/normalization/rmsnorm.py (_rmsnorm_bwd_triton, _rmsnorm_bwd_dg_reduce_triton);
+      aiter/ops/triton/normalization/rmsnorm.py (_rmsnorm_backward)
+    license: MIT
+    modifications: >-
+      The two kernels are unchanged. The launcher _rmsnorm_backward is reduced to this scenario (contiguous inputs, the
+      non-blocked path, the helper functions num_programs, block_size, use_blocked and dg_tmp_rows inlined, the device
+      CU count read from the torch device properties) and rewritten as run() writing into the preallocated outputs,
+      dgamma in float32 as the interface declares it (upstream allocates dgamma like gamma, in bfloat16 here, so its
+      reduction kernel rounds the float32 sum to bfloat16); the per-program partial-dgamma scratch is allocated inside
+      run().
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/minimax_m2/modeling_minimax_m2.py
+    license: Apache-2.0
+    modifications: >-
+      The backward of MiniMaxM2RMSNorm.forward (lines 137-142) written out in the order and at the rounding points of
+      the module's autograd graph, with the given rsigma in place of the forward's rsqrt(variance + eps) and without
+      recomputing the forward output; dgamma, which the module returns in bfloat16 from its bfloat16-rounded
+      normalized input, is summed in float32 from the float32 normalized input (the interface's float32 dgamma).
+compare:
+  dx: {bound: baseline_relative, k: 8, max_violation_fraction: 3.0e-4}
+  dgamma: {bound: sqnr, min_db: 103}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

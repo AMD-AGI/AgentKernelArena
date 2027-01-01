@@ -1,0 +1,603 @@
+{
+  "description": "Training micro-batches of the BGE encoders: batch 1-64 sequences of 128-512 tokens (BGE-large-en-v1.5) or up to 8192 (BGE-M3), flattened to n_tokens = batch x sequence length from 128 to 32768, since the block acts on each token alone. Seven performance cases from 128 to 32768 tokens include the encoder inventory point 32 x 512. Correctness-only cases cover every residue of the token count modulo 32, every residue modulo 4 in each power-of-two bucket from 1024 up, an odd size in each bucket from 128 up, an odd multiple of every power of two from 16 to 32768, of each from 32 to 2048 in [4096, 8192) and in [16384, 32768] (the weight gradients sum over the tokens), and long inputs ending 1, 3, 31 and 255 rows past a multiple of 256 (32513, 32515, 30751, 32767). In t32513_hardtail the last 64 tokens' grad_out rows are 4 times larger. Seven cases from 134 to 32514 tokens take epsilon 1e-5; the others take the default 1e-12. Cases run largest first, large and small alternating.",
+  "cases": [
+    {
+      "id": "t32768",
+      "axes": {
+        "n_tokens": 32768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 64 x sequence 512: the axis maximum"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128: the shortest training sequence, the axis minimum"
+    },
+    {
+      "id": "t32767",
+      "axes": {
+        "n_tokens": 32767
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 4681: one short of the axis maximum: the last 64-, 128- and 256-row tiles hold 63, 127 and 255 rows"
+    },
+    {
+      "id": "t129",
+      "axes": {
+        "n_tokens": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 129: one token past a 128-row tile"
+    },
+    {
+      "id": "t32515",
+      "axes": {
+        "n_tokens": 32515
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 6503: 3 past a multiple of 256: the last tiles hold 3 rows"
+    },
+    {
+      "id": "t134_eps1em5",
+      "axes": {
+        "n_tokens": 134
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 134; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "t32514_eps1em5",
+      "axes": {
+        "n_tokens": 32514
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 5419; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "t143",
+      "axes": {
+        "n_tokens": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 143: one short of a multiple of 16 (144)"
+    },
+    {
+      "id": "t32513_hardtail",
+      "axes": {
+        "n_tokens": 32513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 13 x sequence 2501: 1 past a multiple of 256: the last 64-, 128- and 256-row tiles hold 1 row; the last 64 tokens' grad_out rows 4 times larger"
+    },
+    {
+      "id": "t146",
+      "axes": {
+        "n_tokens": 146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 146"
+    },
+    {
+      "id": "t30751",
+      "axes": {
+        "n_tokens": 30751
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 4393: 31 past a multiple of 2048 (15 x 2048 + 31): last 64-row tile holds 31 rows"
+    },
+    {
+      "id": "t157",
+      "axes": {
+        "n_tokens": 157
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 157"
+    },
+    {
+      "id": "t18432",
+      "axes": {
+        "n_tokens": 18432
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 36 x sequence 512: an odd multiple of 2048 (9 x 2048)"
+    },
+    {
+      "id": "t190",
+      "axes": {
+        "n_tokens": 190
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 190"
+    },
+    {
+      "id": "t17408",
+      "axes": {
+        "n_tokens": 17408
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 34 x sequence 512: an odd multiple of 1024 (17 x 1024)"
+    },
+    {
+      "id": "t228",
+      "axes": {
+        "n_tokens": 228
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 228"
+    },
+    {
+      "id": "t16896",
+      "axes": {
+        "n_tokens": 16896
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 33 x sequence 512: an odd multiple of 512 (33 x 512)"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "n_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 255: one short of 256: a 255-row tail of a 256-row tile"
+    },
+    {
+      "id": "t16640",
+      "axes": {
+        "n_tokens": 16640
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 40 x sequence 416: an odd multiple of 256 (65 x 256)"
+    },
+    {
+      "id": "t281",
+      "axes": {
+        "n_tokens": 281
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 281"
+    },
+    {
+      "id": "t16512",
+      "axes": {
+        "n_tokens": 16512
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 43 x sequence 384: an odd multiple of 128 (129 x 128)"
+    },
+    {
+      "id": "t296",
+      "axes": {
+        "n_tokens": 296
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 296"
+    },
+    {
+      "id": "t16448",
+      "axes": {
+        "n_tokens": 16448
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 64 x sequence 257: an odd multiple of 64 (257 x 64)"
+    },
+    {
+      "id": "t300",
+      "axes": {
+        "n_tokens": 300
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 300"
+    },
+    {
+      "id": "t16416",
+      "axes": {
+        "n_tokens": 16416
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 36 x sequence 456: an odd multiple of 32 (513 x 32)"
+    },
+    {
+      "id": "t340",
+      "axes": {
+        "n_tokens": 340
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 340"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "n_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 32 x sequence 512, the Census encoder inventory point (batch 32 x sequence 512)"
+    },
+    {
+      "id": "t512",
+      "axes": {
+        "n_tokens": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 512"
+    },
+    {
+      "id": "t12315_eps1em5",
+      "axes": {
+        "n_tokens": 12315
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 4105; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "t600",
+      "axes": {
+        "n_tokens": 600
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 300"
+    },
+    {
+      "id": "t8218",
+      "axes": {
+        "n_tokens": 8218
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4109"
+    },
+    {
+      "id": "t663",
+      "axes": {
+        "n_tokens": 663
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 221"
+    },
+    {
+      "id": "t8197",
+      "axes": {
+        "n_tokens": 8197
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 1171: 5 past 8192"
+    },
+    {
+      "id": "t777_eps1em5",
+      "axes": {
+        "n_tokens": 777
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 259; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "n_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 16 x sequence 512"
+    },
+    {
+      "id": "t924",
+      "axes": {
+        "n_tokens": 924
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 462"
+    },
+    {
+      "id": "t1003",
+      "axes": {
+        "n_tokens": 1003
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1003: a 235-row tail of a 256-row tile"
+    },
+    {
+      "id": "t1024",
+      "axes": {
+        "n_tokens": 1024
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 512: an odd multiple of 1024"
+    },
+    {
+      "id": "t1031",
+      "axes": {
+        "n_tokens": 1031
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1031"
+    },
+    {
+      "id": "t1041",
+      "axes": {
+        "n_tokens": 1041
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 347"
+    },
+    {
+      "id": "t1514_eps1em5",
+      "axes": {
+        "n_tokens": 1514
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1514; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "t2048",
+      "axes": {
+        "n_tokens": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 512"
+    },
+    {
+      "id": "t2062",
+      "axes": {
+        "n_tokens": 2062
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2062"
+    },
+    {
+      "id": "t2079",
+      "axes": {
+        "n_tokens": 2079
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 297: 31 past a multiple of 2048"
+    },
+    {
+      "id": "t2093_eps1em5",
+      "axes": {
+        "n_tokens": 2093
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 299; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "t4096",
+      "axes": {
+        "n_tokens": 4096
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 8 x sequence 512"
+    },
+    {
+      "id": "t4112",
+      "axes": {
+        "n_tokens": 4112
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 16 x sequence 257: an odd multiple of 16 (257 x 16)"
+    },
+    {
+      "id": "t4117",
+      "axes": {
+        "n_tokens": 4117
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 23 x sequence 179"
+    },
+    {
+      "id": "t4128",
+      "axes": {
+        "n_tokens": 4128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 12 x sequence 344: an odd multiple of 32 (129 x 32)"
+    },
+    {
+      "id": "t4160",
+      "axes": {
+        "n_tokens": 4160
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 10 x sequence 416: an odd multiple of 64 (65 x 64)"
+    },
+    {
+      "id": "t4224",
+      "axes": {
+        "n_tokens": 4224
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 11 x sequence 384: an odd multiple of 128 (33 x 128)"
+    },
+    {
+      "id": "t4352",
+      "axes": {
+        "n_tokens": 4352
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 16 x sequence 272: an odd multiple of 256 (17 x 256)"
+    },
+    {
+      "id": "t4608",
+      "axes": {
+        "n_tokens": 4608
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 9 x sequence 512: an odd multiple of 512 (9 x 512)"
+    },
+    {
+      "id": "t5120",
+      "axes": {
+        "n_tokens": 5120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 10 x sequence 512: an odd multiple of 1024 (5 x 1024)"
+    },
+    {
+      "id": "t6144",
+      "axes": {
+        "n_tokens": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 12 x sequence 512: an odd multiple of 2048 (3 x 2048)"
+    },
+    {
+      "id": "t6166_eps1em5",
+      "axes": {
+        "n_tokens": 6166
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 6166; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "t7923",
+      "axes": {
+        "n_tokens": 7923
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 19 x sequence 417: a 243-row tail of a 256-row tile"
+    }
+  ]
+}

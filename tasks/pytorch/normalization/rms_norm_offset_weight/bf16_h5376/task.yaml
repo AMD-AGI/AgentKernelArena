@@ -1,0 +1,55 @@
+schema_version: 3
+description: >-
+  Root-mean-square normalization of each token row of the Gemma 3 27B decoder-layer RMSNorm (Gemma3RMSNorm, hidden
+  size 5376) in a training step: out = x * rsqrt(mean(x^2) + 1e-6) * (1 + weight), the mean taken over the hidden
+  axis. The norm scales by 1 + weight (Gemma 1-3 store the weight as an offset from one), not by the weight itself;
+  the module forms 1 + weight and the product in float32 and rounds the result to bfloat16 once. The epsilon is fixed
+  at 1e-6 (the model's rms_norm_eps).
+operator:
+  name: rms_norm_offset_weight
+  category: normalization
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5376, description: Normalized width (the model's hidden size).}
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Hidden states: stratified per-token scales, per-channel scales and means, 8 outlier channels and massive
+        activations; in the cases whose id ends in _f16 one massive activation of magnitude 2^17.
+    weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        The stored norm weight; the module scales by 1 + weight. The generator draws the scale 1 + weight with a
+        log-normal spread and near-zero, negative and large channels; in the cases whose id ends in _f16 its median
+        is 2^6 and the first massive channel's scale is 2^12.
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma3/modeling_gemma3.py
+    license: Apache-2.0
+    modifications: >-
+      Gemma3RMSNorm._norm and forward (lines 142-143 and 145-150 of the class at lines 136-153) as run() over the
+      input and the module's weight, with the eps of the Gemma 3 27B config (rms_norm_eps 1e-6, Gemma3TextConfig's
+      default, which the config.json does not override) as a constant; the final type_as conversion writes into the
+      preallocated output (out.copy_) instead of returning a new tensor.
+compare:
+  out: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
