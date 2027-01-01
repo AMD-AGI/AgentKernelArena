@@ -1,0 +1,513 @@
+{
+  "description": "Training micro-batches of Mistral Large 4 flattened to n_tokens = batch x sequence length (sequence 128-8192), 128 to 32768 tokens: the router acts on each token alone. Eight performance cases from 128 to 30720 tokens include the Census inventory point, batch 1 at 4093 tokens. The axis maximum, 4 x 8192 = 32768 tokens, is a correctness case with a collapsed router. The correctness cases cover every residue of n_tokens modulo 32, every residue modulo 4 in each power-of-two bucket from 128 up, every residue modulo 12 from 10000 tokens up, odd multiples of every power of two from 64 to 2048 below 8192 tokens and above 16384, partial last tiles of 1, 2, 3 and tile - 1 rows of 64-, 128- and 256-token tiles at the largest sizes, and one, two and three tokens past a multiple of 4096 short and at the largest sizes. The largest case comes first, and large and small cases alternate.",
+  "cases": [
+    {
+      "id": "t32768_collapsed",
+      "axes": {
+        "n_tokens": 32768
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8192: the axis maximum, with a collapsed router (see README.md Inputs): the per-expert row counts peak here"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128: the shortest training sequence and the axis minimum"
+    },
+    {
+      "id": "t32767",
+      "axes": {
+        "n_tokens": 32767
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32767 tokens: one short of the axis maximum: a 255-row last 256-token tile (127 past 128, 63 past 64) at the largest sizes"
+    },
+    {
+      "id": "t133",
+      "axes": {
+        "n_tokens": 133
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 133: 5 mod 32"
+    },
+    {
+      "id": "t32704",
+      "axes": {
+        "n_tokens": 32704
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32704 tokens (511 x 64): an odd multiple of 64 at the largest sizes"
+    },
+    {
+      "id": "t134",
+      "axes": {
+        "n_tokens": 134
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 134: 6 mod 32"
+    },
+    {
+      "id": "t32640",
+      "axes": {
+        "n_tokens": 32640
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32640 tokens (255 x 128): an odd multiple of 128 at the largest sizes"
+    },
+    {
+      "id": "t192",
+      "axes": {
+        "n_tokens": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 192: an odd multiple of 64 (3 x 64)"
+    },
+    {
+      "id": "t32512",
+      "axes": {
+        "n_tokens": 32512
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32512 tokens (127 x 256): an odd multiple of 256 at the largest sizes"
+    },
+    {
+      "id": "t200",
+      "axes": {
+        "n_tokens": 200
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 200: 8 mod 32, unaligned"
+    },
+    {
+      "id": "t32256",
+      "axes": {
+        "n_tokens": 32256
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 63 x sequence 512: an odd multiple of 512 at the largest sizes"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "n_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 255: one short of a multiple of 256 (31 mod 32): a 255-row last tile, 127 past 128, 63 past 64"
+    },
+    {
+      "id": "t31744",
+      "axes": {
+        "n_tokens": 31744
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 31 x sequence 1024: an odd multiple of 1024 at the largest sizes"
+    },
+    {
+      "id": "t265",
+      "axes": {
+        "n_tokens": 265
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 265: 9 mod 32"
+    },
+    {
+      "id": "t30720",
+      "axes": {
+        "n_tokens": 30720
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 15 x sequence 2048: the largest timed case, an odd multiple of 2048 at the largest sizes"
+    },
+    {
+      "id": "t268",
+      "axes": {
+        "n_tokens": 268
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 268: 12 mod 32"
+    },
+    {
+      "id": "t28675",
+      "axes": {
+        "n_tokens": 28675
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "28675 tokens (7 x 4096 + 3): three tokens past a multiple of 4096 (and of 256 to 2048) at the largest sizes"
+    },
+    {
+      "id": "t270",
+      "axes": {
+        "n_tokens": 270
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 270: 14 mod 32"
+    },
+    {
+      "id": "t28674",
+      "axes": {
+        "n_tokens": 28674
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "28674 tokens (7 x 4096 + 2): two tokens past a multiple of 4096 (and of 256 to 2048) at the largest sizes"
+    },
+    {
+      "id": "t271",
+      "axes": {
+        "n_tokens": 271
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 271: 15 mod 32"
+    },
+    {
+      "id": "t28673",
+      "axes": {
+        "n_tokens": 28673
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "28673 tokens (7 x 4096 + 1): one token past a multiple of 4096 (and of 256 to 2048) at the largest sizes"
+    },
+    {
+      "id": "t412",
+      "axes": {
+        "n_tokens": 412
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 412: 28 mod 32"
+    },
+    {
+      "id": "t25617_saturated",
+      "axes": {
+        "n_tokens": 25617
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "25617 tokens: 17 mod 32, 9 mod 12, with lifted and lowered rows (see README.md Inputs)"
+    },
+    {
+      "id": "t535",
+      "axes": {
+        "n_tokens": 535
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 535: 23 mod 32"
+    },
+    {
+      "id": "t22427",
+      "axes": {
+        "n_tokens": 22427
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "22427 tokens: 27 mod 32, 11 mod 12"
+    },
+    {
+      "id": "t768",
+      "axes": {
+        "n_tokens": 768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 768: an odd multiple of 256 (3 x 256)"
+    },
+    {
+      "id": "t16408",
+      "axes": {
+        "n_tokens": 16408
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16408 tokens: 24 mod 32"
+    },
+    {
+      "id": "t790",
+      "axes": {
+        "n_tokens": 790
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 790: 22 mod 32"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "n_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 2 x sequence 8192: an odd multiple of 16384"
+    },
+    {
+      "id": "t996_saturated",
+      "axes": {
+        "n_tokens": 996
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 996: 4 mod 32, with lifted and lowered rows (see README.md Inputs)"
+    },
+    {
+      "id": "t14739",
+      "axes": {
+        "n_tokens": 14739
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "14739 tokens: 19 mod 32, 3 mod 12"
+    },
+    {
+      "id": "t1013",
+      "axes": {
+        "n_tokens": 1013
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1013: 21 mod 32; its tail exceeds half a 128- and a 256-token tile"
+    },
+    {
+      "id": "t12818",
+      "axes": {
+        "n_tokens": 12818
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12818 tokens: 18 mod 32, 2 mod 12"
+    },
+    {
+      "id": "t1049",
+      "axes": {
+        "n_tokens": 1049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1049: 25 mod 32"
+    },
+    {
+      "id": "t11230",
+      "axes": {
+        "n_tokens": 11230
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "11230 tokens: 30 mod 32, 10 mod 12"
+    },
+    {
+      "id": "t1050",
+      "axes": {
+        "n_tokens": 1050
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1050: 26 mod 32"
+    },
+    {
+      "id": "t10093",
+      "axes": {
+        "n_tokens": 10093
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "10093 tokens: 13 mod 32, 1 mod 12"
+    },
+    {
+      "id": "t1063",
+      "axes": {
+        "n_tokens": 1063
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1063: 7 mod 32"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "n_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192: a multiple of 8192"
+    },
+    {
+      "id": "t1536",
+      "axes": {
+        "n_tokens": 1536
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 1536: an odd multiple of 512 (3 x 512)"
+    },
+    {
+      "id": "t2058",
+      "axes": {
+        "n_tokens": 2058
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2058: 10 mod 32"
+    },
+    {
+      "id": "t2064",
+      "axes": {
+        "n_tokens": 2064
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2064: 16 mod 32, an odd multiple of 16"
+    },
+    {
+      "id": "t2731_collapsed",
+      "axes": {
+        "n_tokens": 2731
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2731: 11 mod 32, with a collapsed router (see README.md Inputs)"
+    },
+    {
+      "id": "t3072",
+      "axes": {
+        "n_tokens": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 3072: an odd multiple of 1024 (3 x 1024)"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "n_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093: the Census inventory point (29 mod 32; its tail exceeds half a 128- and a 256-token tile)"
+    },
+    {
+      "id": "t4097",
+      "axes": {
+        "n_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: one token past a multiple of 4096 (and of 512, 1024 and 2048)"
+    },
+    {
+      "id": "t4098",
+      "axes": {
+        "n_tokens": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4098: two tokens past a multiple of 4096 (and of 512, 1024 and 2048)"
+    },
+    {
+      "id": "t4099",
+      "axes": {
+        "n_tokens": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4099: three tokens past a multiple of 4096 (and of 512, 1024 and 2048)"
+    },
+    {
+      "id": "t6144",
+      "axes": {
+        "n_tokens": 6144
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 6144: an odd multiple of 2048 (3 x 2048)"
+    },
+    {
+      "id": "t6164",
+      "axes": {
+        "n_tokens": 6164
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 6164: 20 mod 32"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+schema_version: 3
+description: >-
+  MoE router of GPT-OSS-120B (Transformers GptOssTopKRouter) in a training forward. router_logits = hidden_states @
+  weight.T + bias (bfloat16 operands; the module adds the bias to the float32 product and rounds the logits to
+  bfloat16 once, and a kernel may round them at most once); the 4 experts with the largest logits are chosen, and
+  topk_weights are the softmax of those 4 logits (computed in float32 and rounded to bfloat16). Each row of topk_ids
+  (int64) lists its 4 experts in ascending expert id, and topk_weights follow the same order.
+operator:
+  name: topk_softmax_router_linear_bias
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 2880, description: Model hidden size.}
+    n_experts: {kind: const, value: 128, description: Routed experts (num_local_experts).}
+    top_k: {kind: const, value: 4, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        The post-attention RMS norm's output: normal with per-channel scales exp(0.15 z), 8 outlier channels at 5
+        times the median scale, unit mean square, plus a mean direction every token shares (11% of the power). Rows
+        whose top-4 choice is ambiguous, or whose chosen logits lie within their accumulation tolerance of a
+        bfloat16 rounding midpoint, are redrawn. In cases whose ids end in _saturated one token in 32 is moved so
+        that its largest logit lies between 96 and 127 and another one in 32 so that it lies between -127 and -96.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        The router's weight (mlp.router.weight): a small common row plus per-expert rows with wide columns, so that
+        a token's logits have a standard deviation of about 1.5 across the experts. In cases whose ids end in
+        _collapsed 4 experts' rows also read the hidden states' mean direction, which raises their logits by about
+        3.5 to 5 for every token.
+    bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: The router's bias (mlp.router.bias), normal with mean -0.03 and standard deviation 0.3.
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: bfloat16}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gpt_oss/modeling_gpt_oss.py
+    license: Apache-2.0
+    modifications: >-
+      GptOssTopKRouter.forward (lines 126-130; the class at 117-130) with GPT-OSS-120B's configuration (top-4) and
+      the module's weight and bias passed in. Its top-k returns a row's 4 experts by decreasing logit; run() sorts
+      each row's (id, weight) pairs by expert id after the module's computation (the task's order) and copies the
+      weights and ids into the preallocated outputs.
+compare:
+  topk_weights: {bound: baseline_relative, k: 4}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

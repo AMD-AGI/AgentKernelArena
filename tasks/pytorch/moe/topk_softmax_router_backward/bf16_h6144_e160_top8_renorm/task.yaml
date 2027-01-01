@@ -1,0 +1,81 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the MoE router of Qwen3-Coder-480B-A35B (Transformers Qwen3MoeTopKRouter) in
+  a training step. The forward is the topk_softmax_router task's: router_logits = hidden_states @ weight.T
+  (bfloat16 operands; the module rounds the logits to bfloat16); probs = softmax of a token's 160 logits in float32;
+  the 8 experts with the largest probabilities are chosen, and their probabilities divided by the sum of those 8
+  (norm_topk_prob), w in float32, are rounded to bfloat16 as topk_weights, each row in ascending expert id. Given
+  grad_topk_weights in that order, the outputs are the gradients of hidden_states and weight (bfloat16): with g a
+  token's 8 gradients and w its float32 weights before that rounding (as the module differentiates them),
+  grad_logits = w * (g - sum(g * w)) at the 8 chosen experts and 0 at the other 152, then grad_hidden_states =
+  grad_logits @ weight and grad_weight = grad_logits.T @ hidden_states. The choice of experts is recomputed from the
+  inputs and gets no gradient; nothing the forward saved is given.
+operator:
+  name: topk_softmax_router_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 6144, description: Model hidden size.}
+    n_experts: {kind: const, value: 160, description: Routed experts (num_experts).}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, a shared mean direction, spike tokens
+      description: >-
+        The post-attention RMS norm's output, the router's input (see README.md, Inputs). Rows whose top-8 choice
+        lies within the logits' rounding tolerance are redrawn. Structure keyed on the case id's suffix: _outliers,
+        8 persistent outlier channels on every token instead of spike tokens; _saturated, one token in 32 moved so
+        that its 8 experts' logits peak between about 96 and 127 and one in 32 so that its largest logit lies
+        between about -127 and -96 (the last 4 tokens excepted); _collapsed, 4 experts' rows read the mean direction
+        every token carries (4 experts in nearly every token's top 8).
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: a common row plus per-expert rows, wide columns
+      description: >-
+        The gate's weight (mlp.gate.weight), a common row plus each expert's own row with the trained weights'
+        column and row spread. In _collapsed cases 4 experts' rows also read the hidden states' mean direction.
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: RMS 2^-21 sqrt(6144) or 2^12 times that, confident tokens
+      description: >-
+        Gradient of topk_weights, each row in ascending expert id. A token-mean loss's magnitude or, with
+        probability one half per draw, a token-sum loss's (2^12 times larger); rows scaled per token, one token in
+        8 on average a further 2^-20 smaller. The last 4 tokens' rows are constructed so that their gradient of the
+        chosen logits is +-a, alternating in expert-id order, 2 times a typical token's; in _hardtail cases the last
+        256 tokens' rows, 16 times. In _saturated cases the saturated tokens' rows are divided by 5 times their
+        hidden state's root mean square; in _global cases every row is a token-mean loss's (whatever the draw's
+        coin) times 2^-6, a loss averaged over a global batch 64 times the micro-batch.
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_moe/modeling_qwen3_moe.py
+    license: Apache-2.0
+    modifications: >-
+      Qwen3MoeTopKRouter.forward (lines 259-268; the class at 250-268) with Qwen3-Coder-480B-A35B's configuration
+      (top-8, norm_topk_prob) and the module's weight passed in. run() makes the hidden states and the weight
+      autograd leaves, runs that forward, sorts each row's (id, weight) pairs by expert id (the order of the task's
+      topk_weights and grad_topk_weights), takes the backward with torch.autograd.grad and copies the two gradients
+      into the preallocated outputs.
+compare:
+  grad_hidden_states: {bound: sqnr, min_db: 32}
+  grad_weight: {bound: sqnr, min_db: 32}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

@@ -1,0 +1,15 @@
+{
+ "schema": "roofline/1",
+ "version": "2026-12-26.1",
+ "arch": "gfx950",
+ "method": "analytical_model",
+ "cases": {
+  "t128": {"estimate_us": 2.6468, "bound_us": 1.6},
+  "t512": {"estimate_us": 4.23, "bound_us": 1.6},
+  "t32768": {"estimate_us": 45.6584, "bound_us": 32.96},
+  "t16384": {"estimate_us": 23.9174, "bound_us": 16.544},
+  "t2048": {"estimate_us": 8.1996, "bound_us": 2.18},
+  "t8192": {"estimate_us": 16.4719, "bound_us": 8.336},
+  "t4093": {"estimate_us": 13.3952, "bound_us": 4.229}
+ }
+}

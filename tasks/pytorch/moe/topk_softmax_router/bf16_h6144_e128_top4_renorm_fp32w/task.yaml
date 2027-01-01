@@ -1,0 +1,63 @@
+schema_version: 3
+description: >-
+  MoE router of Mistral Large 4 (Transformers MistralLarge4TextTopkRouter) in a training forward. router_logits =
+  hidden_states @ weight.T in float32 (bfloat16 hidden states, float32 gate weight); probs = softmax of a token's 128
+  logits in float32. The experts form a single group (n_group = topk_group = 1), so every expert is eligible. The 4
+  experts with the largest probabilities are chosen, and topk_weights are their probabilities divided by (the sum of
+  those 4 + 1e-20), times routed_scaling_factor = 1.0, in float32. Each row of topk_ids (int64) must list its 4
+  expert ids in ascending order, and topk_weights follow the same order. The generator redraws every row of
+  hidden_states whose top-4 choice has a near tie, some chosen and some unchosen logit (in float64) lying closer than
+  their summed tolerances (each 2^-14 times the sum of |hidden_states x weight| over the channels, plus 2e-6; every
+  chosen logit compared with every unchosen one), so a tie-break rule is not part of the contract; it also redraws
+  every row whose 4th logit lies more than 80 below its largest, so that the chosen probabilities stay normal float32
+  numbers.
+operator:
+  name: topk_softmax_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 6144, description: Model hidden size.}
+    n_experts: {kind: const, value: 128, description: Routed experts (n_routed_experts).}
+    top_k: {kind: const, value: 4, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 8 outlier channels, a shared mean
+      description: >-
+        Post-attention RMS-norm outputs (inputs.py). In cases whose id ends in _saturated, one token in 2048 has its 4
+        chosen logits up to a largest one between 96 and 127, and one in 2048 its largest logit between -127 and -96;
+        in cases whose id ends in _collapsed, every token carries a component that 2 experts' rows read.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}  # inputs.py: initializer_range 0.02, rows scaled by exp(0.15 z)
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: float32}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/mistral_large4/modeling_mistral_large4.py
+    license: Apache-2.0
+    modifications: >-
+      MistralLarge4TextTopkRouter.forward (lines 527-550; the class at 514-550) with Mistral Large 4's configuration
+      (n_group 1, topk_group 1, top-4, routed_scaling_factor 1.0) and the module's float32 weight passed in. Its
+      torch.topk(sorted=False) leaves the order of a row's 4 entries unspecified; run() sorts each row's (id, weight)
+      pairs by expert id after the module's computation (the task's order), copies the weights and ids into the
+      preallocated outputs and drops the logits the module also returns.
+compare:
+  topk_weights: {bound: sqnr, min_db: 94}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
