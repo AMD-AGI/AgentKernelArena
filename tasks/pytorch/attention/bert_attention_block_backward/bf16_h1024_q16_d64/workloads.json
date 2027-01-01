@@ -1,0 +1,837 @@
+{
+  "description": "Training micro-batches of the BGE encoders: batch 1-64 sequences of 128-8192 tokens, at most 32768 tokens in all (512 is BGE-large-en-v1.5's context, 8192 BGE-M3's and BGE-reranker-v2-m3's), every token attending to every token of its own sequence. Eight performance cases from 128 to 32768 tokens time both contexts (1 x 512, 32 x 512, 64 x 512; 1 x 8192, 4 x 8192). Correctness-only cases cover every residue of the length modulo 16 and of the token count modulo 32, every residue modulo 4 in each power-of-two bucket of the token count from 128 to 32767, a last 128-row tile of 1-3, 17-32, 33-63, 65-96 and 97-127 rows in each power-of-two bucket of the token count and of the length, lengths that are odd multiples of 64, 128, 256, 512, 1024 or 2048 (192 to 8128), lengths 1 to 7 past multiples of 512 to 4096, last 64-, 128- and 256-row tiles of 1 to 255 rows at lengths of 8065 to 8191, and batches of 17 to 64 sequences of unaligned lengths (17 x 333, 24 x 1337, 40 x 700, 64 x 509). Eleven cases with the suffix _flat hold a flat sequence (the first of two or more sequences); seven take epsilon 1e-5, one in each power-of-two bucket of the token count from 256 to 32767. In the three cases with the suffix _seqtail the last token of every sequence carries 8 times the output gradient. The largest case runs first, and small and large cases alternate.",
+  "cases": [
+    {
+      "id": "b4_s8192",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192 (32768 tokens): four sequences of BGE-M3's 8192-token context: the largest timed case, first"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128: the shortest training sequence"
+    },
+    {
+      "id": "b64_s512",
+      "axes": {
+        "batch": 64,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 64 x sequence 512 (32768 tokens): the batch maximum at BGE-large-en-v1.5's context"
+    },
+    {
+      "id": "b1_s129",
+      "axes": {
+        "batch": 1,
+        "seq_len": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 129: length 1 mod 16, token count 1 mod 32; last 128-row tile of the tokens holds 1 rows"
+    },
+    {
+      "id": "b64_s509",
+      "axes": {
+        "batch": 64,
+        "seq_len": 509
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 64 x sequence 509 (32576 tokens): 64 sequences of an unaligned length; the batch maximum; last 128-row tile of the tokens holds 64 rows, of each sequence 125"
+    },
+    {
+      "id": "b1_s138",
+      "axes": {
+        "batch": 1,
+        "seq_len": 138
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 138: length 10 mod 16, token count 10 mod 32; last 128-row tile holds 10 rows"
+    },
+    {
+      "id": "b4_s8065",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8065
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8065 (32260 tokens): last 64-, 128- and 256-row tiles hold 1, 1 and 129 rows"
+    },
+    {
+      "id": "b1_s145",
+      "axes": {
+        "batch": 1,
+        "seq_len": 145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 145: length 1 mod 16, token count 17 mod 32; last 128-row tile of the tokens holds 17 rows"
+    },
+    {
+      "id": "b24_s1337",
+      "axes": {
+        "batch": 24,
+        "seq_len": 1337
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 24 x sequence 1337 (32088 tokens): 24 sequences of an unaligned length; last 128-row tile of the tokens holds 88 rows, of each sequence 57"
+    },
+    {
+      "id": "b1_s173",
+      "axes": {
+        "batch": 1,
+        "seq_len": 173
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 173: length 13 mod 16, token count 13 mod 32; last 128-row tile of the tokens holds 45 rows"
+    },
+    {
+      "id": "b5_s6145_eps1em5_flat",
+      "axes": {
+        "batch": 5,
+        "seq_len": 6145
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 6145 (30725 tokens): length 1 past a multiple of 2048; last 64-, 128- and 256-row tiles hold 1, 1 and 1 rows; the first sequence flat; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "b1_s192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 192: length an odd multiple of 64 (3 x 64); last 128-row tile of the tokens holds 64 rows"
+    },
+    {
+      "id": "b5_s6144",
+      "axes": {
+        "batch": 5,
+        "seq_len": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 6144 (30720 tokens): length an odd multiple of 2048 (3 x 2048)"
+    },
+    {
+      "id": "b1_s205",
+      "axes": {
+        "batch": 1,
+        "seq_len": 205
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 205: length 13 mod 16, token count 13 mod 32; last 128-row tile of the tokens holds 77 rows"
+    },
+    {
+      "id": "b40_s700",
+      "axes": {
+        "batch": 40,
+        "seq_len": 700
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 40 x sequence 700 (28000 tokens): 40 sequences of an unaligned length; last 128-row tile of the tokens holds 96 rows, of each sequence 60"
+    },
+    {
+      "id": "b1_s247",
+      "axes": {
+        "batch": 1,
+        "seq_len": 247
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 247: length 7 mod 16, token count 23 mod 32; last 128-row tile of the tokens holds 119 rows"
+    },
+    {
+      "id": "b13_s2092",
+      "axes": {
+        "batch": 13,
+        "seq_len": 2092
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 13 x sequence 2092 (27196 tokens): length 12 mod 16, token count 28 mod 32; last 128-row tile of the tokens holds 60 rows, of each sequence 44"
+    },
+    {
+      "id": "b1_s257",
+      "axes": {
+        "batch": 1,
+        "seq_len": 257
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 257: length 1 mod 16, token count 1 mod 32; last 128-row tile of the tokens holds 1 rows"
+    },
+    {
+      "id": "b7_s3822",
+      "axes": {
+        "batch": 7,
+        "seq_len": 3822
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 3822 (26754 tokens): length 14 mod 16, token count 2 mod 32; last 128-row tile of the tokens holds 2 rows, of each sequence 110"
+    },
+    {
+      "id": "b2_s139_eps1em5_flat",
+      "axes": {
+        "batch": 2,
+        "seq_len": 139
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 139 (278 tokens): length 11 mod 16, token count 22 mod 32; last 128-row tile of the tokens holds 22 rows, of each sequence 11; the first sequence flat; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "b3_s8130_flat",
+      "axes": {
+        "batch": 3,
+        "seq_len": 8130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 8130 (24390 tokens): last 64-, 128- and 256-row tiles hold 2, 66 and 194 rows; the first sequence flat"
+    },
+    {
+      "id": "b1_s347",
+      "axes": {
+        "batch": 1,
+        "seq_len": 347
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 347: length 11 mod 16, token count 27 mod 32; last 128-row tile of the tokens holds 91 rows"
+    },
+    {
+      "id": "b5_s4099_seqtail",
+      "axes": {
+        "batch": 5,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 4099 (20495 tokens): length 3 past a multiple of 4096; last 64-, 128- and 256-row tiles hold 3, 3 and 3 rows; the last token of every sequence carries 8 times the output gradient"
+    },
+    {
+      "id": "b1_s384",
+      "axes": {
+        "batch": 1,
+        "seq_len": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 384: length an odd multiple of 128 (3 x 128)"
+    },
+    {
+      "id": "b9_s2065",
+      "axes": {
+        "batch": 9,
+        "seq_len": 2065
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 9 x sequence 2065 (18585 tokens): length 1 mod 16, token count 25 mod 32; last 128-row tile of the tokens holds 25 rows, of each sequence 17"
+    },
+    {
+      "id": "b1_s433",
+      "axes": {
+        "batch": 1,
+        "seq_len": 433
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 433: length 1 mod 16, token count 17 mod 32; last 128-row tile of the tokens holds 49 rows"
+    },
+    {
+      "id": "b9_s2017",
+      "axes": {
+        "batch": 9,
+        "seq_len": 2017
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 9 x sequence 2017 (18153 tokens): length 1 mod 16, token count 9 mod 32; last 128-row tile of the tokens holds 105 rows, of each sequence 97"
+    },
+    {
+      "id": "b2_s254",
+      "axes": {
+        "batch": 2,
+        "seq_len": 254
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 254 (508 tokens): length 14 mod 16, token count 28 mod 32; last 128-row tile of the tokens holds 124 rows, of each sequence 126"
+    },
+    {
+      "id": "b32_s512",
+      "axes": {
+        "batch": 32,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 32 x sequence 512 (16384 tokens): the encoder inventory's training point (BGE-large-en-v1.5's context)"
+    },
+    {
+      "id": "b1_s512",
+      "axes": {
+        "batch": 1,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 512: one sequence of BGE-large-en-v1.5's 512-token context"
+    },
+    {
+      "id": "b2_s8129",
+      "axes": {
+        "batch": 2,
+        "seq_len": 8129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 8129 (16258 tokens): last 64-, 128- and 256-row tiles hold 1, 65 and 193 rows"
+    },
+    {
+      "id": "b1_s515",
+      "axes": {
+        "batch": 1,
+        "seq_len": 515
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 515: length 3 past a multiple of 512; last 128-row tile of the tokens holds 3 rows"
+    },
+    {
+      "id": "b2_s7680_flat",
+      "axes": {
+        "batch": 2,
+        "seq_len": 7680
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 7680 (15360 tokens): length an odd multiple of 512 (15 x 512); the first sequence flat"
+    },
+    {
+      "id": "b2_s271_eps1em5_flat",
+      "axes": {
+        "batch": 2,
+        "seq_len": 271
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 271 (542 tokens): length 15 mod 16, token count 30 mod 32; last 128-row tile of the tokens holds 30 rows, of each sequence 15; the first sequence flat; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "b2_s6940",
+      "axes": {
+        "batch": 2,
+        "seq_len": 6940
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 6940 (13880 tokens): last 64-, 128- and 256-row tiles hold 28, 28 and 28 rows"
+    },
+    {
+      "id": "b1_s729",
+      "axes": {
+        "batch": 1,
+        "seq_len": 729
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 729: length 9 mod 16, token count 25 mod 32; last 128-row tile of the tokens holds 89 rows"
+    },
+    {
+      "id": "b13_s1025",
+      "axes": {
+        "batch": 13,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 13 x sequence 1025 (13325 tokens): length 1 past a multiple of 1024; last 128-row tile of the tokens holds 13 rows, of each sequence 1"
+    },
+    {
+      "id": "b6_s138",
+      "axes": {
+        "batch": 6,
+        "seq_len": 138
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 138 (828 tokens): length 10 mod 16, token count 28 mod 32; last 128-row tile of the tokens holds 60 rows, of each sequence 10"
+    },
+    {
+      "id": "b11_s1025_eps1em5_flat",
+      "axes": {
+        "batch": 11,
+        "seq_len": 1025
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 11 x sequence 1025 (11275 tokens): length 1 past a multiple of 1024; last 128-row tile of the tokens holds 11 rows, of each sequence 1; the first sequence flat; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "b2_s500",
+      "axes": {
+        "batch": 2,
+        "seq_len": 500
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 500 (1000 tokens): length 4 mod 16, token count 8 mod 32; last 128-row tile of the tokens holds 104 rows, of each sequence 116"
+    },
+    {
+      "id": "b7_s1449",
+      "axes": {
+        "batch": 7,
+        "seq_len": 1449
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 1449 (10143 tokens): length 9 mod 16, token count 31 mod 32; last 128-row tile of the tokens holds 31 rows, of each sequence 41"
+    },
+    {
+      "id": "b5_s205_flat",
+      "axes": {
+        "batch": 5,
+        "seq_len": 205
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 205 (1025 tokens): length 13 mod 16, token count 1 mod 32; last 128-row tile of the tokens holds 1 rows, of each sequence 77; the first sequence flat"
+    },
+    {
+      "id": "b7_s1364",
+      "axes": {
+        "batch": 7,
+        "seq_len": 1364
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 1364 (9548 tokens): length 4 mod 16, token count 12 mod 32; last 128-row tile of the tokens holds 76 rows, of each sequence 84"
+    },
+    {
+      "id": "b2_s515_flat",
+      "axes": {
+        "batch": 2,
+        "seq_len": 515
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 515 (1030 tokens): length 3 past a multiple of 512; the first sequence flat"
+    },
+    {
+      "id": "b6_s1426",
+      "axes": {
+        "batch": 6,
+        "seq_len": 1426
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 1426 (8556 tokens): length 2 mod 16, token count 12 mod 32; last 128-row tile of the tokens holds 108 rows, of each sequence 18"
+    },
+    {
+      "id": "b1_s1030",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1030
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1030: length 6 past a multiple of 1024; last 128-row tile of the tokens holds 6 rows"
+    },
+    {
+      "id": "b2_s4103",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4103
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4103 (8206 tokens): length 7 past a multiple of 4096; last 64-, 128- and 256-row tiles hold 7, 7 and 7 rows"
+    },
+    {
+      "id": "b7_s149_eps1em5_flat",
+      "axes": {
+        "batch": 7,
+        "seq_len": 149
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 149 (1043 tokens): length 5 mod 16, token count 19 mod 32; last 128-row tile of the tokens holds 19 rows, of each sequence 21; the first sequence flat; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192: one sequence of BGE-M3's context, the sequence-length maximum"
+    },
+    {
+      "id": "b1_s1280",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1280
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1280: length an odd multiple of 256 (5 x 256)"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 2048 (8192 tokens): four 2048-token sequences"
+    },
+    {
+      "id": "b5_s300",
+      "axes": {
+        "batch": 5,
+        "seq_len": 300
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 300 (1500 tokens): length 12 mod 16, token count 28 mod 32; last 128-row tile of the tokens holds 92 rows, of each sequence 44"
+    },
+    {
+      "id": "b1_s8191_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8191: last 64-, 128- and 256-row tiles hold 63, 127 and 255 rows; the last token carries 8 times the output gradient"
+    },
+    {
+      "id": "b7_s280",
+      "axes": {
+        "batch": 7,
+        "seq_len": 280
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 280 (1960 tokens): length 8 mod 16, token count 8 mod 32; last 128-row tile of the tokens holds 40 rows, of each sequence 24"
+    },
+    {
+      "id": "b1_s8128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8128: length an odd multiple of 64 (127 x 64)"
+    },
+    {
+      "id": "b1_s2047",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2047
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2047: length 15 mod 16, token count 31 mod 32; last 128-row tile of the tokens holds 127 rows"
+    },
+    {
+      "id": "b1_s7936",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7936
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7936: length an odd multiple of 256 (31 x 256)"
+    },
+    {
+      "id": "b1_s2049",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2049: length 1 past a multiple of 2048; last 128-row tile of the tokens holds 1 rows"
+    },
+    {
+      "id": "b2_s3072",
+      "axes": {
+        "batch": 2,
+        "seq_len": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 3072 (6144 tokens): length an odd multiple of 1024 (3 x 1024)"
+    },
+    {
+      "id": "b2_s1026",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 1026 (2052 tokens): length 2 past a multiple of 1024; last 128-row tile of the tokens holds 4 rows, of each sequence 2"
+    },
+    {
+      "id": "b17_s333",
+      "axes": {
+        "batch": 17,
+        "seq_len": 333
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 17 x sequence 333 (5661 tokens): 17 sequences of an unaligned length; last 128-row tile of the tokens holds 29 rows, of each sequence 77"
+    },
+    {
+      "id": "b3_s702_eps1em5_flat",
+      "axes": {
+        "batch": 3,
+        "seq_len": 702
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 702 (2106 tokens): length 14 mod 16, token count 26 mod 32; last 128-row tile of the tokens holds 58 rows, of each sequence 62; the first sequence flat; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "b11_s508",
+      "axes": {
+        "batch": 11,
+        "seq_len": 508
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 11 x sequence 508 (5588 tokens): length 12 mod 16, token count 20 mod 32; last 128-row tile of the tokens holds 84 rows, of each sequence 124"
+    },
+    {
+      "id": "b1_s3317",
+      "axes": {
+        "batch": 1,
+        "seq_len": 3317
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 3317: length 5 mod 16, token count 21 mod 32; last 128-row tile of the tokens holds 117 rows"
+    },
+    {
+      "id": "b2_s2560_eps1em5_flat",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2560
+      },
+      "scalars": {
+        "epsilon": 1e-05
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2560 (5120 tokens): length an odd multiple of 512 (5 x 512); the first sequence flat; LayerNorm epsilon 1e-5 (BGE-M3, BGE-reranker-v2-m3)"
+    },
+    {
+      "id": "b7_s513",
+      "axes": {
+        "batch": 7,
+        "seq_len": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 513 (3591 tokens): length 1 past a multiple of 512; last 128-row tile of the tokens holds 7 rows, of each sequence 1"
+    },
+    {
+      "id": "b1_s4656",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4656
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4656: last 64-, 128- and 256-row tiles hold 48, 48 and 48 rows"
+    },
+    {
+      "id": "b7_s533",
+      "axes": {
+        "batch": 7,
+        "seq_len": 533
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 533 (3731 tokens): length 5 mod 16, token count 19 mod 32; last 128-row tile of the tokens holds 19 rows, of each sequence 21"
+    },
+    {
+      "id": "b2_s2249",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2249
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2249 (4498 tokens): length 9 mod 16, token count 18 mod 32; last 128-row tile of the tokens holds 18 rows, of each sequence 73"
+    },
+    {
+      "id": "b5_s761",
+      "axes": {
+        "batch": 5,
+        "seq_len": 761
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 761 (3805 tokens): length 9 mod 16, token count 29 mod 32; last 128-row tile of the tokens holds 93 rows, of each sequence 121"
+    },
+    {
+      "id": "b2_s2051",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2051 (4102 tokens): length 3 past a multiple of 2048; last 128-row tile of the tokens holds 6 rows, of each sequence 3"
+    },
+    {
+      "id": "b32_s128",
+      "axes": {
+        "batch": 32,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 32 x sequence 128 (4096 tokens): 32 of the shortest sequences"
+    },
+    {
+      "id": "b1_s4097_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: length 1 past a multiple of 4096; last 64-, 128- and 256-row tiles hold 1, 1 and 1 rows; the last token of every sequence carries 8 times the output gradient"
+    }
+  ]
+}

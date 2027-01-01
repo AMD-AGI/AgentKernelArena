@@ -1,0 +1,147 @@
+schema_version: 3
+description: >-
+  Forward of the BGE encoders' attention block (Transformers BertAttention; XLMRobertaAttention is the same code;
+  training: no cache, no padding, dropout 0) in bfloat16, per sequence of seq_len tokens. q = hidden_states @
+  query_weight^T + query_bias, k = hidden_states @ key_weight^T + key_bias and v = hidden_states @ value_weight^T +
+  value_bias (16 heads of 64); non-causal softmax attention with scale 1/8, every query of a sequence over every key of
+  that sequence (no mask); the heads concatenated, a; y = a @ dense_weight^T + dense_bias + hidden_states; out = (y -
+  mean(y)) / sqrt(var(y) + epsilon) * layer_norm_weight + layer_norm_bias, the LayerNorm over the 1024 channels with the
+  biased variance, bfloat16 [batch, seq_len, 1024]. epsilon is the models' layer_norm_eps: 1e-12 (BGE-large-en-v1.5, the
+  default) or 1e-5 (BGE-M3, BGE-reranker-v2-m3); these two values are the task's domain (inputs.py refuses any other).
+operator: {name: bert_attention_block, category: attention}
+interface:
+  axes:
+    batch:
+      kind: var
+      min: 1
+      max: 64
+      description: >-
+        Sequences in the training micro-batch; batch x seq_len is at most 32768 tokens (64 x 512, 4 x 8192), which
+        inputs.py enforces.
+    seq_len:
+      kind: var
+      min: 128
+      max: 8192
+      description: Tokens per sequence (the contexts are 512 for BGE-large-en-v1.5 and 8192 for BGE-M3).
+    hidden_size: {kind: const, value: 1024, description: Model width.}
+    num_attention_heads: {kind: const, value: 16, description: 'Attention heads (query, key and value alike).'}
+    head_dim: {kind: const, value: 64, description: Channels per head.}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: >-
+        The layer input (the previous layer's output LayerNorm), also the residual. In cases whose id ends in _flat,
+        the first sequence (the only one at batch 1) is flat: small vectors whose LayerNorm input has a variance near
+        2^-20 to 2^-15.
+      distribution: {kind: generator}
+    query_weight:
+      kind: tensor
+      shape: [hidden_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    query_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    key_weight:
+      kind: tensor
+      shape: [hidden_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    key_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    value_weight:
+      kind: tensor
+      shape: [hidden_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    value_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+    dense_weight:
+      kind: tensor
+      shape: [hidden_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: The output projection (attention.output.dense), [out, in].
+      distribution: {kind: generator}
+    dense_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        attention.output.dense bias; in cases whose id ends in _flat, -dense_weight @ value_bias rounded to bfloat16
+        in place of its draw.
+      distribution: {kind: generator}
+    layer_norm_weight:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: attention.output.LayerNorm weight.
+      distribution: {kind: generator}
+    layer_norm_bias:
+      kind: tensor
+      shape: [hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: attention.output.LayerNorm bias.
+      distribution: {kind: generator}
+    epsilon:
+      kind: scalar
+      dtype: float32
+      default: 1.0e-12
+      description: >-
+        attention.output.LayerNorm epsilon (config.json layer_norm_eps), added to the biased variance inside the square
+        root: 1e-12 (BGE-large-en-v1.5) or 1e-5 (BGE-M3, BGE-reranker-v2-m3); the domain is these two values, and
+        inputs.py refuses any other.
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    license: Apache-2.0
+    path:
+      - src/transformers/models/bert/modeling_bert.py
+      - src/transformers/models/xlm_roberta/modeling_xlm_roberta.py
+    modifications: >-
+      BertAttention.forward (modeling_bert.py lines 306-324) as a training step of the encoder runs it (self-attention,
+      no cache, no padding mask, dropout 0) with Transformers' "eager" attention implementation, as a function of the
+      input, the module's parameters and the LayerNorm's epsilon, and the functions and modules it calls:
+      BertSelfAttention.forward (lines 166-205), eager_attention_forward (lines 112-137) and BertSelfOutput.forward
+      (lines 290-294). XLMRobertaAttention.forward (modeling_xlm_roberta.py lines 351-369) with
+      XLMRobertaSelfAttention.forward (lines 211-250), eager_attention_forward (lines 157-182) and
+      XLMRobertaSelfOutput.forward (lines 335-339) is the same code. Without padding there is no attention mask, so
+      every query attends to every key of its sequence. The models' default "sdpa" implementation is not ported: the
+      scoring image's scaled_dot_product_attention flash and memory-efficient kernels return nondeterministic, sometimes
+      wrong results for long non-causal sequences of 64-channel heads. The attention runs on groups of sequences whose
+      logits hold at most 2^30 elements, and one sequence at a time when seq_len is not a multiple of 64 (in the
+      scoring image the batched bfloat16 logit product is intermittently wrong for many sequences at lengths just above
+      a multiple of 64); every row still spans all keys of its sequence. nn.Linear calls are F.linear, nn.LayerNorm is
+      F.layer_norm with the epsilon input, dropout (the identity at p 0) is dropped, and run() writes the result into
+      the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.00002}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
