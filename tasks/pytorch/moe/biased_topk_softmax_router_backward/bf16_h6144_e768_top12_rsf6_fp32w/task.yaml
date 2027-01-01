@@ -1,0 +1,99 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the MoE router of LongCat-Flash (Transformers LongcatFlashTopkRouter) in a
+  training step. The forward is the biased_topk_softmax_router task's: router_logits = hidden_states @ weight.T in
+  float32 (bfloat16 hidden states, float32 classifier weight, as the checkpoint stores it; no router bias); p =
+  softmax of a token's 768 logits in float32; the 12 experts with the largest p + e_score_correction_bias (float32)
+  are chosen, each row in ascending expert id; topk_weights = 6.0 * p_chosen (routed_scaling_factor), float32, with
+  no renormalization. Experts 0-511 are routed and 512-767 zero-computation experts; the router treats them alike.
+  Given grad_topk_weights in that order (float32), the outputs are the gradients of hidden_states (bfloat16) and
+  weight (float32): with a = 6.0 * grad_topk_weights at the 12 chosen experts and 0 at the other 756, the softmax's
+  backward gives every one of the 768 logits a gradient, grad_logits = p * (a - sum(a * p)); then
+  grad_hidden_states = grad_logits @ weight and grad_weight = grad_logits.T @ hidden_states. The choice of experts is
+  recomputed from the inputs and gets no gradient; e_score_correction_bias is a buffer that only enters the choice,
+  so it gets none either. Nothing the forward saved is given. The generator redraws every row whose choice has a near
+  tie (see README.md), so the choice is the same for every kernel that recomputes the logits and probabilities in
+  float32 as the module does.
+operator:
+  name: biased_topk_softmax_router_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 6144, description: Model hidden size.}
+    n_experts: {kind: const, value: 768, description: "Experts the router scores: 512 routed (n_routed_experts) and 256 zero-computation (zero_expert_num)."}
+    top_k: {kind: const, value: 12, description: Experts selected per token (moe_topk).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 8 outlier channels at 16
+        times the median scale, unit mean square, plus a mean of norm 28 shared by every token. In cases whose id ends
+        in _saturated, one token in 16 (at least 2, never the first or the last) is moved so that 2 to 4 experts'
+        logits lie within 3 of a largest logit of 160 to 250, and two tokens are lowered along the common row's
+        direction (largest logit -60 to -50); in cases whose id ends in _collapsed, every token carries a shared
+        component 16 v that four routed experts' rows read.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32 classifier weight, from the trained per-tensor statistics by expert kind (inputs.py): routed own parts
+        of norm 1.69 exp(0.149 z), zero-computation own parts of norm 1.04 exp(0.08 z) plus a shared vector of norm
+        1.54, columns scaled by exp(0.19 z) and 1.4% of them by 5 more, a common row of norm 1.5. In cases whose id
+        ends in _collapsed, four routed experts' rows also carry (5, 5.5, 6, 6.5) / 16 v.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        float32 (the checkpoint keeps the buffer in float32): auxiliary-loss-free balancing over all 768 experts
+        (inputs.py), the zero-computation experts' biases averaging 0, noise of 1e-5 (redrawn in cases whose id ends
+        in _saturated until the values ranked 8 to 13 are clearly apart), and two routed experts at -0.97; selection
+        scores take both signs. Cases whose id ends in _negbias subtract 1.5 (every selection score negative).
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: float32
+      distribution: {kind: generator}
+      description: >-
+        Gradient of the forward's topk_weights, each row in ascending expert id (inputs.py): root mean square
+        2^-21 sqrt(6144) in a routed expert's slot and twice that in a zero-computation expert's (a token-mean loss),
+        each token's row scaled by exp(0.5 z) and its 12 values sharing a component, one token in 8 a further 2^-20
+        smaller; a fair coin per draw scales the whole draw by 2^12 (a token-sum loss). In cases whose id ends in
+        _saturated, the saturated tokens' rows are 2^-8 smaller and divided by their hidden state's RMS. Drawn last,
+        one token in 64 (at least one) has a zero row. The first and the last token's rows keep the plain scale (never
+        smaller, zero or saturated).
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: float32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/longcat_flash/modeling_longcat_flash.py
+    license: Apache-2.0
+    modifications: >-
+      LongcatFlashTopkRouter.forward (lines 142-149) and get_topk_indices (lines 151-155, its @torch.no_grad() decorator
+      included; the class at 130-155) with LongCat-Flash's configuration (512 routed and 256 zero-computation experts,
+      top-12, routed_scaling_factor 6.0, no router bias) and the module's classifier weight and e_score_correction_bias
+      passed in. run() makes the hidden states and the weight autograd leaves, runs that forward, sorts each row's (id,
+      weight) pairs by expert id (the order of the task's topk_weights and grad_topk_weights), takes the backward with
+      torch.autograd.grad and copies the two gradients into the preallocated outputs.
+compare:
+  grad_hidden_states: {bound: baseline_relative, k: 8, max_violation_fraction: 2.0e-6}
+  grad_weight: {bound: sqnr, min_db: 80}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
