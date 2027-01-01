@@ -86,9 +86,10 @@ All drawn by `inputs.py`; synthetic, weights at the config's `initializer_range`
   a correction bias of standard deviation 0.01 for the choice, the chosen scores renormalized and multiplied by 1.5.
   Outside the stress cases the busiest expert gets 2.15 to 5.38 times the mean load, up to 36 experts get no row, the
   mean first and sixth weights are 0.438 to 0.469 and 0.138 to 0.145, and every weight lies between 0.022 and 1.26.
-- Tail experts: the four experts with the most pairs of weight 0.25 or more keep only such pairs, the rest moved to the
-  token's best other expert, until their counts are 1, 3, 31 and 255 past a multiple of 256 (of 128 or 64 where fewer
-  pairs exist): none below 1536 tokens, all four from 6144 up, residues modulo 256 from 18454 up.
+- Tail experts: up to four experts (the four with the most pairs of weight 0.25 or more, `_collapsed`'s 4 hot experts
+  excepted) keep only such pairs, the rest moved to the token's best other expert, until their counts are 1, 3, 31
+  and -1 modulo 256 (or 128 or 64 where fewer pairs exist; skipped where too few): none below 1536 tokens or in
+  `_collapsed`; elsewhere all four from 6144 up, at 256-row residues from 24789 up.
 - `_collapsed`: 4 experts with router row `(10/16) m`, in nearly every token's top 6. `_peaked`: logits of mean about
   -18 and standard deviation about 7 (0.31% to 1.17% of the weights below 0.01). `_sparse`: 16 experts (0-3, 252-255 and
   a run of 8) never chosen. `_hardtail`: the tail experts' `w2` 8 times larger.

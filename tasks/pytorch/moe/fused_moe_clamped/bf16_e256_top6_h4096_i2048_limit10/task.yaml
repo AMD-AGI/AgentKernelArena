@@ -65,11 +65,11 @@ interface:
       distribution: {kind: generator}
       description: >-
         DeepseekV4TopKRouter's choice in float64 on the hidden states (inputs.py): the 6 best biased scores of the 256
-        experts, largest weight first; a token's ids are distinct. Four tail experts' row counts are set to 1, 3, 31
-        and 255 past a multiple of 256 (of 128 or 64 where fewer pairs exist) by moving their smallest-weight pairs to
-        the token's best other expert. Cases named _collapsed give 4 experts router rows along m (in nearly every
-        token's top 6); _peaked use logits of mean about -18 and standard deviation about 7; _sparse leave 16 experts
-        (0-3, 252-255 and a run of 8) unchosen.
+        experts, largest weight first; a token's ids are distinct. Up to four tail experts' row counts are set to 1,
+        3, 31 and -1 modulo 256 (or 128 or 64 where fewer pairs exist) by moving their smallest-weight pairs to the
+        token's best other expert. Cases named _collapsed give 4 experts router rows along m (in nearly every token's
+        top 6); _peaked use logits of mean about -18 and standard deviation about 7; _sparse leave 16 experts (0-3,
+        252-255 and a run of 8) unchosen.
   outputs:
     out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
   generator: {file: inputs.py, symbol: make_inputs}

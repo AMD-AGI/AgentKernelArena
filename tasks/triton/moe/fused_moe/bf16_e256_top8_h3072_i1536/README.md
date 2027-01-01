@@ -87,10 +87,10 @@ are not read). Ranges are over both draws of every case.
   order (the generator's last draw), as the router's unsorted top-k leaves it. Outside the stress cases the
   busiest expert gets 2.88 to 8.06 times the mean load and up to 48 experts no row (at most one from 4096 tokens
   up).
-- Tail experts: the four experts with the most pairs of weight 0.1 or more keep only such pairs, their lowest-weight
-  pairs moved to the token's best other expert, until their counts are 1, 3, 31 and 255 past a multiple of 256 (of 128
-  or 64 where fewer pairs exist). On the scored draws: none below 512 tokens, all four from 1534 up, all four with
-  256-row residues from 7176 up.
+- Tail experts: up to four experts (the four with the most pairs of weight 0.1 or more, `_collapsed`'s 4 hot experts
+  excepted) keep only such pairs, their lowest-weight pairs moved to the token's best other expert, until their counts
+  are 1, 3, 31 and -1 modulo 256 (or 128 or 64 where fewer pairs exist; skipped where too few). On the scored draws:
+  none below 512 tokens, all four from 1534 up, all four with 256-row residues from 7176 up.
 - `_collapsed`: 4 experts read the common component, so each is in nearly every token's top 8. `_peaked`: logits of
   mean -12 and standard deviation 4, on the sigmoid's exponential tail (25.5% to 30.6% of the weights below 0.01; the
   busiest expert takes 67.9% to 77.3% of the tokens). `_sparse`: 16 experts (the first 4, the last 4 and a run of 8)

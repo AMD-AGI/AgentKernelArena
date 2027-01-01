@@ -27,15 +27,15 @@ Each router row is normal with standard deviation 2/sqrt(3072) orthogonal to m, 
 (-4/16) m, so the logits have a mean of about -4 and a standard deviation of about 2, and the experts' loads differ as
 a trained router's do. The correction bias is normal with standard deviation 0.01.
 
-Four "tail experts" get row counts just past a multiple of a GEMM tile, so that experts' last, partial tiles are
-checked: the four experts with the most pairs of routing weight 0.1 or more keep only such pairs, and the fewest of
-those are moved away until their counts are 1, 3, 31 and 255 past a multiple of 256 (at least 257, 259, 287 and 511
-rows); where too few pairs remain, the same residues modulo 128 or 64 (at least one whole tile and the residue). An
-expert with too few such pairs even for that is left as drawn, so small cases have fewer tail experts or none. A
-moved pair goes to the expert with the best biased score outside the token's 8, the tail experts and dead experts,
-and the token's 8 weights are its experts' scores renormalized again. Every pair of a tail expert
-keeps a weight of 0.1 or more, so leaving out any of its rows changes the token's output by much more than rounding
-does.
+Up to four "tail experts" get row counts just past a multiple of a GEMM tile, so that experts' last, partial tiles are
+checked: the four experts with the most pairs of routing weight 0.1 or more (a collapsed router's hot experts
+excepted) keep only such pairs, and the fewest of those are moved away until their counts are 1, 3, 31 and -1 modulo
+256 (at least 257, 259, 287 and 511 rows); where too few pairs remain, the same residues modulo 128 or 64 (at least
+129, 131, 159 and 255, or 65, 67, 95 and 127 rows). An expert with too few such pairs even for that is left as drawn,
+so small cases have fewer tail experts or none. A moved pair goes to the expert with the best biased score outside
+the token's 8, the tail experts and dead experts, and the token's 8 weights are its experts' scores renormalized
+again. Every pair of a tail expert keeps a weight of 0.1 or more, so leaving out any of its rows changes the token's
+output by much more than rounding does.
 
 Cases whose id ends in "_hardtail" scale the tail experts' w2 by 8 (a power of two, after every random draw), so
 that each of their rows carries several times a whole ordinary token's output power.
@@ -146,9 +146,9 @@ def _tail_count(available, residue):
 
 
 def tail_experts(hidden_states, router, bias, weights, ids, allowed, hot):
-    """Set four experts' row counts just past a multiple of a tile (see the module docstring); a collapsed router's
-    hot experts are not among them. Draws no random numbers. Returns the new (weights, ids) and the tail experts with
-    their counts."""
+    """Set up to four experts' row counts just past a multiple of a tile (see the module docstring); a collapsed
+    router's hot experts are not among them, and one with too few pairs (_tail_count gives None) is left as drawn.
+    Draws no random numbers. Returns the new (weights, ids) and the tail experts set, with their counts."""
     experts = router.shape[0]
     candidate = allowed.clone()
     candidate[hot] = False
