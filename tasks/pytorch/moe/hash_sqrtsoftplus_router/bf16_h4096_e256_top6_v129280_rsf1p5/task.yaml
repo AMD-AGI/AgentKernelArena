@@ -1,0 +1,84 @@
+schema_version: 3
+description: >-
+  Hash-routing MoE router of DeepSeek-V4-Flash's first three MoE layers (Transformers DeepseekV4HashRouter) in a
+  training forward. Each token's 6 experts are tid2eid[input_ids], its token id's row of the hash table; their
+  logits are hidden_states @ weight.T (bfloat16 operands) and their scores sqrt(softplus(logit)) (PyTorch's softplus,
+  the identity above 20). topk_weights are those scores divided by (their sum + 1e-20), times routed_scaling_factor =
+  1.5, in bfloat16. Each row of topk_ids (int64) lists its 6 expert ids in ascending order, each weight in its
+  expert's slot. Only the 6 looked-up experts' logits enter the outputs. The module rounds the logits, the softplus,
+  the scores and the weights' arithmetic to bfloat16; a kernel may keep them in float32.
+operator:
+  name: hash_sqrtsoftplus_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 4096, description: Model hidden size.}
+    n_experts: {kind: const, value: 256, description: Routed experts (n_routed_experts).}
+    top_k: {kind: const, value: 6, description: "Experts per token (num_experts_per_tok), the table's row width."}
+    vocab_size: {kind: const, value: 129280, description: Token ids the table maps (vocab_size).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm outputs (inputs.py). The first and the last token's 6 logits are 1.5, -1, 0.5, -2, -0.5
+        and 2 in ascending expert id. In cases whose id ends in _saturated, one token in 16 has a logit between 92
+        and 108 (half of them) or 14 and 90 (the other half) for one of its 6 experts, two tokens have their logits
+        spread over -24 to -16, one token in 64 more (at least 16) all its logits over -85 to -81 and one in 256 (at
+        least 4) all over -88.5 to -87.5, both on bfloat16's grid.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: Gate weight with the trained hash-layer gates' shape statistics, logits about -2 +- 2 (inputs.py).
+    input_ids:
+      kind: tensor
+      shape: [n_tokens]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+      description: >-
+        Zipf-distributed token ids in [0, vocab_size) (inputs.py); the first token's id is 0 and the last token's
+        vocab_size - 1. In cases whose id ends in _collapsed, 90% of the tokens carry one of three ids; in cases whose
+        id ends in _repeated, a run of all but n_tokens // 64 of the tokens carries one id.
+    tid2eid:
+      kind: tensor
+      shape: [vocab_size, top_k]
+      dtype: int64
+      role: index
+      distribution: {kind: generator}
+      description: >-
+        The hash table (inputs.py): 6 distinct expert ids in [0, n_experts) per token id, in random order; the first
+        row holds expert 0 and the last row expert n_experts - 1. A frozen buffer.
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: bfloat16}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v4/modeling_deepseek_v4.py
+    license: Apache-2.0
+    modifications: >-
+      DeepseekV4HashRouter.forward (lines 1117-1126; the class at 1098-1126) with DeepSeek-V4-Flash's configuration
+      (top-6, scoring_func sqrtsoftplus, routed_scaling_factor 1.5) and the module's weight and tid2eid buffer and the
+      token ids passed in; the score function is ACT2FN["sqrtsoftplus"] (SqrtSoftplusActivation,
+      src/transformers/activations.py lines 217-221), written as F.softplus(logits).sqrt(). The module keeps the table's
+      order of a row's 6 experts; run() sorts each row's (id, weight) pairs by expert id after the module's computation
+      (the task's order) and copies the weights and ids into the preallocated outputs. The router logits, which the MoE
+      block discards, are not returned.
+compare:
+  topk_weights: {bound: baseline_relative, k: 8}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
