@@ -1,0 +1,652 @@
+{
+ "description": "Training micro-batches of Gemma 3n E4B on one device, batch x sequence length flattened into m (the head treats every token alone), from one 81-token sample to 9216 tokens (for example 18 x 512). Seven performance cases: 81, 128, 512, 1024, 2048, 4093 (the Census training inventory point, batch 1 x 4093) and 8192 tokens (101x), also checked. The 57 correctness-only cases cover every residue of m modulo 32, each also below 5100 tokens, every residue modulo 4 in [81, 128) and in each power-of-two bucket from 128 tokens up (the last, 8192 to 9216, including the maximum), token counts 1 to 3 past multiples of 64 to 8192 (129-131, 1025, 4097-4099, 8193-8195), odd multiples of every power of two from 16 to 8192, both below and above half the axis maximum for 64 to 2048, partial last tiles of 127 and 255 rows (127, 255 and 8959 tokens), and both sides of the token count where the [m, 262400] output passes 2^31 elements (8184 and 8185); the cases from 8185 tokens up put rows past that point. The largest case comes first, and small and large cases alternate.",
+ "cases": [
+  {
+   "id": "m9216",
+   "axes": {
+    "m": 9216
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4608; the axis maximum; m mod 32 = 0, m mod 4 = 0 in [8192, 9216], an odd multiple of 1024, the output passes 2^31 elements"
+  },
+  {
+   "id": "m81",
+   "axes": {
+    "m": 81
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "81 tokens; the axis minimum, one 81-token sample; 101 times below the largest timed size; m mod 32 = 17"
+  },
+  {
+   "id": "m9198",
+   "axes": {
+    "m": 9198
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4599; m mod 32 = 14, m mod 4 = 2 in [8192, 9216], the output passes 2^31 elements"
+  },
+  {
+   "id": "m96",
+   "axes": {
+    "m": 96
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "96 tokens; m mod 32 = 0, an odd multiple of 32"
+  },
+  {
+   "id": "m9184",
+   "axes": {
+    "m": 9184
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4592; m mod 32 = 0, m mod 4 = 0 in [8192, 9216], an odd multiple of 32, the output passes 2^31 elements"
+  },
+  {
+   "id": "m98",
+   "axes": {
+    "m": 98
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "98 tokens; m mod 32 = 2"
+  },
+  {
+   "id": "m9152",
+   "axes": {
+    "m": 9152
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4576; m mod 32 = 0, m mod 4 = 0 in [8192, 9216], an odd multiple of 64, the output passes 2^31 elements"
+  },
+  {
+   "id": "m109",
+   "axes": {
+    "m": 109
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "109 tokens; m mod 32 = 13"
+  },
+  {
+   "id": "m9115",
+   "axes": {
+    "m": 9115
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 1823; m mod 32 = 27, m mod 4 = 3 in [8192, 9216], the output passes 2^31 elements"
+  },
+  {
+   "id": "m110",
+   "axes": {
+    "m": 110
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "110 tokens; m mod 32 = 14"
+  },
+  {
+   "id": "m9088",
+   "axes": {
+    "m": 9088
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4544; m mod 32 = 0, m mod 4 = 0 in [8192, 9216], an odd multiple of 128, the output passes 2^31 elements"
+  },
+  {
+   "id": "m114",
+   "axes": {
+    "m": 114
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "114 tokens; m mod 32 = 18"
+  },
+  {
+   "id": "m9077",
+   "axes": {
+    "m": 9077
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 29 x sequence 313; m mod 32 = 21, m mod 4 = 1 in [8192, 9216], the output passes 2^31 elements"
+  },
+  {
+   "id": "m117",
+   "axes": {
+    "m": 117
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "117 tokens; m mod 32 = 21"
+  },
+  {
+   "id": "m8960",
+   "axes": {
+    "m": 8960
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4480; m mod 32 = 0, m mod 4 = 0 in [8192, 9216], an odd multiple of 256, the output passes 2^31 elements"
+  },
+  {
+   "id": "m120",
+   "axes": {
+    "m": 120
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "120 tokens; m mod 32 = 24"
+  },
+  {
+   "id": "m8959",
+   "axes": {
+    "m": 8959
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 17 x sequence 527; m mod 32 = 31, m mod 4 = 3 in [8192, 9216], a partial last tile of 255 rows for 256-row tiles, the output passes 2^31 elements"
+  },
+  {
+   "id": "m121",
+   "axes": {
+    "m": 121
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "121 tokens; m mod 32 = 25"
+  },
+  {
+   "id": "m8704",
+   "axes": {
+    "m": 8704
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4352; m mod 32 = 0, m mod 4 = 0 in [8192, 9216], an odd multiple of 512, the output passes 2^31 elements"
+  },
+  {
+   "id": "m123",
+   "axes": {
+    "m": 123
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "123 tokens; m mod 32 = 27"
+  },
+  {
+   "id": "m8195",
+   "axes": {
+    "m": 8195
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 1639; m mod 32 = 3, m mod 4 = 3 in [8192, 9216], 3 past a multiple of 4096, the output passes 2^31 elements"
+  },
+  {
+   "id": "m127",
+   "axes": {
+    "m": 127
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "127 tokens; m mod 32 = 31, a partial last tile of 127 rows for 128-row tiles"
+  },
+  {
+   "id": "m8194",
+   "axes": {
+    "m": 8194
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4097; m mod 32 = 2, m mod 4 = 2 in [8192, 9216], 2 past a multiple of 4096, the output passes 2^31 elements"
+  },
+  {
+   "id": "m128",
+   "axes": {
+    "m": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 128; the shortest sequence of the Census training range; m mod 32 = 0, m mod 4 = 0 in [128, 256), an odd multiple of 128"
+  },
+  {
+   "id": "m8193",
+   "axes": {
+    "m": 8193
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 2731; m mod 32 = 1, m mod 4 = 1 in [8192, 9216], 1 past a multiple of 4096, the output passes 2^31 elements"
+  },
+  {
+   "id": "m129",
+   "axes": {
+    "m": 129
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 129; m mod 32 = 1, m mod 4 = 1 in [128, 256), 1 past a multiple of 128"
+  },
+  {
+   "id": "m8192",
+   "axes": {
+    "m": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [8192, 9216], an odd multiple of 8192, the output passes 2^31 elements"
+  },
+  {
+   "id": "m130",
+   "axes": {
+    "m": 130
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 130; m mod 32 = 2, m mod 4 = 2 in [128, 256), 2 past a multiple of 128"
+  },
+  {
+   "id": "m8185",
+   "axes": {
+    "m": 8185
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8185; one token more: the output passes 2^31 elements in its last row; m mod 32 = 25, m mod 4 = 1 in [4096, 8192), the output passes 2^31 elements"
+  },
+  {
+   "id": "m131",
+   "axes": {
+    "m": 131
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 131; m mod 32 = 3, m mod 4 = 3 in [128, 256), 3 past a multiple of 128"
+  },
+  {
+   "id": "m8184",
+   "axes": {
+    "m": 8184
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8184; the most tokens whose output stays at or under 2^31 elements; m mod 32 = 24, m mod 4 = 0 in [4096, 8192)"
+  },
+  {
+   "id": "m144",
+   "axes": {
+    "m": 144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 144; m mod 32 = 16, m mod 4 = 0 in [128, 256), an odd multiple of 16"
+  },
+  {
+   "id": "m7186",
+   "axes": {
+    "m": 7186
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 7186; m mod 32 = 18, m mod 4 = 2 in [4096, 8192)"
+  },
+  {
+   "id": "m192",
+   "axes": {
+    "m": 192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 192; m mod 32 = 0, m mod 4 = 0 in [128, 256), an odd multiple of 64"
+  },
+  {
+   "id": "m6157",
+   "axes": {
+    "m": 6157
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6157; m mod 32 = 13, m mod 4 = 1 in [4096, 8192)"
+  },
+  {
+   "id": "m255",
+   "axes": {
+    "m": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 255; m mod 32 = 31, m mod 4 = 3 in [128, 256), a partial last tile of 255 rows for 256-row tiles"
+  },
+  {
+   "id": "m6144",
+   "axes": {
+    "m": 6144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6144; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 2048"
+  },
+  {
+   "id": "m256",
+   "axes": {
+    "m": 256
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 256; m mod 32 = 0, m mod 4 = 0 in [256, 512), an odd multiple of 256"
+  },
+  {
+   "id": "m5014",
+   "axes": {
+    "m": 5014
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 5014; m mod 32 = 22, m mod 4 = 2 in [4096, 8192)"
+  },
+  {
+   "id": "m293",
+   "axes": {
+    "m": 293
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 293; m mod 32 = 5, m mod 4 = 1 in [256, 512)"
+  },
+  {
+   "id": "m4099",
+   "axes": {
+    "m": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4099; m mod 32 = 3, m mod 4 = 3 in [4096, 8192), 3 past a multiple of 4096"
+  },
+  {
+   "id": "m326",
+   "axes": {
+    "m": 326
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 326; m mod 32 = 6, m mod 4 = 2 in [256, 512)"
+  },
+  {
+   "id": "m4098",
+   "axes": {
+    "m": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4098; m mod 32 = 2, m mod 4 = 2 in [4096, 8192), 2 past a multiple of 4096"
+  },
+  {
+   "id": "m403",
+   "axes": {
+    "m": 403
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 403; m mod 32 = 19, m mod 4 = 3 in [256, 512)"
+  },
+  {
+   "id": "m4097",
+   "axes": {
+    "m": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4097; m mod 32 = 1, m mod 4 = 1 in [4096, 8192), 1 past a multiple of 4096"
+  },
+  {
+   "id": "m471",
+   "axes": {
+    "m": 471
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 471; m mod 32 = 23, m mod 4 = 3 in [256, 512)"
+  },
+  {
+   "id": "m4096",
+   "axes": {
+    "m": 4096
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4096; m mod 32 = 0, m mod 4 = 0 in [4096, 8192), an odd multiple of 4096"
+  },
+  {
+   "id": "m512",
+   "axes": {
+    "m": 512
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 512; m mod 32 = 0, m mod 4 = 0 in [512, 1024), an odd multiple of 512"
+  },
+  {
+   "id": "m521",
+   "axes": {
+    "m": 521
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 521; m mod 32 = 9, m mod 4 = 1 in [512, 1024)"
+  },
+  {
+   "id": "m554",
+   "axes": {
+    "m": 554
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 554; m mod 32 = 10, m mod 4 = 2 in [512, 1024)"
+  },
+  {
+   "id": "m711",
+   "axes": {
+    "m": 711
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 711; m mod 32 = 7, m mod 4 = 3 in [512, 1024)"
+  },
+  {
+   "id": "m900",
+   "axes": {
+    "m": 900
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 900; m mod 32 = 4, m mod 4 = 0 in [512, 1024)"
+  },
+  {
+   "id": "m1024",
+   "axes": {
+    "m": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 1024; m mod 32 = 0, m mod 4 = 0 in [1024, 2048), an odd multiple of 1024"
+  },
+  {
+   "id": "m1025",
+   "axes": {
+    "m": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1025; m mod 32 = 1, m mod 4 = 1 in [1024, 2048), 1 past a multiple of 1024"
+  },
+  {
+   "id": "m1131",
+   "axes": {
+    "m": 1131
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1131; m mod 32 = 11, m mod 4 = 3 in [1024, 2048)"
+  },
+  {
+   "id": "m1244",
+   "axes": {
+    "m": 1244
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1244; m mod 32 = 28, m mod 4 = 0 in [1024, 2048)"
+  },
+  {
+   "id": "m1502",
+   "axes": {
+    "m": 1502
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1502; m mod 32 = 30, m mod 4 = 2 in [1024, 2048)"
+  },
+  {
+   "id": "m1800",
+   "axes": {
+    "m": 1800
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1800; m mod 32 = 8, m mod 4 = 0 in [1024, 2048)"
+  },
+  {
+   "id": "m2048",
+   "axes": {
+    "m": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 2048; m mod 32 = 0, m mod 4 = 0 in [2048, 4096), an odd multiple of 2048"
+  },
+  {
+   "id": "m2575",
+   "axes": {
+    "m": 2575
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2575; m mod 32 = 15, m mod 4 = 3 in [2048, 4096)"
+  },
+  {
+   "id": "m2580",
+   "axes": {
+    "m": 2580
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2580; m mod 32 = 20, m mod 4 = 0 in [2048, 4096)"
+  },
+  {
+   "id": "m3116",
+   "axes": {
+    "m": 3116
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 3116; m mod 32 = 12, m mod 4 = 0 in [2048, 4096)"
+  },
+  {
+   "id": "m3578",
+   "axes": {
+    "m": 3578
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 3578; m mod 32 = 26, m mod 4 = 2 in [2048, 4096)"
+  },
+  {
+   "id": "m4093",
+   "axes": {
+    "m": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 4093; the Census training inventory point; m mod 32 = 29, m mod 4 = 1 in [2048, 4096)"
+  }
+ ]
+}

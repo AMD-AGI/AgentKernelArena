@@ -1,0 +1,48 @@
+schema_version: 3
+description: >-
+  Dense bfloat16 GEMM in the NT layout, out = a @ b.T with a[m, 4096] and the row-major b[151936, 4096], accumulated
+  in float32 or better and rounded to bfloat16 once. The scenario is the language-model head of Qwen3-VL-8B in a
+  training step (Transformers Qwen3VLForConditionalGeneration.lm_head, an nn.Linear without a bias): a is the final
+  norm's hidden states of m tokens, b is lm_head.weight and out holds the logits of every token.
+operator: {name: gemm_a16w16, category: gemm}
+interface:
+  axes:
+    m: {kind: var, min: 128, max: 16384, description: Tokens of the training micro-batch (batch x sequence length).}
+    n: {kind: const, value: 151936, description: "Output features (rows of b), the vocabulary size."}
+    k: {kind: const, value: 4096, description: "Reduction length, the model width."}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: unit mean square, per-channel scales, 4 outlier channels
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: a shared mean row plus per-row and per-column spreads, from checkpoint statistics
+  outputs:
+    out: {shape: [m, n], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/qwen3_vl/modeling_qwen3_vl.py
+    license: Apache-2.0
+    modifications: >-
+      The lm_head of Qwen3VLForConditionalGeneration (nn.Linear(text_config.hidden_size, text_config.vocab_size,
+      bias=False), line 1253, applied at lines 1358-1359 of forward with logits_to_keep 0) as a function of the
+      hidden states and the module's weight. nn.Linear.forward without a bias is F.linear(input, weight), the
+      product input @ weight.T, written as torch.mm(a, b.T, out=out) so that the product goes straight into the
+      preallocated output; it is bitwise equal to the bfloat16 module. The batch and sequence axes are flattened
+      into the rows of a.
+compare:
+  out: {bound: sqnr, min_db: 80.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

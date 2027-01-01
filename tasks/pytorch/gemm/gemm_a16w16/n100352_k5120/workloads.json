@@ -1,0 +1,663 @@
+{
+ "description": "Training micro-batches of Phi-4 (batch 1-64, sequence 128-8192) flattened to m = batch x sequence length, from 128 to 24576 tokens. Eight performance cases (128 to 24576 tokens, with the inventory point, batch 1 x 4093). Correctness-only cases, together with the performance cases, cover every residue of m modulo 32 and every residue modulo 4 in each power-of-two bucket from 128, give each bucket a last 128-row tile of 65-96 rows and one of 97-127 rows, put token counts 1-3 past a multiple of 64 and 128 (129-131), token counts 1-3 past a multiple of 4096 and odd multiples of each power of two from 64 to 2048 both at small and at the largest sizes, straddle the 2^31-element point of the logits (21399 and 21400 tokens) and end one token below 8192, 16384 and the axis maximum. The largest case runs first and every case from 8192 tokens up follows a small one.",
+ "cases": [
+  {
+   "id": "m24576",
+   "axes": {
+    "m": 24576
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 3 x sequence 8192; the axis maximum; logits past 2^31 elements; m mod 32 = 0"
+  },
+  {
+   "id": "m128",
+   "axes": {
+    "m": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 128; the shortest training sequence and the axis minimum; m mod 32 = 0"
+  },
+  {
+   "id": "m24575",
+   "axes": {
+    "m": 24575
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 4915; logits past 2^31 elements; one short of the axis maximum (a tail of tile - 1 rows for every tile up to 256); m mod 32 = 31"
+  },
+  {
+   "id": "m132",
+   "axes": {
+    "m": 132
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 132; m mod 32 = 4"
+  },
+  {
+   "id": "m24520",
+   "axes": {
+    "m": 24520
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 3065; a last 128-row tile of 72 rows (m mod 128 = 72); logits past 2^31 elements; m mod 32 = 8"
+  },
+  {
+   "id": "m200",
+   "axes": {
+    "m": 200
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 200; a last 128-row tile of 72 rows (m mod 128 = 72); m mod 32 = 8"
+  },
+  {
+   "id": "m23872",
+   "axes": {
+    "m": 23872
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 5968; an odd multiple of 64; logits past 2^31 elements; m mod 32 = 0"
+  },
+  {
+   "id": "m133",
+   "axes": {
+    "m": 133
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 133; m mod 32 = 5"
+  },
+  {
+   "id": "m23680",
+   "axes": {
+    "m": 23680
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 5920; an odd multiple of 128; logits past 2^31 elements; m mod 32 = 0"
+  },
+  {
+   "id": "m134",
+   "axes": {
+    "m": 134
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 134; m mod 32 = 6"
+  },
+  {
+   "id": "m23296",
+   "axes": {
+    "m": 23296
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 5824; an odd multiple of 256; logits past 2^31 elements; m mod 32 = 0"
+  },
+  {
+   "id": "m192",
+   "axes": {
+    "m": 192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 192; an odd multiple of 64; m mod 32 = 0"
+  },
+  {
+   "id": "m23040",
+   "axes": {
+    "m": 23040
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 7680; an odd multiple of 512; logits past 2^31 elements; m mod 32 = 0"
+  },
+  {
+   "id": "m255",
+   "axes": {
+    "m": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 255; m mod 32 = 31"
+  },
+  {
+   "id": "m22528",
+   "axes": {
+    "m": 22528
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 5632; an odd multiple of 2048; logits past 2^31 elements; m mod 32 = 0"
+  },
+  {
+   "id": "m263",
+   "axes": {
+    "m": 263
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 263; m mod 32 = 7"
+  },
+  {
+   "id": "m21504",
+   "axes": {
+    "m": 21504
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 7168; an odd multiple of 1024; logits past 2^31 elements; m mod 32 = 0"
+  },
+  {
+   "id": "m266",
+   "axes": {
+    "m": 266
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 266; m mod 32 = 10"
+  },
+  {
+   "id": "m21400",
+   "axes": {
+    "m": 21400
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 5350; one token past 21399, the most whose [m, 100352] logits stay under 2^31 elements: its last row crosses 2^31; m mod 32 = 24"
+  },
+  {
+   "id": "m297",
+   "axes": {
+    "m": 297
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 297; m mod 32 = 9"
+  },
+  {
+   "id": "m21399",
+   "axes": {
+    "m": 21399
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 7133; the most tokens whose [m, 100352] logits stay under 2^31 elements; m mod 32 = 23"
+  },
+  {
+   "id": "m384",
+   "axes": {
+    "m": 384
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 384; an odd multiple of 128; m mod 32 = 0"
+  },
+  {
+   "id": "m20483",
+   "axes": {
+    "m": 20483
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "20483 tokens (5 x 4096 + 3), a packed micro-batch; 3 past a multiple of 4096; m mod 32 = 3"
+  },
+  {
+   "id": "m520",
+   "axes": {
+    "m": 520
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 520; m mod 32 = 8"
+  },
+  {
+   "id": "m20482",
+   "axes": {
+    "m": 20482
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 2926; 2 past a multiple of 4096; m mod 32 = 2"
+  },
+  {
+   "id": "m525",
+   "axes": {
+    "m": 525
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 525; m mod 32 = 13"
+  },
+  {
+   "id": "m20481",
+   "axes": {
+    "m": 20481
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 6827; 1 past a multiple of 4096; m mod 32 = 1"
+  },
+  {
+   "id": "m526",
+   "axes": {
+    "m": 526
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 526; m mod 32 = 14"
+  },
+  {
+   "id": "m16414",
+   "axes": {
+    "m": 16414
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 29 x sequence 566; m mod 32 = 30"
+  },
+  {
+   "id": "m768",
+   "axes": {
+    "m": 768
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 768; an odd multiple of 256; m mod 32 = 0"
+  },
+  {
+   "id": "m16412",
+   "axes": {
+    "m": 16412
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 4103; m mod 32 = 28"
+  },
+  {
+   "id": "m1019",
+   "axes": {
+    "m": 1019
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1019; m mod 32 = 27"
+  },
+  {
+   "id": "m16409",
+   "axes": {
+    "m": 16409
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 61 x sequence 269; m mod 32 = 25"
+  },
+  {
+   "id": "m1035",
+   "axes": {
+    "m": 1035
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1035; m mod 32 = 11"
+  },
+  {
+   "id": "m12376",
+   "axes": {
+    "m": 12376
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 1547; a last 128-row tile of 88 rows (m mod 128 = 88); m mod 32 = 24"
+  },
+  {
+   "id": "m345",
+   "axes": {
+    "m": 345
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 345; a last 128-row tile of 89 rows (m mod 128 = 89); m mod 32 = 25"
+  },
+  {
+   "id": "m16383",
+   "axes": {
+    "m": 16383
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 5461; one short of 16384 (a tail of tile - 1 rows for every tile up to 8192); m mod 32 = 31"
+  },
+  {
+   "id": "m129",
+   "axes": {
+    "m": 129
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 129; 1 past a multiple of 64 and of 128; m mod 32 = 1"
+  },
+  {
+   "id": "m12288",
+   "axes": {
+    "m": 12288
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 2 x sequence 6144; m mod 32 = 0"
+  },
+  {
+   "id": "m1041",
+   "axes": {
+    "m": 1041
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1041; m mod 32 = 17"
+  },
+  {
+   "id": "m8218",
+   "axes": {
+    "m": 8218
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4109; m mod 32 = 26"
+  },
+  {
+   "id": "m1042",
+   "axes": {
+    "m": 1042
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1042; m mod 32 = 18"
+  },
+  {
+   "id": "m8213",
+   "axes": {
+    "m": 8213
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 43 x sequence 191; m mod 32 = 21"
+  },
+  {
+   "id": "m1068",
+   "axes": {
+    "m": 1068
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1068; m mod 32 = 12"
+  },
+  {
+   "id": "m8212",
+   "axes": {
+    "m": 8212
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4106; m mod 32 = 20"
+  },
+  {
+   "id": "m1536",
+   "axes": {
+    "m": 1536
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 1536; an odd multiple of 512; m mod 32 = 0"
+  },
+  {
+   "id": "m8211",
+   "axes": {
+    "m": 8211
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 2737; m mod 32 = 19"
+  },
+  {
+   "id": "m130",
+   "axes": {
+    "m": 130
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 130; 2 past a multiple of 64 and of 128; m mod 32 = 2"
+  },
+  {
+   "id": "m8191",
+   "axes": {
+    "m": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8191; one short of 8192 (a tail of tile - 1 rows for every tile up to 4096); m mod 32 = 31"
+  },
+  {
+   "id": "m131",
+   "axes": {
+    "m": 131
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 131; 3 past a multiple of 64 and of 128; m mod 32 = 3"
+  },
+  {
+   "id": "m2063",
+   "axes": {
+    "m": 2063
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2063; m mod 32 = 15"
+  },
+  {
+   "id": "m2064",
+   "axes": {
+    "m": 2064
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2064; m mod 32 = 16"
+  },
+  {
+   "id": "m2070",
+   "axes": {
+    "m": 2070
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2070; m mod 32 = 22"
+  },
+  {
+   "id": "m3072",
+   "axes": {
+    "m": 3072
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 3072; an odd multiple of 1024; m mod 32 = 0"
+  },
+  {
+   "id": "m4093",
+   "axes": {
+    "m": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 4093; the Census v2 training inventory point; m mod 32 = 29"
+  },
+  {
+   "id": "m4097",
+   "axes": {
+    "m": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4097; 1 past a multiple of 4096; m mod 32 = 1"
+  },
+  {
+   "id": "m4098",
+   "axes": {
+    "m": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4098; 2 past a multiple of 4096; m mod 32 = 2"
+  },
+  {
+   "id": "m4099",
+   "axes": {
+    "m": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4099; 3 past a multiple of 4096; m mod 32 = 3"
+  },
+  {
+   "id": "m6144",
+   "axes": {
+    "m": 6144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 6144; an odd multiple of 2048; m mod 32 = 0"
+  },
+  {
+   "id": "m360",
+   "axes": {
+    "m": 360
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 180; a last 128-row tile of 104 rows (m mod 128 = 104); m mod 32 = 8"
+  },
+  {
+   "id": "m705",
+   "axes": {
+    "m": 705
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 235; a last 128-row tile of 65 rows (m mod 128 = 65); m mod 32 = 1"
+  },
+  {
+   "id": "m1100",
+   "axes": {
+    "m": 1100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 275; a last 128-row tile of 76 rows (m mod 128 = 76); m mod 32 = 12"
+  },
+  {
+   "id": "m1530",
+   "axes": {
+    "m": 1530
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 255; a last 128-row tile of 122 rows (m mod 128 = 122); m mod 32 = 26"
+  },
+  {
+   "id": "m3040",
+   "axes": {
+    "m": 3040
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 380; a last 128-row tile of 96 rows (m mod 128 = 96); m mod 32 = 0"
+  },
+  {
+   "id": "m5970",
+   "axes": {
+    "m": 5970
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 995; a last 128-row tile of 82 rows (m mod 128 = 82); m mod 32 = 18"
+  }
+ ]
+}

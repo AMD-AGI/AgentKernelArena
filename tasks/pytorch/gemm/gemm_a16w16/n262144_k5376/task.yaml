@@ -1,0 +1,50 @@
+schema_version: 3
+description: >-
+  Forward of the Gemma 4 31B language-model head (Transformers Gemma4ForCausalLM.lm_head, an nn.Linear without a
+  bias whose weight is tied to the token embeddings) in bfloat16, over every position of a training micro-batch: a
+  dense GEMM in the NT layout, out = a @ b.T, with a [m, 5376] the final norm's hidden states of m tokens, b
+  [262144, 5376] lm_head.weight (row-major, one row per vocabulary entry) and the logits out [m, 262144], each
+  rounded once to bfloat16. The final logit softcapping the model applies afterwards is not part of the head.
+operator: {name: gemm_a16w16, category: gemm}
+interface:
+  axes:
+    m: {kind: var, min: 81, max: 8704, description: Tokens of the training micro-batch (batch x sequence length).}
+    n: {kind: const, value: 262144, description: Vocabulary size (rows of b).}
+    k: {kind: const, value: 5376, description: Model width (reduction length).}
+  inputs:
+    a:
+      kind: tensor
+      shape: [m, k]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 4 outlier channels, per-token RMS normalized, times the norm weight's median
+    b:
+      kind: tensor
+      shape: [n, k]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: a shared mean row plus per-row and per-column spreads and untrained rows, from checkpoint statistics
+  outputs:
+    out: {shape: [m, n], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma4/modeling_gemma4.py
+    license: Apache-2.0
+    modifications: >-
+      The lm_head of Gemma4ForCausalLM (nn.Linear(hidden_size, vocab_size, bias=False), line 1866 of __init__ at
+      lines 1862-1869, applied at line 1928 of forward at lines 1874-1946 with logits_to_keep 0; the softcapping at
+      lines 1929-1932 follows the head and is left out) as a function of the hidden states and the module's weight.
+      The nn.Linear call (F.linear without a bias, the product input @ weight.T) is written as
+      torch.mm(a, b.T, out=out), so the product goes straight into the preallocated output instead of being copied
+      into it; it is bitwise equal to the bfloat16 module. The batch and sequence axes are flattened into the rows
+      of a.
+compare:
+  out: {bound: sqnr, min_db: 80.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

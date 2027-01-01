@@ -1,0 +1,582 @@
+{
+ "description": "Training micro-batches of Qwen3-VL-8B (batch 1-64, sequence 128-8192) flattened to m = batch x sequence length, since the head treats every token alone. Seven performance cases from 128 to 24576 tokens (192x) include the Census inventory point, batch 1 at 4093 tokens. The 50 correctness-only cases reach the axis maximum, 49152 tokens, and together with the performance cases hold every residue of m modulo 32, every residue modulo 4 in each power-of-two bucket from 128 and in each such bucket a count whose last 128-row tile holds more than 32 rows, counts 1-2 past a multiple of 64 below 1100 tokens, counts 1-3 past a multiple of 4096 below and above 24576 tokens, odd multiples of 32 to 2048 below and above 24576 tokens, and both sides of the token counts where the [m, 151936] logit gradient passes 2^31 and 2^32 elements. The largest case comes first and every case of 24576 tokens or more follows a case of fewer than 4096, since the evaluator builds a case before it frees the previous one.",
+ "cases": [
+  {
+   "id": "m49152",
+   "axes": {
+    "m": 49152
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 16384; the [m, 151936] logit gradient passes 2^32 elements; the axis maximum, first so that it runs before memory fragments; correctness only"
+  },
+  {
+   "id": "m128",
+   "axes": {
+    "m": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 128; m mod 32 = 0, m mod 4 = 0 in [128, 256); an odd multiple of 128; the shortest training sequence and the axis minimum"
+  },
+  {
+   "id": "m49151",
+   "axes": {
+    "m": 49151
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 23 x sequence 2137; m mod 32 = 31, m mod 4 = 3 in [32768, 49152]; one short of a multiple of 256 (255 rows past the last whole 256-row tile); the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m133",
+   "axes": {
+    "m": 133
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 133; m mod 32 = 5, m mod 4 = 1 in [128, 256)"
+  },
+  {
+   "id": "m49120",
+   "axes": {
+    "m": 49120
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 6140; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 32; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m134",
+   "axes": {
+    "m": 134
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 134; m mod 32 = 6, m mod 4 = 2 in [128, 256)"
+  },
+  {
+   "id": "m49088",
+   "axes": {
+    "m": 49088
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 6136; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 64; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m192",
+   "axes": {
+    "m": 192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 192; m mod 32 = 0, m mod 4 = 0 in [128, 256); an odd multiple of 64"
+  },
+  {
+   "id": "m49024",
+   "axes": {
+    "m": 49024
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 6128; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 128; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m255",
+   "axes": {
+    "m": 255
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 255; m mod 32 = 31, m mod 4 = 3 in [128, 256); one short of a multiple of 256 (255 rows past the last whole 256-row tile)"
+  },
+  {
+   "id": "m48896",
+   "axes": {
+    "m": 48896
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 6112; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 256; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m263",
+   "axes": {
+    "m": 263
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 263; m mod 32 = 7, m mod 4 = 3 in [256, 512)"
+  },
+  {
+   "id": "m48640",
+   "axes": {
+    "m": 48640
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 6080; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 512; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m265",
+   "axes": {
+    "m": 265
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 265; m mod 32 = 9, m mod 4 = 1 in [256, 512)"
+  },
+  {
+   "id": "m48128",
+   "axes": {
+    "m": 48128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 6016; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 1024; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m266",
+   "axes": {
+    "m": 266
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 266; m mod 32 = 10, m mod 4 = 2 in [256, 512)"
+  },
+  {
+   "id": "m47104",
+   "axes": {
+    "m": 47104
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 5888; m mod 32 = 0, m mod 4 = 0 in [32768, 49152]; an odd multiple of 2048; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m292",
+   "axes": {
+    "m": 292
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 292; m mod 32 = 4, m mod 4 = 0 in [256, 512); an odd multiple of 4"
+  },
+  {
+   "id": "m45084",
+   "axes": {
+    "m": 45084
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 7514; m mod 32 = 28, m mod 4 = 0 in [32768, 49152]; an odd multiple of 4; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m512",
+   "axes": {
+    "m": 512
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 512; m mod 32 = 0, m mod 4 = 0 in [512, 1024); an odd multiple of 512"
+  },
+  {
+   "id": "m45059",
+   "axes": {
+    "m": 45059
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 6437; m mod 32 = 3, m mod 4 = 3 in [32768, 49152]; 3 past a multiple of 4096; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m523",
+   "axes": {
+    "m": 523
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 523; m mod 32 = 11, m mod 4 = 3 in [512, 1024)"
+  },
+  {
+   "id": "m40962",
+   "axes": {
+    "m": 40962
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 6827; m mod 32 = 2, m mod 4 = 2 in [32768, 49152]; 2 past a multiple of 4096; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m529",
+   "axes": {
+    "m": 529
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 529; m mod 32 = 17, m mod 4 = 1 in [512, 1024)"
+  },
+  {
+   "id": "m36888",
+   "axes": {
+    "m": 36888
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 6148; m mod 32 = 24, m mod 4 = 0 in [32768, 49152]; an odd multiple of 8; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m530",
+   "axes": {
+    "m": 530
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 530; m mod 32 = 18, m mod 4 = 2 in [512, 1024)"
+  },
+  {
+   "id": "m32788",
+   "axes": {
+    "m": 32788
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 4684; m mod 32 = 20, m mod 4 = 0 in [32768, 49152]; an odd multiple of 4; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m768",
+   "axes": {
+    "m": 768
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 768; m mod 32 = 0, m mod 4 = 0 in [512, 1024); an odd multiple of 256"
+  },
+  {
+   "id": "m32769",
+   "axes": {
+    "m": 32769
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 9 x sequence 3641; m mod 32 = 1, m mod 4 = 1 in [32768, 49152]; 1 past a multiple of 4096; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m1032",
+   "axes": {
+    "m": 1032
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1032; m mod 32 = 8, m mod 4 = 0 in [1024, 2048); an odd multiple of 8"
+  },
+  {
+   "id": "m28672",
+   "axes": {
+    "m": 28672
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 7168; m mod 32 = 0, m mod 4 = 0 in [16384, 32768); an odd multiple of 4096; the [m, 151936] logit gradient passes 2^32 elements"
+  },
+  {
+   "id": "m1039",
+   "axes": {
+    "m": 1039
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1039; m mod 32 = 15, m mod 4 = 3 in [1024, 2048)"
+  },
+  {
+   "id": "m28269",
+   "axes": {
+    "m": 28269
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 9 x sequence 3141; m mod 32 = 13, m mod 4 = 1 in [16384, 32768); one token more: the logit gradient passes 2^32 elements in its last row"
+  },
+  {
+   "id": "m1049",
+   "axes": {
+    "m": 1049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1049; m mod 32 = 25, m mod 4 = 1 in [1024, 2048)"
+  },
+  {
+   "id": "m28268",
+   "axes": {
+    "m": 28268
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 7067; m mod 32 = 12, m mod 4 = 0 in [16384, 32768); an odd multiple of 4; the most tokens whose [m, 151936] logit gradient stays below 2^32 elements"
+  },
+  {
+   "id": "m1050",
+   "axes": {
+    "m": 1050
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1050; m mod 32 = 26, m mod 4 = 2 in [1024, 2048)"
+  },
+  {
+   "id": "m24603",
+   "axes": {
+    "m": 24603
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 59 x sequence 417; m mod 32 = 27, m mod 4 = 3 in [16384, 32768); the [m, 151936] logit gradient passes 2^31 elements"
+  },
+  {
+   "id": "m2048",
+   "axes": {
+    "m": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 2048; m mod 32 = 0, m mod 4 = 0 in [2048, 4096); an odd multiple of 2048"
+  },
+  {
+   "id": "m24576",
+   "axes": {
+    "m": 24576
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 3 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [16384, 32768); an odd multiple of 8192; the [m, 151936] logit gradient passes 2^31 elements; the largest timed case"
+  },
+  {
+   "id": "m2067",
+   "axes": {
+    "m": 2067
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2067; m mod 32 = 19, m mod 4 = 3 in [2048, 4096)"
+  },
+  {
+   "id": "m16400",
+   "axes": {
+    "m": 16400
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 4 x sequence 4100; m mod 32 = 16, m mod 4 = 0 in [16384, 32768); an odd multiple of 16; the [m, 151936] logit gradient passes 2^31 elements"
+  },
+  {
+   "id": "m2078",
+   "axes": {
+    "m": 2078
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2078; m mod 32 = 30, m mod 4 = 2 in [2048, 4096)"
+  },
+  {
+   "id": "m16398",
+   "axes": {
+    "m": 16398
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 5466; m mod 32 = 14, m mod 4 = 2 in [16384, 32768); the [m, 151936] logit gradient passes 2^31 elements"
+  },
+  {
+   "id": "m3072",
+   "axes": {
+    "m": 3072
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 3072; m mod 32 = 0, m mod 4 = 0 in [2048, 4096); an odd multiple of 1024"
+  },
+  {
+   "id": "m16384",
+   "axes": {
+    "m": 16384
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 2 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [16384, 32768); an odd multiple of 16384; the [m, 151936] logit gradient passes 2^31 elements"
+  },
+  {
+   "id": "m4093",
+   "axes": {
+    "m": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 4093; m mod 32 = 29, m mod 4 = 1 in [2048, 4096); the Census v2 training inventory point"
+  },
+  {
+   "id": "m14135",
+   "axes": {
+    "m": 14135
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 2827; m mod 32 = 23, m mod 4 = 3 in [8192, 16384); one token more: the logit gradient passes 2^31 elements in its last row"
+  },
+  {
+   "id": "m4097",
+   "axes": {
+    "m": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4097; m mod 32 = 1, m mod 4 = 1 in [4096, 8192); 1 past a multiple of 4096"
+  },
+  {
+   "id": "m14134",
+   "axes": {
+    "m": 14134
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 7067; m mod 32 = 22, m mod 4 = 2 in [8192, 16384); the most tokens whose [m, 151936] logit gradient stays below 2^31 elements"
+  },
+  {
+   "id": "m4098",
+   "axes": {
+    "m": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4098; m mod 32 = 2, m mod 4 = 2 in [4096, 8192); 2 past a multiple of 4096"
+  },
+  {
+   "id": "m12309",
+   "axes": {
+    "m": 12309
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 4103; m mod 32 = 21, m mod 4 = 1 in [8192, 16384)"
+  },
+  {
+   "id": "m4099",
+   "axes": {
+    "m": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4099; m mod 32 = 3, m mod 4 = 3 in [4096, 8192); 3 past a multiple of 4096"
+  },
+  {
+   "id": "m8192",
+   "axes": {
+    "m": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 8192; m mod 32 = 0, m mod 4 = 0 in [8192, 16384); an odd multiple of 8192"
+  },
+  {
+   "id": "m4128",
+   "axes": {
+    "m": 4128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4128; m mod 32 = 0, m mod 4 = 0 in [4096, 8192); an odd multiple of 32"
+  },
+  {
+   "id": "m577",
+   "axes": {
+    "m": 577
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 577; m mod 32 = 1, m mod 4 = 1 in [512, 1024); 1 past a multiple of 64, and 65 rows past a multiple of 128"
+  },
+  {
+   "id": "m8191",
+   "axes": {
+    "m": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8191; m mod 32 = 31, m mod 4 = 3 in [4096, 8192); one short of a multiple of 8192 (127 rows past a multiple of 128, 4095 past a multiple of 4096)"
+  },
+  {
+   "id": "m1090",
+   "axes": {
+    "m": 1090
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1090; m mod 32 = 2, m mod 4 = 2 in [1024, 2048); 2 past a multiple of 64, and 66 rows past a multiple of 128"
+  }
+ ]
+}
