@@ -1,0 +1,95 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the MoE router of GLM-4.7 (Transformers Glm4MoeTopkRouter) in a training step.
+  The forward is the biased_grouped_topk_router operator's: router_logits = hidden_states @ weight.T in float32
+  (bfloat16 operands); s = sigmoid(router_logits); the 160 experts form a single group (n_group = topk_group = 1), so
+  every expert is eligible; the 8 experts with the largest s + e_score_correction_bias are chosen, each row in
+  ascending expert id; topk_weights = 2.5 * s_chosen / (sum(s_chosen) + 1e-20), float32 (routed_scaling_factor 2.5).
+  Given grad_topk_weights in that order (float32), the outputs are the gradients of hidden_states and weight
+  (bfloat16): with g a token's 8 gradients and D = sum(s_chosen) + 1e-20, grad_s = 2.5 / D * (g - sum(g * s_chosen) /
+  D) and grad_logits = grad_s * s * (1 - s) at the 8 chosen experts and 0 at the other 152, then grad_hidden_states =
+  grad_logits @ weight and grad_weight = grad_logits.T @ hidden_states. The choice of experts is recomputed from the
+  inputs and gets no gradient, nor does the correction bias (a buffer that enters only the choice); nothing the
+  forward saved is given. The inputs have no near tie between a chosen and an unchosen expert (the generator redraws
+  such rows), so a tie-break rule is not part of the contract.
+operator:
+  name: biased_grouped_topk_router_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5120, description: Model hidden size.}
+    n_experts: {kind: const, value: 160, description: "Routed experts (n_routed_experts), one group."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: per-channel scales, 8 outlier channels, a shared mean direction
+      description: >-
+        The post-attention RMS norm's output (see README.md, Inputs). Rows whose top-8 choice lies within the
+        near-tie tolerance of float32 logits (README.md, Inputs) are redrawn. In cases whose id ends in _saturated, one
+        token in 16 (at least 2) has 1 or 2 logits at 90 to 120 and 2 at -120 to -90; two tokens' logits all equal -60
+        and -120 and max(1, n_tokens // 4096) tokens' -88 (a subnormal float32 sigmoid); max(1, n_tokens // 4096)
+        tokens have a largest logit of -20 and max(5, n_tokens // 1024) tokens 8 bias-chosen scores summing to 1/4 to 4
+        times the 1e-20 of the weights' denominator. None of these is the first or one of the last 4 tokens.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: trained per-tensor statistics, logits about -3
+      description: >-
+        The gate weight (mlp.gate.weight), after the trained router weights' per-tensor statistics. In _collapsed cases
+        4 experts' rows read the hidden states' mean direction, so that their logits are about 3 to 4.5 for every token;
+        such a case below 256 tokens is drawn again until some expert receives no token.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}  # inputs.py: auxiliary-loss-free balancing of this router's loads
+      description: >-
+        What auxiliary-loss-free balancing learns for this router, centred, plus an offset of -0.88 (11.64 in cases
+        whose id ends in _biashi); in _biaslo cases shifted instead so that its 8th-largest value is -8.10 and every
+        selection score is negative. Redrawn until it alone routes without a near tie.
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: float32
+      distribution: {kind: generator}  # inputs.py: RMS 2^-21 sqrt(5120) (token-mean loss) or 2^12 times that
+      description: >-
+        The routed experts' gradient of topk_weights, in its order (ascending expert id): a token-mean loss's
+        magnitude or, by a fair coin per draw, a token-sum loss's (2^12 times larger); one token in 8 a further 2^-20
+        smaller. The first and the last 4 tokens' rows are scaled to 4 times the median token's gradient of its chosen
+        logits; in _saturated cases the -20 and -88 tokens' rows to 1 times and the near-epsilon tokens' to 1/2 times
+        it. Before that scaling, a row is drawn again (its scale kept) while some chosen expert's g_i - sum(g s) / D
+        (the renormalization's backward) lies within 1e-3 of the row's root mean square. Drawn last, one token in 64
+        (at least one) has a zero row.
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/glm4_moe/modeling_glm4_moe.py
+    license: Apache-2.0
+    modifications: >-
+      Glm4MoeTopkRouter.forward (lines 282-307; the class at 269-307) with GLM-4.7's configuration (n_group 1,
+      topk_group 1, top-8, norm_topk_prob, routed_scaling_factor 2.5) and the module's weight and
+      e_score_correction_bias passed in. Its torch.topk(sorted=False) leaves the order of a row's 8 entries unspecified;
+      run() makes the hidden states and the weight autograd leaves, runs that forward, sorts each row's (id, weight)
+      pairs by expert id (the order of the task's topk_weights and grad_topk_weights), takes the backward with
+      torch.autograd.grad and copies the two gradients into the preallocated outputs.
+compare:
+  grad_hidden_states: {bound: baseline_relative}
+  grad_weight: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

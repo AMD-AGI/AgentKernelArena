@@ -1,0 +1,93 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the MoE router of Kimi-Linear-48B-A3B (Transformers KimiLinearTopkRouter) in a
+  training step. The forward is the biased_grouped_topk_router operator's (the same scenario name): router_logits = hidden_states @ weight.T in float32 (bfloat16 operands); s = sigmoid(router_logits); with n_group =
+  topk_group = 1 the group step keeps all 256 experts, so the 8 experts with the largest s + e_score_correction_bias (a
+  bfloat16 buffer, added in float32) are chosen, each row in ascending expert id; topk_weights = 2.446 * s_chosen /
+  (sum(s_chosen) + 1e-20), float32. Given grad_topk_weights in that order (float32), the outputs are the gradients of
+  hidden_states and weight (bfloat16): with g a token's 8 gradients and D = sum(s_chosen) + 1e-20, grad_s = 2.446 / D *
+  (g - sum(g * s_chosen) / D) and grad_logits = grad_s * s * (1 - s) at the 8 chosen experts and 0 at the other 248,
+  then grad_hidden_states = grad_logits @ weight and grad_weight = grad_logits.T @ hidden_states. The choice of experts
+  is recomputed from the inputs and gets no gradient, nor does the correction bias (a buffer the module does not train
+  by gradient); nothing the forward saved is given.
+operator:
+  name: biased_grouped_topk_router_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 2304, description: Model hidden size.}
+    n_experts: {kind: const, value: 256, description: "Routed experts (num_experts), one group (n_group 1, topk_group 1)."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 8 outlier channels at 16
+        times the median scale, unit mean square, plus a mean of norm 17 shared by every token. Tokens whose choice
+        of experts is not clear of float32 rounding, or whose largest chosen logit leads the second by more than 5,
+        are redrawn, and experts 0 and 255 are chosen by some token of every draw. Cases named _saturated move one token in 16 (always the third-to-last, never the first or the
+        last) so that 1 or 2 experts' logits lie at 90 to 120 and 2 others' at -120 to -90, and add three least-norm
+        rows whose logits all equal -25, -60 and -120 (the -120 row the second-to-last token); cases named _collapsed
+        add a shared component 16 v that four experts' rows read.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        bfloat16, from the trained router's per-tensor statistics (inputs.py): own parts of norm 2.67 exp(0.187 z) with
+        columns scaled by exp(0.073 z), a common row, and a component along the hidden states' mean that sets every
+        token's logits to about -5. In _collapsed cases four experts' rows also carry (6, 7, 8, 9) / 16 v.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        bfloat16: auxiliary-loss-free balancing of this router, centred at zero as the trained biases are, plus noise of
+        0.002, rounded to bfloat16 (inputs.py); selection scores take both signs. Cases named _negbias subtract 1.5
+        (every selection score negative).
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: float32
+      distribution: {kind: generator}
+      description: >-
+        The routed experts' gradient of the routing weights, in the ascending expert-id order of topk_weights
+        (inputs.py): RMS 2^-15.4 (a token-mean loss), each token's row scaled by exp(0.5 z) and its 8 values sharing a
+        component, one token in 8 (never one of the last 8) a further 2^-20 smaller and the least-norm rows of
+        _saturated cases 2^-8 smaller; a fair coin per draw scales the whole draw by 2^12 (a token-sum loss).
+        Saturated tokens' rows are divided by their hidden state's RMS. One token in 64 (never the first or one of
+        the last 8) has an exactly zero row (left out of the loss).
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/kimi_linear/modeling_kimi_linear.py
+    license: Apache-2.0
+    modifications: >-
+      KimiLinearTopkRouter.forward (lines 732-757; the class at 719-757) with Kimi-Linear-48B-A3B's configuration
+      (n_group 1, topk_group 1, top-8, norm_topk_prob, routed_scaling_factor 2.446) and the module's weight and
+      e_score_correction_bias passed in. run() makes the hidden states and the weight autograd leaves, runs that
+      forward, sorts each row's (id, weight) pairs by expert id (the order of the task's topk_weights and
+      grad_topk_weights), takes the backward with torch.autograd.grad and copies the two gradients into the
+      preallocated outputs.
+compare:
+  grad_hidden_states: {bound: baseline_relative}
+  grad_weight: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

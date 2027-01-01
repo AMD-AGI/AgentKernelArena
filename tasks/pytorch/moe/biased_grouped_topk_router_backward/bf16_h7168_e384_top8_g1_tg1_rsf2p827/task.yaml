@@ -1,0 +1,95 @@
+schema_version: 3
+description: >-
+  Backward (vector-Jacobian product) of the MoE router of Kimi K2 and Kimi K2.5 (Transformers DeepseekV3TopkRouter)
+  in a training step. The forward is the biased_grouped_topk_router task's: router_logits = hidden_states @ weight.T
+  in float32 (bfloat16 operands); s = sigmoid(router_logits); the 384 experts form a single group (n_group =
+  topk_group = 1), so every expert is eligible; the 8 experts with the largest s + e_score_correction_bias are
+  chosen, each row in ascending expert id; topk_weights = 2.827 * s_chosen / (sum(s_chosen) + 1e-20), float32
+  (routed_scaling_factor 2.827). Given grad_topk_weights in that order (float32), the outputs are the gradients of
+  hidden_states and weight (bfloat16): with g a token's 8 gradients and D = sum(s_chosen) + 1e-20, grad_s = 2.827 /
+  D * (g - sum(g * s_chosen) / D) and grad_logits = grad_s * s * (1 - s) at the 8 chosen experts and 0 at the other
+  376, then grad_hidden_states = grad_logits @ weight and grad_weight = grad_logits.T @ hidden_states. The choice of
+  experts is recomputed from the inputs and gets no gradient, nor does the correction bias (a buffer); nothing the
+  forward saved is given.
+operator:
+  name: biased_grouped_topk_router_backward
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 7168, description: Model hidden size.}
+    n_experts: {kind: const, value: 384, description: "Routed experts (n_routed_experts), one group."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm outputs with per-channel scales, 8 outlier channels and a mean shared by every token
+        (inputs.py). Every row's top 8 is unambiguous by the margin README.md states (rows are redrawn until it is).
+        In cases whose id ends in _saturated, one token in 16 (at least 2) has 1 or 2 logits moved to between 90 and
+        120 and 2 others to between -120 and -90, and 8 built tokens have every logit at -60 or -120, or their 8 chosen
+        logits at about -20 to -23.5 (a faint token) or at about -50.6 to -46.0, their scores summing to 0.24 to 4.1
+        times the 1e-20 of the weights' denominator.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Gate weight: normal with initializer_range 0.02, each row scaled by exp(0.2 z), plus a component that gives a
+        token's logits a mean of about -3 (inputs.py). In cases whose id ends in _collapsed, 4 experts' rows read the
+        hidden states' mean direction, so that their logits are about 3 to 4.5 for every token.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        What auxiliary-loss-free balancing learns for this router, centred, plus a common offset (inputs.py): 0 by
+        default, 32 in cases whose id ends in _biashi, -1.5 in cases whose id ends in _biaslo and -9.34 in cases whose
+        id ends in _biasdeep (on the scored draws every selection score is negative in the first and below -7.9 in the
+        second). A buffer: it gets no gradient.
+    grad_topk_weights:
+      kind: tensor
+      shape: [n_tokens, top_k]
+      dtype: float32
+      distribution: {kind: generator}
+      description: >-
+        The routed experts' gradient of topk_weights, in its order (ascending expert id): root mean square 2^-14.6 (a
+        token-mean loss), or with probability one half per draw 2^12 times that (a token-sum loss); one token in 8 a
+        further 2^-20 smaller and one in 64 (at least one) exactly zero, never the first or last token. Rows whose
+        renormalization gradient g - sum(g * s) / D nearly cancels at a chosen expert are redrawn, and last the rows of
+        the tokens of an expert whose grad_weight row nearly cancels (README.md). In cases
+        whose id ends in _saturated the saturated and built tokens' rows are divided by their hidden state's root mean
+        square.
+  outputs:
+    grad_hidden_states: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+    grad_weight: {shape: [n_experts, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v3/modeling_deepseek_v3.py
+    license: Apache-2.0
+    modifications: >-
+      DeepseekV3TopkRouter.forward (lines 133-158; the class at 120-158) with Kimi K2's configuration (n_group 1,
+      topk_group 1, top-8, norm_topk_prob, routed_scaling_factor 2.827) and the module's weight and
+      e_score_correction_bias passed in. Its torch.topk(sorted=False) leaves the order of a row's 8 ids unspecified, and
+      it varies between runs: the ids are sorted to ascending expert id (the order of the task's topk_weights and
+      grad_topk_weights) right after the top-k, so the weights are gathered and summed in a fixed order. run() makes the hidden states and the weight autograd leaves, runs that forward, takes
+      the backward with torch.autograd.grad and copies the two gradients into the preallocated outputs.
+compare:
+  grad_hidden_states: {bound: baseline_relative}
+  grad_weight: {bound: baseline_relative}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

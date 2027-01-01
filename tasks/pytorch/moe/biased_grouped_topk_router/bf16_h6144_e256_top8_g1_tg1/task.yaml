@@ -1,0 +1,83 @@
+schema_version: 3
+description: >-
+  MoE router of GLM-5.2 (Transformers GlmMoeDsaTopkRouter) in a training forward. router_logits = hidden_states @
+  weight.T in float32 (bfloat16 operands); scores = sigmoid(router_logits); the selection score is scores +
+  e_score_correction_bias (float32). The 256 experts form a single group (n_group = topk_group = 1), so every expert is
+  eligible. The 8 experts with the largest selection scores are chosen; topk_weights are their unbiased scores divided
+  by (their sum + 1e-20), times routed_scaling_factor = 2.5, in float32. Each row of topk_ids (int64) lists the chosen
+  experts in ascending expert id, and topk_weights follow the same order. The logits are not an output (the MoE block
+  does not use them). The inputs have no near tie between a chosen and an unchosen expert (the generator redraws such
+  rows), so a tie-break rule is not part of the contract.
+operator:
+  name: biased_grouped_topk_router
+  category: moe
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 6144, description: Model hidden size.}
+    n_experts: {kind: const, value: 256, description: "Routed experts (n_routed_experts), one group."}
+    top_k: {kind: const, value: 8, description: Experts selected per token (num_experts_per_tok).}
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 8 outlier channels at 16
+        times the median scale, unit mean square, plus a mean of norm 30 shared by every token; rows with a near tie
+        between some chosen and some unchosen selection score are redrawn (README.md states the margin). Tokens 1 and
+        n_tokens - 2 are moved, without random numbers, so that they choose experts 0, 63, 64, 127, 128, 191, 192, 255
+        and 0-3, 252-255. In cases whose id ends in _saturated, one token in 256 (at least 2) is scaled by +32 and -32
+        alternately, so its logits pass +-90; two tokens are the least-norm rows whose logits all equal -60 and -120
+        (before rounding to bfloat16), a third is a drawn token shifted along the direction that moves all its logits
+        alike until its largest is -20, and 5 more are shifted along it until the 8 scores the bias chooses sum to 1/4
+        to 4 times the 1e-20 of the weights' denominator; all of them lie among tokens 8 to n_tokens - 9. In cases whose
+        id ends in _collapsed, every token carries a component 16 v along one direction v that 4 experts' rows read.
+    weight:
+      kind: tensor
+      shape: [n_experts, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Gate weight from GLM-5.2's trained per-tensor statistics (inputs.py): each expert's own part normal with
+        standard deviation 1.5/sqrt(6144), the rows scaled by exp(0.165 z), plus a common row whose component along
+        the hidden states' mean gives a token's logits a mean of about -3. In cases whose id ends in _collapsed, 4
+        experts' rows are (5, 6, 7, 8) / 16 v, which give every token logits of about 5 to 8.
+    e_score_correction_bias:
+      kind: tensor
+      shape: [n_experts]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        What auxiliary-loss-free balancing learns for this router, centred, plus noise of 0.002 and a common offset
+        (inputs.py): 8.26 by default (the trained layers' median offset), 34.46 in cases whose id ends in _biashi (the
+        largest), -1.5 in cases whose id ends in _biaslo (every selection score is then negative) and 0 in cases whose
+        id ends in _biaszero (selection scores of both signs in every row).
+  outputs:
+    topk_weights: {shape: [n_tokens, top_k], dtype: float32}
+    topk_ids: {shape: [n_tokens, top_k], dtype: int64}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/glm_moe_dsa/modeling_glm_moe_dsa.py
+    license: Apache-2.0
+    modifications: >-
+      GlmMoeDsaTopkRouter.forward (lines 484-509; the class at 471-509) with GLM-5.2's configuration (n_group 1,
+      topk_group 1, top-8, norm_topk_prob, routed_scaling_factor 2.5) and the module's weight and
+      e_score_correction_bias passed in. Its torch.topk(sorted=False) leaves the order of a row's 8 entries unspecified;
+      run() sorts each row's (id, weight) pairs by expert id after the module's computation (the task's order), copies
+      the weights and ids into the preallocated outputs and drops the logits the module also returns.
+compare:
+  topk_weights: {bound: sqnr, min_db: 94}
+  topk_ids: {bound: exact}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

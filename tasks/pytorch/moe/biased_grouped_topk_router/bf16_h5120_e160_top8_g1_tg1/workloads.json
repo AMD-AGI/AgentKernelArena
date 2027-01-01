@@ -1,0 +1,693 @@
+{
+  "description": "Training micro-batches of GLM-4.7 (batch 1-8 x sequence 128-8192) flattened to n_tokens = batch x sequence length: the router acts on each token alone. Eight performance cases from 128 to 57344 tokens (7 x 8192) include the Census inventory point, batch 1 at 4093 tokens; the axis maximum, 8 x 8192 = 65536 tokens, is a correctness case with a collapsed router. The correctness cases cover every residue modulo 32 at 8297 tokens or fewer; in each power-of-two bucket from 128 up every residue modulo 4 and a last 128-token tile of 1-3, 17-32, 33-63, 65-96 and 97-127 tokens; 1, 2 and 3 past a multiple of 4096 small and above 32768; odd multiples of 64 to 2048 small and above 32768; and each stress kind (_saturated, _collapsed, _biaslo, _biashi) in every power-of-two bucket, the last taken as [32768, 65536] with the axis maximum. The largest case comes first, then small and large cases alternate.",
+  "cases": [
+    {
+      "id": "t65536_collapsed",
+      "axes": {
+        "n_tokens": 65536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8192; the axis maximum, with a collapsed router: the per-expert row counts peak here"
+    },
+    {
+      "id": "t128",
+      "axes": {
+        "n_tokens": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128; the shortest training sequence and the axis minimum"
+    },
+    {
+      "id": "t65535_saturated",
+      "axes": {
+        "n_tokens": 65535
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 15 x sequence 4369; an unaligned size just below the axis maximum: 63 past a multiple of 64, 127 past a multiple of 128"
+    },
+    {
+      "id": "t131_biaslo",
+      "axes": {
+        "n_tokens": 131
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 131; its last 128-token tile holds 3 tokens"
+    },
+    {
+      "id": "t65504",
+      "axes": {
+        "n_tokens": 65504
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8188; an odd multiple of 32 (2047 x 32)"
+    },
+    {
+      "id": "t146_biashi",
+      "axes": {
+        "n_tokens": 146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 146; its last 128-token tile holds 18 tokens"
+    },
+    {
+      "id": "t65472",
+      "axes": {
+        "n_tokens": 65472
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 8184; an odd multiple of 64 (1023 x 64)"
+    },
+    {
+      "id": "t165_saturated",
+      "axes": {
+        "n_tokens": 165
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 165; its last 128-token tile holds 37 tokens"
+    },
+    {
+      "id": "t65470",
+      "axes": {
+        "n_tokens": 65470
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 10 x sequence 6547; its last 128-token tile holds 62 tokens"
+    },
+    {
+      "id": "t192",
+      "axes": {
+        "n_tokens": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 192; an odd multiple of 64 (3 x 64)"
+    },
+    {
+      "id": "t61441_biaslo",
+      "axes": {
+        "n_tokens": 61441
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "61441 tokens (7 x 8192 + 4097); 1 past a multiple of 4096"
+    },
+    {
+      "id": "t200_collapsed",
+      "axes": {
+        "n_tokens": 200
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 200; its last 128-token tile holds 72 tokens"
+    },
+    {
+      "id": "t57344",
+      "axes": {
+        "n_tokens": 57344
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 7 x sequence 8192; the largest timed case"
+    },
+    {
+      "id": "t255",
+      "axes": {
+        "n_tokens": 255
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 255; its last 128-token tile holds 127 tokens"
+    },
+    {
+      "id": "t53250_biashi",
+      "axes": {
+        "n_tokens": 53250
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 10 x sequence 5325; 2 past a multiple of 4096"
+    },
+    {
+      "id": "t258_saturated",
+      "axes": {
+        "n_tokens": 258
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 258; its last 128-token tile holds 2 tokens"
+    },
+    {
+      "id": "t52224",
+      "axes": {
+        "n_tokens": 52224
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 6528; an odd multiple of 1024 (51 x 1024)"
+    },
+    {
+      "id": "t273",
+      "axes": {
+        "n_tokens": 273
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 273; its last 128-token tile holds 17 tokens"
+    },
+    {
+      "id": "t49408",
+      "axes": {
+        "n_tokens": 49408
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 6176; an odd multiple of 256 (193 x 256)"
+    },
+    {
+      "id": "t299_collapsed",
+      "axes": {
+        "n_tokens": 299
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 299; its last 128-token tile holds 43 tokens"
+    },
+    {
+      "id": "t45059",
+      "axes": {
+        "n_tokens": 45059
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 6437; 3 past a multiple of 4096"
+    },
+    {
+      "id": "t340_biaslo",
+      "axes": {
+        "n_tokens": 340
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 340; its last 128-token tile holds 84 tokens"
+    },
+    {
+      "id": "t43008",
+      "axes": {
+        "n_tokens": 43008
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 7168; an odd multiple of 2048 (21 x 2048)"
+    },
+    {
+      "id": "t362_biashi",
+      "axes": {
+        "n_tokens": 362
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 362; its last 128-token tile holds 106 tokens"
+    },
+    {
+      "id": "t39296",
+      "axes": {
+        "n_tokens": 39296
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 8 x sequence 4912; an odd multiple of 128 (307 x 128)"
+    },
+    {
+      "id": "t384",
+      "axes": {
+        "n_tokens": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 384; an odd multiple of 128 (3 x 128)"
+    },
+    {
+      "id": "t35328",
+      "axes": {
+        "n_tokens": 35328
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 6 x sequence 5888; an odd multiple of 512 (69 x 512)"
+    },
+    {
+      "id": "t512",
+      "axes": {
+        "n_tokens": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 512"
+    },
+    {
+      "id": "t32800",
+      "axes": {
+        "n_tokens": 32800
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 6560; an odd multiple of 32 (1025 x 32)"
+    },
+    {
+      "id": "t513_collapsed",
+      "axes": {
+        "n_tokens": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 513; 1 past a multiple of 512"
+    },
+    {
+      "id": "t32768",
+      "axes": {
+        "n_tokens": 32768
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192"
+    },
+    {
+      "id": "t531",
+      "axes": {
+        "n_tokens": 531
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 531; its last 128-token tile holds 19 tokens"
+    },
+    {
+      "id": "t32767",
+      "axes": {
+        "n_tokens": 32767
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 4681; its last 128-token tile holds 127 tokens"
+    },
+    {
+      "id": "t550_saturated",
+      "axes": {
+        "n_tokens": 550
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 550; its last 128-token tile holds 38 tokens"
+    },
+    {
+      "id": "t16460_biashi",
+      "axes": {
+        "n_tokens": 16460
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 4115; its last 128-token tile holds 76 tokens"
+    },
+    {
+      "id": "t589_biashi",
+      "axes": {
+        "n_tokens": 589
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 589; its last 128-token tile holds 77 tokens"
+    },
+    {
+      "id": "t16434_saturated",
+      "axes": {
+        "n_tokens": 16434
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 5478; its last 128-token tile holds 50 tokens"
+    },
+    {
+      "id": "t768_biaslo",
+      "axes": {
+        "n_tokens": 768
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 768; an odd multiple of 256 (3 x 256)"
+    },
+    {
+      "id": "t16401_biaslo",
+      "axes": {
+        "n_tokens": 16401
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 5467; its last 128-token tile holds 17 tokens"
+    },
+    {
+      "id": "t1020",
+      "axes": {
+        "n_tokens": 1020
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1020; its last 128-token tile holds 124 tokens"
+    },
+    {
+      "id": "t16387_collapsed",
+      "axes": {
+        "n_tokens": 16387
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 2341; 3 past a multiple of 4096"
+    },
+    {
+      "id": "t1025_biashi",
+      "axes": {
+        "n_tokens": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1025; 1 past a multiple of 1024"
+    },
+    {
+      "id": "t16384",
+      "axes": {
+        "n_tokens": 16384
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 2 x sequence 8192"
+    },
+    {
+      "id": "t1046_biaslo",
+      "axes": {
+        "n_tokens": 1046
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1046; its last 128-token tile holds 22 tokens"
+    },
+    {
+      "id": "t1063_collapsed",
+      "axes": {
+        "n_tokens": 1063
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1063; its last 128-token tile holds 39 tokens"
+    },
+    {
+      "id": "t1113",
+      "axes": {
+        "n_tokens": 1113
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1113; its last 128-token tile holds 89 tokens"
+    },
+    {
+      "id": "t1134_saturated",
+      "axes": {
+        "n_tokens": 1134
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1134; its last 128-token tile holds 110 tokens"
+    },
+    {
+      "id": "t1536",
+      "axes": {
+        "n_tokens": 1536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1536; an odd multiple of 512 (3 x 512)"
+    },
+    {
+      "id": "t2048",
+      "axes": {
+        "n_tokens": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2048"
+    },
+    {
+      "id": "t2049",
+      "axes": {
+        "n_tokens": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2049; 1 past a multiple of 2048"
+    },
+    {
+      "id": "t2071_collapsed",
+      "axes": {
+        "n_tokens": 2071
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2071; its last 128-token tile holds 23 tokens"
+    },
+    {
+      "id": "t2092_biaslo",
+      "axes": {
+        "n_tokens": 2092
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2092; its last 128-token tile holds 44 tokens"
+    },
+    {
+      "id": "t2138_saturated",
+      "axes": {
+        "n_tokens": 2138
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2138; its last 128-token tile holds 90 tokens"
+    },
+    {
+      "id": "t3072_biashi",
+      "axes": {
+        "n_tokens": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 3072; an odd multiple of 1024 (3 x 1024)"
+    },
+    {
+      "id": "t4093",
+      "axes": {
+        "n_tokens": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093; the Census inventory point"
+    },
+    {
+      "id": "t4097_saturated",
+      "axes": {
+        "n_tokens": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097; 1 past a multiple of 4096"
+    },
+    {
+      "id": "t4120",
+      "axes": {
+        "n_tokens": 4120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4120; its last 128-token tile holds 24 tokens"
+    },
+    {
+      "id": "t4132_biashi",
+      "axes": {
+        "n_tokens": 4132
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4132; its last 128-token tile holds 36 tokens"
+    },
+    {
+      "id": "t4190_collapsed",
+      "axes": {
+        "n_tokens": 4190
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4190; its last 128-token tile holds 94 tokens"
+    },
+    {
+      "id": "t4207_biaslo",
+      "axes": {
+        "n_tokens": 4207
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4207; its last 128-token tile holds 111 tokens"
+    },
+    {
+      "id": "t6144",
+      "axes": {
+        "n_tokens": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 6144; an odd multiple of 2048 (3 x 2048)"
+    },
+    {
+      "id": "t8192",
+      "axes": {
+        "n_tokens": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192"
+    },
+    {
+      "id": "t8194_biashi",
+      "axes": {
+        "n_tokens": 8194
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4097; 2 past a multiple of 4096"
+    },
+    {
+      "id": "t8219_collapsed",
+      "axes": {
+        "n_tokens": 8219
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8219 tokens (1 x 8192 + 27); its last 128-token tile holds 27 tokens"
+    },
+    {
+      "id": "t8240_saturated",
+      "axes": {
+        "n_tokens": 8240
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4120; its last 128-token tile holds 48 tokens"
+    },
+    {
+      "id": "t8277_biaslo",
+      "axes": {
+        "n_tokens": 8277
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2759; its last 128-token tile holds 85 tokens"
+    },
+    {
+      "id": "t8297",
+      "axes": {
+        "n_tokens": 8297
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8297 tokens (1 x 8192 + 105); its last 128-token tile holds 105 tokens"
+    },
+    {
+      "id": "t12288",
+      "axes": {
+        "n_tokens": 12288
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 6144"
+    }
+  ]
+}
