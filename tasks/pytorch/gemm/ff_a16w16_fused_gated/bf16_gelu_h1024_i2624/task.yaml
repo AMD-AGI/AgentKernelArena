@@ -1,0 +1,59 @@
+schema_version: 3
+description: >-
+  Forward of the ModernBERT-large gated GELU MLP (Transformers ModernBertMLP, training: dropout 0) in bfloat16: out =
+  (gelu(gate) * up) @ w_down with gate = x @ w_up[:2624]^T and up = x @ w_up[2624:]^T, x [n_tokens, 1024], w_up
+  [5248, 1024] (Wi.weight; Transformers splits Wi's output in two halves, applies GELU to the first and multiplies by
+  the second) and the down-projection w_down [2624, 1024] (the transpose of Wo.weight). gelu is the exact GELU,
+  g Phi(g) = 0.5 g (1 + erf(g / sqrt(2))), not the tanh approximation. No biases. The output is bfloat16.
+operator: {name: ff_a16w16_fused_gated, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 65536, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 1024, description: Model width.}
+    up_size: {kind: const, value: 5248, description: Rows of the stacked gate and up weight Wi (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      description: The layer's mlp_norm output.
+      distribution: {kind: generator}  # inputs.py: LayerNorm of a residual stream with a mean direction, spike tokens
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: mlp.Wi.weight, [out, in]; rows 0-2623 give the GELU's input (gate), rows 2624-5247 its multiplier (up).
+      distribution: {kind: generator}  # inputs.py: trained scales and row spreads, 16 detector and 32 near-tail units
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: The transpose of mlp.Wo.weight.
+      distribution: {kind: generator}  # inputs.py: trained scale, per-row and per-column spreads
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/modernbert/modeling_modernbert.py
+    license: Apache-2.0
+    modifications: >-
+      ModernBertMLP.forward (lines 88-90 of the class at lines 73-90) as a function of the input and the module's two
+      weights, with the nn.Linear calls written as F.linear, ACT2FN["gelu"] (GELUActivation of
+      src/transformers/activations.py, lines 69-89, without the Hub kernel it falls back from) as F.gelu, and the
+      dropout with p 0 (the identity) dropped. Wi.weight is the task's w_up as is and Wo.weight the transpose of the
+      task's w_down, and run() copies the result into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 8, max_violation_fraction: 0.000008}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

@@ -1,0 +1,72 @@
+schema_version: 3
+description: >-
+  Forward of the Gemma 3n E4B activation-sparse gated GELU MLP (Transformers Gemma3nTextMLP of layers 0-9, whose
+  activation_sparsity is 0.95) in bfloat16: out = (gelu_tanh(a) * up) @ w_down with gate = x @ w_up[:16384]^T,
+  up = x @ w_up[16384:]^T and a = relu(gate - (mean(gate) + 1.6484375 * std(gate))), the mean and the population
+  standard deviation (divisor 16384) taken over the 16384 gate values of each token. 1.6484375 is the module's
+  std_multiplier: Normal(0, 1).icdf(0.95) = 1.6448536 in float32, cast to bfloat16, the input's dtype. x
+  [n_tokens, 2048], the stacked weight w_up [32768, 2048] (gate_proj.weight over up_proj.weight) and the
+  down-projection w_down [16384, 2048] (the transpose of down_proj.weight). gelu_tanh is the tanh approximation of
+  GELU, 0.5 g (1 + tanh(sqrt(2 / pi) (g + 0.044715 g^3))), not the erf form. No biases. The output is bfloat16.
+operator: {name: ff_a16w16_fused_gated_gaussian_topk, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 2048, description: Model width.}
+    up_size: {kind: const, value: 32768, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: channel scales, a mean direction, 4 outlier channels, massive-activation tokens
+      description: >-
+        Pre-feedforward RMS-norm output (inputs.py): normal with per-channel scales exp(0.8 z), 4 outlier channels at
+        32 times the median scale and a mean direction, one massive-activation token in 1024. Cases named _skewed also
+        make one token in 16 0.4, 0.56 or 0.88 of its norm along one of three unit directions that only those tokens
+        read, so that it keeps 10, 15 or 20% of its units. Last, a token whose module cutoff changes when its gates'
+        mean or standard deviation moves by up to 1e-4 of their standard deviation is scaled by 1 + u, u uniform in
+        [-0.02, 0.02], until none is left.
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 0.02 (initializer_range), a direction shared by the gate rows, 16 gate rows 12x larger
+      description: >-
+        Normal with std 0.02 (initializer_range) plus a direction shared by every gate row, 16 gate rows 12 times
+        larger (inputs.py). In cases named _skewed three disjoint groups of 10, 15 and 20% of the gate rows each also
+        carry 0.5 times one of the three directions their skewed tokens read.
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 0.02 (initializer_range), the 16 large units' rows 0.1x
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma3n/modeling_gemma3n.py
+    license: Apache-2.0
+    modifications: >-
+      Gemma3nTextMLP.forward and Gemma3nTextMLP._gaussian_topk (lines 962-985 of the class at lines 950-985) for a
+      layer whose activation_sparsity is 0.95, as functions of the input and the module's three weights, with
+      nn.Linear calls written as F.linear and ACT2FN["gelu_pytorch_tanh"] as F.gelu(approximate="tanh"). The float32
+      sparsity target is created on the device with torch.full instead of torch.tensor, whose copy from the host
+      cannot be captured in a CUDA graph; the value and every later operation are unchanged. gate_proj.weight and
+      up_proj.weight are passed as the two halves of the task's stacked w_up, down_proj.weight as the transpose of
+      the task's w_down, and run() copies the result into the preallocated output.
+compare:
+  out: {bound: baseline_relative, k: 7, max_violation_fraction: 0.000008}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

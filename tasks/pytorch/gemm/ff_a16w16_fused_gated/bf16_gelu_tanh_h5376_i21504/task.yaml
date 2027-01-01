@@ -1,0 +1,58 @@
+schema_version: 3
+description: >-
+  Forward of the Gemma 3 27B and Gemma 4 31B gated GELU MLP (Transformers Gemma3MLP and Gemma4TextMLP, the same code
+  and constants) in bfloat16: out = (gelu_tanh(gate) * up) @ w_down with gate = x @ w_up[:21504]^T and
+  up = x @ w_up[21504:]^T, x [n_tokens, 5376], the stacked weight w_up [43008, 5376] (gate_proj.weight over
+  up_proj.weight) and the down-projection w_down [21504, 5376] (the transpose of down_proj.weight). gelu_tanh is the
+  tanh approximation of GELU, 0.5 g (1 + tanh(sqrt(2 / pi) (g + 0.044715 g^3))), not the erf form. The output is
+  bfloat16.
+operator: {name: ff_a16w16_fused_gated, category: gemm}
+interface:
+  axes:
+    n_tokens: {kind: var, min: 128, max: 32768, description: Tokens of the training micro-batch (batch x sequence length).}
+    hidden_size: {kind: const, value: 5376, description: Model width.}
+    up_size: {kind: const, value: 43008, description: Rows of the stacked gate and up weight (2 x intermediate size).}
+  derived_axes:
+    intermediate_size: up_size // 2
+  inputs:
+    x:
+      kind: tensor
+      shape: [n_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: channel scales, a mean direction, 4 outlier channels, massive-activation tokens (none in _cold cases)
+    w_up:
+      kind: tensor
+      shape: [up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(5376) with a per-row spread, 42 gate rows 32x larger, 256 near-dead
+    w_down:
+      kind: tensor
+      shape: [intermediate_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}  # inputs.py: std 1/sqrt(21504) with a per-row spread, the 42 large units 4x smaller
+  outputs:
+    out: {shape: [n_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/gemma4/modeling_gemma4.py
+    license: Apache-2.0
+    modifications: >-
+      Gemma4TextMLP.forward (lines 1074-1076 of the class at lines 1060-1076) as a function of the input and the
+      module's three weights, with nn.Linear calls written as F.linear and ACT2FN["gelu_pytorch_tanh"] as
+      F.gelu(approximate="tanh"). gate_proj.weight and up_proj.weight are passed as the two halves of the task's
+      stacked w_up, down_proj.weight as the transpose of the task's w_down, and run() copies the result into the
+      preallocated output. Gemma3MLP.forward (src/transformers/models/gemma3/modeling_gemma3.py lines 131-133 of the
+      class at lines 120-133, same commit) is the same code.
+compare:
+  out: {bound: baseline_relative, k: 6, max_violation_fraction: 0.00001}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
