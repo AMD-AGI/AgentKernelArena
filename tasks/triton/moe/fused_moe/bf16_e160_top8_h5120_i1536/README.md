@@ -67,8 +67,8 @@ on each token alone. 48 cases, all checked; 7 timed (the table; 4 x 8192 the lar
   1024 and 2048), both short (4097, 8194, 12291; 2051 past 2048) and above half the maximum (45057, 40962, 36867);
   129; in each factor of 4 of the timed sizes a count more than half a 128- and a 256-token tile past a multiple of
   256; 49144, just below the maximum;
-- each of the baseline's tile sizes, and up to four experts per case whose row counts end 1, 3, 31 and 255 rows past a
-  multiple of a 64-, 128- or 256-row tile (see Inputs);
+- each of the baseline's tile sizes, and up to four experts per case whose row counts are 1, 3, 31 and -1 modulo a
+  64-, 128- or 256-row tile (see Inputs);
 - stress cases, small and large: `_collapsed` (409, 49152), `_peaked` (1541, 32896) and `_sparse` (4608, 33024).
 
 ## Inputs
@@ -90,10 +90,10 @@ All drawn by `inputs.py`; hidden states and weights are synthetic, the weights a
   by `exp(0.2 z)` per expert, logits of mean about -4. Outside the stress cases the mean first and eighth weights are
   0.465 to 0.498 and 0.198 to 0.210 (none below 0.069), the busiest expert gets 2.25 to 5.00 times the mean load and
   up to 7 experts get no row.
-- Tail experts: in every case the four experts with the most pairs of weight 0.4 or more keep only such pairs, and
+- Tail experts: up to four experts (the four with the most pairs of weight 0.4 or more) keep only such pairs, and
   their lowest-weight pairs move to the token's next expert by biased score (weights renormalized) until their counts
-  are 1, 3, 31 and 255 past a multiple of 256 (at least 257, 259, 287 and 511 rows), or of 128 or 64 where fewer pairs
-  exist (at least one whole tile and the residue), else left as drawn. On the scored draws all four exist from 4093
+  are 1, 3, 31 and -1 modulo 256 (at least 257, 259, 287 and 511 rows), or 128 or 64 where fewer pairs exist (at least
+  129, 131, 159 and 255, or 65, 67, 95 and 127 rows), else left as drawn. On the scored draws all four exist from 4093
   tokens up outside `_collapsed` (whose hot experts leave none enough such pairs), up to three from 830 tokens and
   none below.
 - `_collapsed`: 4 experts' router rows point along the common component (logits about 7), so they are in nearly every

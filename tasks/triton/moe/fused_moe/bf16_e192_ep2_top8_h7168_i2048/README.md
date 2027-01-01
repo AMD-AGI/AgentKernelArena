@@ -98,11 +98,11 @@ All drawn by `inputs.py`; synthetic, the weights at the config's `initializer_ra
   191. Outside the stress cases a token has 3.71 to 4.23 slots on the rank on average, up to 2.4% of the tokens have
   none, the busiest expert gets 1.94 to 4.27 times the rank's mean load, and the mean first and eighth weights are
   0.537 to 0.569 and 0.232 to 0.243.
-- Tail experts: the four of the rank's experts with the most pairs of weight 0.4 or more keep only such pairs (the
-  rest move to the token's next expert by biased score) until their counts are 1, 3 and 31 past a multiple of 256 and
-  one short of one (of 128 or 64 where fewer pairs exist). On the scored draws all four exist from 8192 tokens up outside
-  `_collapsed` (287 to 1537 rows from 32768 up), some from 2053, none in `_collapsed`. The last 4 tokens always have
-  an on-rank slot (a token without one trades places with the last earlier token that has one).
+- Tail experts: up to four of the rank's experts (the four with the most pairs of weight 0.4 or more) keep only such
+  pairs (the rest move to the token's next expert by biased score) until their counts are 1, 3 and 31 past a multiple
+  of 256 and one short of one (of 128 or 64 where fewer pairs exist). On the scored draws all four exist from 8192
+  tokens up outside `_collapsed` (287 to 1537 rows from 32768 up), some from 2053, none in `_collapsed`. The last 4
+  tokens always have an on-rank slot (a token without one trades places with the last earlier token that has one).
 - `_collapsed`: 4 of the rank's experts' router rows point along the common component (logits about 5), so they are
   in nearly every token's top 8 (5.92 to 5.95 slots on the rank per token). `_peaked`: logits of standard deviation 5
   about -12.5 (smallest on-rank weight per draw below 0.015). `_sparse`: 16 of the rank's experts (its first 4, last

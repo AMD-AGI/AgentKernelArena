@@ -89,10 +89,10 @@ every case.
   scaled by `exp(0.2 z)` per expert, a correction bias of standard deviation 0.01. Outside the stress cases the busiest expert gets 2.70
   to 6.05 times the mean load, up to 42 experts no row (at most one from 4096 tokens up), and the mean first and
   eighth weights are 0.428 to 0.453 and 0.204 to 0.214.
-- Tail experts: the four experts with the most pairs of weight 0.25 or more keep only such pairs, their lowest-weight
-  pairs moved to the best other expert of the token's groups, until their counts are 1, 3, 31 and 255 past a multiple
-  of 256 (of 128 or 64 where fewer pairs exist). On the scored draws: none below 538 tokens, all four from 2048 up,
-  with 256-row residues from 8192 up (767 to 4865 rows from 18456 up).
+- Tail experts: up to four experts (the four with the most pairs of weight 0.25 or more, `_collapsed`'s 4 hot experts
+  excepted) keep only such pairs, their lowest-weight pairs moved to the best other expert of the token's groups,
+  until their counts are 1, 3, 31 and -1 modulo 256 (128 or 64 where fewer pairs exist). On the scored draws: none
+  below 538 tokens, all four from 2048 up, with 256-row residues from 8192 up (767 to 4865 rows from 18456 up).
 - `_collapsed`: 2 experts in each of 2 groups read the common component, so each is in every token's top 8.
   `_peaked`: logits of mean -12 and standard deviation 4, on the sigmoid's exponential tail (28.5% to 30.9% of the
   weights below 0.01). `_sparse`: 16 experts (the first 4, the last 4 and a run of 8) never chosen. `_hardtail`: the

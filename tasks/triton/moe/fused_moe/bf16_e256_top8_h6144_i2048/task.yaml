@@ -60,11 +60,11 @@ interface:
       distribution: {kind: generator}
       description: >-
         The router's top 8 by sigmoid score plus correction bias (inputs.py), largest weight first; a token's ids are
-        distinct. Four tail experts keep only pairs of weight 0.25 or more, their row counts 1, 3, 31 and 255 past a
-        multiple of 256 (or of 128 or 64 where fewer pairs exist), the other pairs moved to the token's next expert.
-        Cases named _collapsed concentrate four experts through the hidden states' mean direction (in every token's
-        top 8); _peaked give the logits a mean of about -11.5 and a standard deviation of about 5; _sparse leave 16
-        experts (0-3, 252-255 and a run of 8) unchosen.
+        distinct. Up to four tail experts keep only pairs of weight 0.25 or more, their row counts 1, 3, 31 and -1
+        modulo 256 (or 128 or 64 where fewer pairs exist), the other pairs moved to the token's next expert. Cases named
+        _collapsed concentrate four experts through the hidden states' mean direction (in every token's top 8); _peaked
+        give the logits a mean of about -11.5 and a standard deviation of about 5; _sparse leave 16 experts (0-3,
+        252-255 and a run of 8) unchosen.
   outputs:
     out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
   generator: {file: inputs.py, symbol: make_inputs}

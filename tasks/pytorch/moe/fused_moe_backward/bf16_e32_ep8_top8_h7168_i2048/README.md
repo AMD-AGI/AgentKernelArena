@@ -90,9 +90,9 @@ All drawn by `inputs.py`; synthetic, weights at the configs' `initializer_range`
   61.0% of the tokens have none and the busiest expert gets 1.85 to 5.06 times the rank's mean load. `_collapsed`: 4
   of the rank's experts read the common component, in nearly every token's top 8. `_peaked`: logits of mean -12 and
   standard deviation 4 (7.4% to 45.7% of the on-rank weights below 0.01). `_sparse`: 7 of the rank's experts never
-  chosen. `_onrank`: every slot on the rank. `_tailexperts`: four of the rank's experts keep only pairs of weight 0.25
-  or more until their counts are 1, 3, 31 and 255 past a multiple of 256 (of 128 or 64 where fewer pairs exist), and
-  their tokens' `grad_out` rows are 16 times larger.
+  chosen. `_onrank`: every slot on the rank. `_tailexperts`: up to four of the rank's experts keep only pairs of weight
+  0.25 or more, besides the last 32 tokens', until their counts are 1, 3, 31 and -1 modulo 256 (128 or 64 where fewer
+  pairs exist; all four form at 61441 tokens), and their tokens' `grad_out` rows are 16 times larger.
 - `grad_out`: normal with rows scaled by `exp(0.5 z)` and root mean square 2^-20 (a token-mean loss, below float16's
   normal range) or, with probability one half per draw, 2^-8 (a token-sum loss; 59 of the 110 scored draws). The last
   256 rows are 16 times larger in `_hardtail`; in `_masked` the rows of the last `floor(T / 32)` tokens and of

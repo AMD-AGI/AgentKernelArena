@@ -91,10 +91,11 @@ All drawn by `inputs.py`; hidden states and weights are synthetic, the weights a
   near -4, and per-expert scales `exp(0.1 z)`. Outside the stress cases the busiest expert gets 1.96 to 4.10 times
   the mean load, the mean first and eighth weights are 0.423 to 0.442 and 0.226 to 0.238, and up to 17 experts get no
   row.
-- Tail experts: in every case the four experts with the most pairs of weight 0.25 or more keep only such pairs, and
-  their lowest-weight pairs move to the token's expert with the next largest biased score (weights renormalized) until
-  their counts are 1, 3, 31 and 255 past a multiple of 256 (or of 128 or 64 where fewer pairs exist). On the scored
-  draws up to four exist from 727 tokens, four in every draw from 4098 tokens (1023 to 3073 rows from 20481 tokens).
+- Tail experts: up to four experts (the four with the most pairs of weight 0.25 or more, `_collapsed`'s 4 hot experts
+  excepted) keep only such pairs, and their lowest-weight pairs move to the token's expert with the next largest biased
+  score (weights renormalized) until their counts are 1, 3, 31 and -1 modulo 256 (or 128 or 64 where fewer pairs exist).
+  On the scored draws up to four exist from 727 tokens, four in every draw from 4098 tokens (1023 to 3073 rows from
+  20481 tokens).
 - `_collapsed`: 4 experts' router rows point along the common component (logits about 5), so they are in every token's
   top 8 (32 times the mean load). `_peaked`: logits of mean about -11.5 and standard deviation about 5; the smallest
   weight reaches 7.6e-15. `_sparse`: 16 experts (the first 4, the last 4 and a run of 8) take a correction bias of -1

@@ -52,9 +52,10 @@ unit's size.
 Cases whose id ends in "_tailexperts" give up to four of the rank's experts row counts just past a multiple of a GEMM
 tile (see tail_experts, which draws no random numbers): the four with the most pairs of weight 0.4 or more keep only
 such pairs, the fewest of them moved to each token's next expert by biased score, until their counts are 1, 3, 31 and
-255 past a multiple of 256 (or of 128 or 64 where fewer pairs exist; an expert with too few such pairs is left as
-drawn); the grad_out rows of the tokens with a pair on one of them are then 16 times larger, so that each of their rows
-carries a visible share of every gradient.
+-1 modulo 256 (or modulo 128 or 64 where fewer pairs exist; an expert with too few such pairs is left as drawn), before
+the last 3 tokens' move above, which can add one pair of any weight to one of them; the grad_out rows of the tokens
+with a pair on one of them are then 16 times larger, so that each of their rows carries a visible share of every
+gradient.
 
 grad_out, the gradient of the loss with respect to the layer's output, is normal with each token's row scaled by exp(0.5
 z), normalized to a root mean square of 2^-20 (9.5e-7): the size of the residual-stream gradient that reaches an MoE
@@ -112,7 +113,8 @@ MASKED_TAIL_EVERY = 32  # _masked cases: the last tokens // 32 (at least 16) tok
 MASKED_TAIL_MIN = 16
 MASKED_EVERY = 64  # and tokens // 64 (at least 8) of the earlier tokens with an on-rank slot, not spike tokens
 MASKED_MIN = 8
-TAIL_MIN_WEIGHT = 0.4  # _tailexperts cases: four of the rank's experts keep only pairs of this weight or more
+# _tailexperts cases: up to four of the rank's experts keep only pairs of this weight or more (and a last token's slot)
+TAIL_MIN_WEIGHT = 0.4
 TAIL_RESIDUES = (1, 3, 31, -1)  # rows past a multiple of the tile; -1: one row short of a whole tile
 TAIL_TILES = (256, 128, 64)
 TAIL_GRAD_SCALE = 16.0  # and their tokens' grad_out rows are 16 times larger
@@ -187,11 +189,11 @@ def _tail_count(available, residue):
 
 
 def tail_experts(hidden_states, router, bias, weights, ids, local):
-    """_tailexperts cases: the four of the rank's experts with the most pairs of weight TAIL_MIN_WEIGHT or more keep
-    only such pairs, the fewest of them moved away until their row counts are 1, 3, 31 and 255 past a multiple of
-    256 (or of 128 or 64 where fewer pairs exist). A moved pair goes to the token's expert of the layer with the
-    highest biased score outside its 8 and the tail experts. No random numbers are drawn. Returns (weights, ids,
-    [(expert, rows)])."""
+    """_tailexperts cases: up to four of the rank's experts, the four with the most pairs of weight TAIL_MIN_WEIGHT or
+    more, keep only such pairs, the fewest of them moved away until their row counts are 1, 3, 31 and -1 modulo 256
+    (or modulo 128 or 64 where fewer pairs exist); one with too few such pairs (_tail_count gives None) is left as
+    drawn. A moved pair goes to the token's expert of the layer with the highest biased score outside its 8 and the
+    tail experts. No random numbers are drawn. Returns (weights, ids, [(expert, rows)])."""
     experts = router.shape[0]
     eligible = (weights >= TAIL_MIN_WEIGHT) & (ids < local)
     counts = torch.zeros(experts, dtype=torch.long, device=ids.device).index_add_(
