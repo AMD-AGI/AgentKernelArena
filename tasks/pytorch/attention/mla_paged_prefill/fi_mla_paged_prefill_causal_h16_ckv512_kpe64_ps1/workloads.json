@@ -1,0 +1,868 @@
+{
+ "description": "28 of the 38 published FlashInfer Trace workloads of mla_paged_prefill_causal_h16_ckv512_kpe64_ps1 (each has its own axes; 16 of them timed), with their recorded tables and maximum lengths, plus twenty-one added correctness-only cases, their qo_indptr and kv_indptr in inputs.py's ADDED and their page ids drawn (skipping pages whose ckv row holds an exact zero, and pages whose logits would pass +-2.34e38) or, in six, chosen (inputs.py's EDGE): one query and one sequence of 16384 queries, each against 17759 keys (the total_q and num_kv_indices maxima), one sequence of 16384 queries against as many keys without a cached prefix, alone and after a sequence of 1375 keys and no queries, two sequences of 8192 queries in one batch, prefix-free sequences of 65 to 1000 queries after a batch's first rows, 56 sequences (the len_indptr maximum) with cached prefixes of 0 to 6000 keys, sequences of powers of two and of 3 or 5 times one keys, 4000 page entries over a 100-page cache, five single-query sequences against 64 to 12000 keys, six batches (one query per sequence, runs of up to 8, 16, 32 or 64 queries; key ranges of up to 8 keys, within 4096, past 4096 and past 8192) whose chosen pages give some first rows of sequences without a cached prefix a logit of at most -2.2e38 and others one of at least 2.2e38, and sm_scale 1/sqrt(192), 0.5, 8.0, -8.0, 0.0, 11 x 2^117, 0.25, -8.0, 5 x 2^119 and 2^121 (five cases) in fourteen of them, the 8.0 and -8.0 cases with logits past float32 exp's range; each case names its source.",
+ "cases": [
+  {
+   "id": "q3_p989669_n2_k5",
+   "axes": {
+    "total_q": 3,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 5
+   },
+   "scalars": {
+    "max_qo_len": 3,
+    "max_kv_len": 5
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 3bdcf0e1-3855-44b4-9ef2-db4422074531"
+  },
+  {
+   "id": "q1_p989669_n2_k34",
+   "axes": {
+    "total_q": 1,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 34
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 34
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload d30e4c23-bb35-4f61-adb9-2163db9f5ea7"
+  },
+  {
+   "id": "q5_p989669_n2_k7",
+   "axes": {
+    "total_q": 5,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 7
+   },
+   "scalars": {
+    "max_qo_len": 5,
+    "max_kv_len": 7
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 5ca61491-4ac7-426f-af85-cf592620a435"
+  },
+  {
+   "id": "q10_p989669_n2_k12",
+   "axes": {
+    "total_q": 10,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 12
+   },
+   "scalars": {
+    "max_qo_len": 10,
+    "max_kv_len": 12
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload b270fd9c-8520-4bf1-87b7-f0bd87326ab6"
+  },
+  {
+   "id": "q2_p989669_n3_k53",
+   "axes": {
+    "total_q": 2,
+    "num_pages": 989669,
+    "len_indptr": 3,
+    "num_kv_indices": 53
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 34
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload a455e8fb-76b9-49ee-8bfb-4ac63bcd571c"
+  },
+  {
+   "id": "q13_p989669_n2_k14",
+   "axes": {
+    "total_q": 13,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 14
+   },
+   "scalars": {
+    "max_qo_len": 13,
+    "max_kv_len": 14
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 6c8fe593-d2b1-4abe-89e3-51bb93638186"
+  },
+  {
+   "id": "q17_p989669_n2_k19",
+   "axes": {
+    "total_q": 17,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 19
+   },
+   "scalars": {
+    "max_qo_len": 17,
+    "max_kv_len": 19
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 7572654f-7994-431a-bed1-65d7ec507b10"
+  },
+  {
+   "id": "q29_p989669_n2_k34",
+   "axes": {
+    "total_q": 29,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 34
+   },
+   "scalars": {
+    "max_qo_len": 29,
+    "max_kv_len": 34
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 6e3567c4-94d7-462d-b0af-b083ff8a9def"
+  },
+  {
+   "id": "q33_p989669_n2_k34",
+   "axes": {
+    "total_q": 33,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 34
+   },
+   "scalars": {
+    "max_qo_len": 33,
+    "max_kv_len": 34
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 55b51e96-eecc-4dc9-814a-0f1301b2951e"
+  },
+  {
+   "id": "q6_p989669_n7_k109",
+   "axes": {
+    "total_q": 6,
+    "num_pages": 989669,
+    "len_indptr": 7,
+    "num_kv_indices": 109
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 48
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 71df32c9-6f0f-4499-8599-c632f94ca83e"
+  },
+  {
+   "id": "q58_p989669_n2_k60",
+   "axes": {
+    "total_q": 58,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 60
+   },
+   "scalars": {
+    "max_qo_len": 58,
+    "max_kv_len": 60
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload a6fbb45c-905c-48b3-a74b-cc18bd963220"
+  },
+  {
+   "id": "q52_p989669_n5_k67",
+   "axes": {
+    "total_q": 52,
+    "num_pages": 989669,
+    "len_indptr": 5,
+    "num_kv_indices": 67
+   },
+   "scalars": {
+    "max_qo_len": 47,
+    "max_kv_len": 52
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 473e30ea-b329-4ef7-9961-7de140fd35da"
+  },
+  {
+   "id": "q96_p989669_n2_k98",
+   "axes": {
+    "total_q": 96,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 98
+   },
+   "scalars": {
+    "max_qo_len": 96,
+    "max_kv_len": 98
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 9722a8a5-542e-4b96-b962-7ae93eb259ac"
+  },
+  {
+   "id": "q69_p989669_n4_k90",
+   "axes": {
+    "total_q": 69,
+    "num_pages": 989669,
+    "len_indptr": 4,
+    "num_kv_indices": 90
+   },
+   "scalars": {
+    "max_qo_len": 44,
+    "max_kv_len": 46
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload e6f75600-c981-4c46-9e7d-d82b41cff36c"
+  },
+  {
+   "id": "q123_p989669_n3_k185",
+   "axes": {
+    "total_q": 123,
+    "num_pages": 989669,
+    "len_indptr": 3,
+    "num_kv_indices": 185
+   },
+   "scalars": {
+    "max_qo_len": 122,
+    "max_kv_len": 125
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload d44f32e1-f92e-4f37-ae26-29d71b0b105a"
+  },
+  {
+   "id": "q287_p989669_n2_k288",
+   "axes": {
+    "total_q": 287,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 288
+   },
+   "scalars": {
+    "max_qo_len": 287,
+    "max_kv_len": 288
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 7e602557-ff89-41a1-8650-6c3e48fdf52a"
+  },
+  {
+   "id": "q376_p989669_n2_k381",
+   "axes": {
+    "total_q": 376,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 381
+   },
+   "scalars": {
+    "max_qo_len": 376,
+    "max_kv_len": 381
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload bda0e743-f862-4800-95e4-a7c5717c8e7e"
+  },
+  {
+   "id": "q473_p989669_n6_k491",
+   "axes": {
+    "total_q": 473,
+    "num_pages": 989669,
+    "len_indptr": 6,
+    "num_kv_indices": 491
+   },
+   "scalars": {
+    "max_qo_len": 355,
+    "max_kv_len": 357
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 77573fb4-557b-430d-979f-5579a0349825"
+  },
+  {
+   "id": "q1028_p989669_n2_k1038",
+   "axes": {
+    "total_q": 1028,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 1038
+   },
+   "scalars": {
+    "max_qo_len": 1028,
+    "max_kv_len": 1038
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload bb28f188-53a9-45d4-89f3-b6bfe4b5fdb8"
+  },
+  {
+   "id": "q805_p989669_n5_k814",
+   "axes": {
+    "total_q": 805,
+    "num_pages": 989669,
+    "len_indptr": 5,
+    "num_kv_indices": 814
+   },
+   "scalars": {
+    "max_qo_len": 717,
+    "max_kv_len": 720
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 22689bbd-cd9e-4251-a90e-a2d367ddb7d8"
+  },
+  {
+   "id": "q22_p989669_n23_k17759",
+   "axes": {
+    "total_q": 22,
+    "num_pages": 989669,
+    "len_indptr": 23,
+    "num_kv_indices": 17759
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 5680
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload ed999c80-d4d1-4952-b063-cd39dfbf5612"
+  },
+  {
+   "id": "q3024_p989669_n4_k3029",
+   "axes": {
+    "total_q": 3024,
+    "num_pages": 989669,
+    "len_indptr": 4,
+    "num_kv_indices": 3029
+   },
+   "scalars": {
+    "max_qo_len": 2695,
+    "max_kv_len": 2697
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 733a7bbe-55fc-4834-82db-f428949e8ab2"
+  },
+  {
+   "id": "q1954_p989669_n29_k2044",
+   "axes": {
+    "total_q": 1954,
+    "num_pages": 989669,
+    "len_indptr": 29,
+    "num_kv_indices": 2044
+   },
+   "scalars": {
+    "max_qo_len": 420,
+    "max_kv_len": 423
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 892d1b8f-f6fe-40ad-aa3f-b6d391753bd3"
+  },
+  {
+   "id": "q10870_p989669_n3_k10875",
+   "axes": {
+    "total_q": 10870,
+    "num_pages": 989669,
+    "len_indptr": 3,
+    "num_kv_indices": 10875
+   },
+   "scalars": {
+    "max_qo_len": 5677,
+    "max_kv_len": 5680
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 0e70750d-4274-4a1f-a626-0c981044138d"
+  },
+  {
+   "id": "q6053_p989669_n12_k6091",
+   "axes": {
+    "total_q": 6053,
+    "num_pages": 989669,
+    "len_indptr": 12,
+    "num_kv_indices": 6091
+   },
+   "scalars": {
+    "max_qo_len": 1493,
+    "max_kv_len": 1497
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "flashinfer-trace workload 053a88a3-d024-4fbe-bc46-3f49d141de9f"
+  },
+  {
+   "id": "q16384_p989669_n2_k16387",
+   "axes": {
+    "total_q": 16384,
+    "num_pages": 989669,
+    "len_indptr": 2,
+    "num_kv_indices": 16387
+   },
+   "scalars": {
+    "max_qo_len": 16384,
+    "max_kv_len": 16387
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload a06f2653-81ce-449f-91dd-e5ae53a16b92"
+  },
+  {
+   "id": "q15883_p989669_n19_k15937",
+   "axes": {
+    "total_q": 15883,
+    "num_pages": 989669,
+    "len_indptr": 19,
+    "num_kv_indices": 15937
+   },
+   "scalars": {
+    "max_qo_len": 4086,
+    "max_kv_len": 4088
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload fe63f292-d826-4950-8785-0a516707527f"
+  },
+  {
+   "id": "q8987_p989669_n57_k14390",
+   "axes": {
+    "total_q": 8987,
+    "num_pages": 989669,
+    "len_indptr": 57,
+    "num_kv_indices": 14390
+   },
+   "scalars": {
+    "max_qo_len": 2172,
+    "max_kv_len": 2175
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "flashinfer-trace workload 74202b1d-e57c-424d-93ea-396a614e7864; page ids drawn, the recorded table having 4539 page runs"
+  },
+  {
+   "id": "q1_p20000_n2_k17759",
+   "axes": {
+    "total_q": 1,
+    "num_pages": 20000,
+    "len_indptr": 2,
+    "num_kv_indices": 17759
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 17759
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: one query against 17759 keys (the num_kv_indices maximum), page ids drawn"
+  },
+  {
+   "id": "q16384_p20000_n2_k17759",
+   "axes": {
+    "total_q": 16384,
+    "num_pages": 20000,
+    "len_indptr": 2,
+    "num_kv_indices": 17759
+   },
+   "scalars": {
+    "max_qo_len": 16384,
+    "max_kv_len": 17759,
+    "sm_scale": 0.07216878235340118
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: one sequence of 16384 queries against 17759 keys (the total_q and num_kv_indices maxima; kv_len - q_len 1375), page ids drawn; sm_scale 0.07216878235340118 (1/sqrt(192) in float32)"
+  },
+  {
+   "id": "q56_p100_n57_k56",
+   "axes": {
+    "total_q": 56,
+    "num_pages": 100,
+    "len_indptr": 57,
+    "num_kv_indices": 56
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 1,
+    "sm_scale": 1.8276884942042593e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: 56 sequences (the len_indptr maximum) of one query and one key each, page ids drawn; sm_scale 11 x 2^117 = 1.8276884942042593e36"
+  },
+  {
+   "id": "q6470_p20000_n57_k16993",
+   "axes": {
+    "total_q": 6470,
+    "num_pages": 20000,
+    "len_indptr": 57,
+    "num_kv_indices": 16993
+   },
+   "scalars": {
+    "max_qo_len": 6000,
+    "max_kv_len": 12000,
+    "sm_scale": 0.5
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: 56 sequences (the len_indptr maximum): the 38th of 6000 queries against 12000 keys, 51 of 1 to 64 queries against 1 to 1002 keys, three empty ones and one of 5 keys without queries; kv_len - q_len 0, 1, 2, 5, 7, 13, 31, 47, 100, 300, 1000 and 6000, page ids drawn; sm_scale 0.5"
+  },
+  {
+   "id": "q134_p1000_n4_k383",
+   "axes": {
+    "total_q": 134,
+    "num_pages": 1000,
+    "len_indptr": 4,
+    "num_kv_indices": 383
+   },
+   "scalars": {
+    "max_qo_len": 100,
+    "max_kv_len": 300,
+    "sm_scale": 0.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sequences of 100, 1 and 33 queries against 300, 50 and 33 keys, page ids drawn; sm_scale 0.0"
+  },
+  {
+   "id": "q2010_p20000_n6_k17759",
+   "axes": {
+    "total_q": 2010,
+    "num_pages": 20000,
+    "len_indptr": 6,
+    "num_kv_indices": 17759
+   },
+   "scalars": {
+    "max_qo_len": 2000,
+    "max_kv_len": 17700,
+    "sm_scale": 8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sequences of 2000, 1, 5, 3 and 1 queries against 17700, 1, 5, 20 and 33 keys, page ids drawn; sm_scale 8.0"
+  },
+  {
+   "id": "q4_p20000_n4_k17664",
+   "axes": {
+    "total_q": 4,
+    "num_pages": 20000,
+    "len_indptr": 4,
+    "num_kv_indices": 17664
+   },
+   "scalars": {
+    "max_qo_len": 2,
+    "max_kv_len": 16384
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sequences of 1, 2 and 1 queries against 16384, 1024 and 256 keys (powers of two), page ids drawn"
+  },
+  {
+   "id": "q2309_p8000_n7_k7010",
+   "axes": {
+    "total_q": 2309,
+    "num_pages": 8000,
+    "len_indptr": 7,
+    "num_kv_indices": 7010
+   },
+   "scalars": {
+    "max_qo_len": 2000,
+    "max_kv_len": 6000,
+    "sm_scale": -8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sequences of 2000, 1, 7, 0, 300 and 1 queries against 6000, 1, 7, 0, 1000 and 2 keys, page ids drawn; sm_scale -8.0"
+  },
+  {
+   "id": "q16_p20000_n13_k17744",
+   "axes": {
+    "total_q": 16,
+    "num_pages": 20000,
+    "len_indptr": 13,
+    "num_kv_indices": 17744
+   },
+   "scalars": {
+    "max_qo_len": 3,
+    "max_kv_len": 8192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: 12 sequences of 1 to 3 queries against 8192, 4096, 2048, 512, 128, 64, 32, 16, 1536, 640, 384 and 96 keys (powers of two, then 3 x 512, 5 x 128, 3 x 128 and 3 x 32), page ids drawn"
+  },
+  {
+   "id": "q2203_p100_n4_k4000",
+   "axes": {
+    "total_q": 2203,
+    "num_pages": 100,
+    "len_indptr": 4,
+    "num_kv_indices": 4000
+   },
+   "scalars": {
+    "max_qo_len": 1500,
+    "max_kv_len": 2000,
+    "sm_scale": 0.25
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sequences of 1500, 3 and 700 queries against 2000, 3 and 1997 keys over a cache of 100 pages, page ids drawn with repeats; sm_scale 0.25"
+  },
+  {
+   "id": "q16384_p20000_n2_k16384",
+   "axes": {
+    "total_q": 16384,
+    "num_pages": 20000,
+    "len_indptr": 2,
+    "num_kv_indices": 16384
+   },
+   "scalars": {
+    "max_qo_len": 16384,
+    "max_kv_len": 16384
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: one sequence of 16384 queries against 16384 keys, no cached prefix (the total_q maximum), page ids drawn"
+  },
+  {
+   "id": "q2197_p3000_n7_k2204",
+   "axes": {
+    "total_q": 2197,
+    "num_pages": 3000,
+    "len_indptr": 7,
+    "num_kv_indices": 2204
+   },
+   "scalars": {
+    "max_qo_len": 1000,
+    "max_kv_len": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: sequences of 3, 300, 1000, 65, 700 and 129 queries against 10, 300, 1000, 65, 700 and 129 keys: prefix-free sequences after the first, page ids drawn"
+  },
+  {
+   "id": "q16384_p20000_n3_k16484",
+   "axes": {
+    "total_q": 16384,
+    "num_pages": 20000,
+    "len_indptr": 3,
+    "num_kv_indices": 16484
+   },
+   "scalars": {
+    "max_qo_len": 8192,
+    "max_kv_len": 8292
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: two sequences of 8192 queries against 8292 and 8192 keys (two long query runs in one batch, the total_q maximum), page ids drawn"
+  },
+  {
+   "id": "q5_p20000_n6_k17588",
+   "axes": {
+    "total_q": 5,
+    "num_pages": 20000,
+    "len_indptr": 6,
+    "num_kv_indices": 17588
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 12000,
+    "sm_scale": -8.0
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: five sequences of one query each against 12000, 4000, 1024, 500 and 64 keys (few queries against long key ranges), page ids drawn; sm_scale -8.0"
+  },
+  {
+   "id": "q37_p20000_n8_k37",
+   "axes": {
+    "total_q": 37,
+    "num_pages": 20000,
+    "len_indptr": 8,
+    "num_kv_indices": 37
+   },
+   "scalars": {
+    "max_qo_len": 8,
+    "max_kv_len": 8,
+    "sm_scale": 3.3230699894622897e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: seven sequences of 3, 8, 2, 5, 8, 4 and 7 queries against as many keys (no cached prefix), page ids chosen (inputs.py's EDGE): the first row of the second, fourth and fifth sequences sees one key whose logit is at most -2.2e38 in some head, that of the first and sixth one whose logit is at least 2.2e38, every logit within +-2.34e38; sm_scale 5 x 2^119 = 3.3230699894622897e36"
+  },
+  {
+   "id": "q7_p40000_n8_k11005",
+   "axes": {
+    "total_q": 7,
+    "num_pages": 40000,
+    "len_indptr": 8,
+    "num_kv_indices": 11005
+   },
+   "scalars": {
+    "max_qo_len": 1,
+    "max_kv_len": 9000,
+    "sm_scale": 2.658455991569832e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: seven sequences of one query each, against 1, 1, 9000, 1, 1, 2000 and 1 keys (one query per sequence, a key range past 8192), page ids chosen (inputs.py's EDGE): the one key of the second, fourth and seventh sequences gives its row a logit of at most -2.2e38 in some head, that of the first and fifth one of at least 2.2e38, every logit within +-2.34e38; sm_scale 2^121 = 2.658455991569832e36"
+  },
+  {
+   "id": "q30_p40000_n7_k9003",
+   "axes": {
+    "total_q": 30,
+    "num_pages": 40000,
+    "len_indptr": 7,
+    "num_kv_indices": 9003
+   },
+   "scalars": {
+    "max_qo_len": 8,
+    "max_kv_len": 8977,
+    "sm_scale": 2.658455991569832e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: six sequences of 3, 8, 4, 5, 2 and 8 queries against 3, 8, 8977, 5, 2 and 8 keys (runs of 2 to 8 queries, a key range past 8192), page ids chosen (inputs.py's EDGE): the first row of the second, fourth and sixth sequences sees one key whose logit is at most -2.2e38 in some head, that of the first and fifth one whose logit is at least 2.2e38, every logit within +-2.34e38; sm_scale 2^121 = 2.658455991569832e36"
+  },
+  {
+   "id": "q45_p40000_n6_k6033",
+   "axes": {
+    "total_q": 45,
+    "num_pages": 40000,
+    "len_indptr": 6,
+    "num_kv_indices": 6033
+   },
+   "scalars": {
+    "max_qo_len": 16,
+    "max_kv_len": 6000,
+    "sm_scale": 2.658455991569832e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: five sequences of 16, 3, 12, 9 and 5 queries against 16, 3, 6000, 9 and 5 keys (runs of 3 to 16 queries, a key range between 4096 and 8192), page ids chosen (inputs.py's EDGE): the first row of the first and fourth sequences sees one key whose logit is at most -2.2e38 in some head, that of the second and fifth one whose logit is at least 2.2e38, every logit within +-2.34e38; sm_scale 2^121 = 2.658455991569832e36"
+  },
+  {
+   "id": "q165_p40000_n6_k2145",
+   "axes": {
+    "total_q": 165,
+    "num_pages": 40000,
+    "len_indptr": 6,
+    "num_kv_indices": 2145
+   },
+   "scalars": {
+    "max_qo_len": 64,
+    "max_kv_len": 2000,
+    "sm_scale": 2.658455991569832e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: five sequences of 24, 40, 64, 20 and 17 queries against 24, 40, 64, 2000 and 17 keys (runs of 17 to 64 queries within 4096 keys), page ids chosen (inputs.py's EDGE): the first row of the first and third sequences sees one key whose logit is at most -2.2e38 in some head, that of the second and fifth one whose logit is at least 2.2e38, every logit within +-2.34e38; sm_scale 2^121 = 2.658455991569832e36"
+  },
+  {
+   "id": "q75_p40000_n5_k9086",
+   "axes": {
+    "total_q": 75,
+    "num_pages": 40000,
+    "len_indptr": 5,
+    "num_kv_indices": 9086
+   },
+   "scalars": {
+    "max_qo_len": 32,
+    "max_kv_len": 9013,
+    "sm_scale": 2.658455991569832e+36
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: four sequences of 32, 2, 17 and 24 queries against 32, 9013, 17 and 24 keys (runs of 2 to 32 queries, a key range past 8192), page ids chosen (inputs.py's EDGE): the first row of the first and fourth sequences sees one key whose logit is at most -2.2e38 in some head, that of the third one whose logit is at least 2.2e38, every logit within +-2.34e38; sm_scale 2^121 = 2.658455991569832e36"
+  },
+  {
+   "id": "q16384_p20000_n3_k17759",
+   "axes": {
+    "total_q": 16384,
+    "num_pages": 20000,
+    "len_indptr": 3,
+    "num_kv_indices": 17759
+   },
+   "scalars": {
+    "max_qo_len": 16384,
+    "max_kv_len": 16384
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "added: a sequence of no queries and 1375 keys, then one of 16384 queries against as many keys (a long query run after another sequence's keys; the total_q and num_kv_indices maxima), page ids drawn"
+  }
+ ]
+}

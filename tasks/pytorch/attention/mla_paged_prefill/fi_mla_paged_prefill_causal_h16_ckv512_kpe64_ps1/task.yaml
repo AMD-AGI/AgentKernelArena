@@ -1,0 +1,180 @@
+schema_version: 3
+description: 'Batched Multi-head Latent Attention prefill with a paged KV cache. Causal mask is applied. Captured
+  from DeepSeek-V3 during incremental prefill with tensor parallel size 8. Sequence b has the query rows qo_indptr[b]:qo_indptr[b+1]
+  and kv_len[b] keys: the tokens of pages kv_indices[kv_indptr[b]:kv_indptr[b+1]], one token per page. qo_indptr and
+  kv_indptr start at 0 and end at total_q and num_kv_indices. Row i of the sequence sees key j when
+  j < i + 1 + kv_len[b] - q_len[b] (causal, aligned to the last key); every sequence with queries has at least as many keys as queries, so
+  every row sees at least one key. Each key''s latent row ckv is key and value: logits = sm_scale * (q_nope . ckv +
+  q_pe . kpe), output = softmax(logits) . ckv, computed in float32 with the output rounded to bfloat16; lse is the base-2
+  log-sum-exp of the scaled logits. sm_scale is finite and every scaled logit of a row against a key of its sequence
+  lies within +-2.35e38, where lse is finite in float32 (inputs.py raises otherwise). max_qo_len and max_kv_len are not in the FlashInfer definition: they are the batch''s
+  largest query and KV lengths, given on the host as flash-attn''s varlen API (max_seqlen_q, max_seqlen_k) and FlashInfer''s
+  plan() have them.'
+operator:
+  name: mla_paged_prefill
+  category: attention
+interface:
+  axes:
+    num_qo_heads:
+      kind: const
+      value: 16
+    head_dim_ckv:
+      kind: const
+      value: 512
+    head_dim_kpe:
+      kind: const
+      value: 64
+    page_size:
+      kind: const
+      value: 1
+    total_q:
+      kind: var
+      min: 1
+      max: 16384
+    num_pages:
+      kind: var
+      min: 1
+      max: 989669
+    len_indptr:
+      kind: var
+      min: 2
+      max: 57
+    num_kv_indices:
+      kind: var
+      min: 1
+      max: 17759
+  inputs:
+    q_nope:
+      kind: tensor
+      shape:
+      - total_q
+      - num_qo_heads
+      - head_dim_ckv
+      dtype: bfloat16
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    q_pe:
+      kind: tensor
+      shape:
+      - total_q
+      - num_qo_heads
+      - head_dim_kpe
+      dtype: bfloat16
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    ckv_cache:
+      kind: tensor
+      shape:
+      - num_pages
+      - page_size
+      - head_dim_ckv
+      dtype: bfloat16
+      role: state
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    kpe_cache:
+      kind: tensor
+      shape:
+      - num_pages
+      - page_size
+      - head_dim_kpe
+      dtype: bfloat16
+      role: state
+      distribution:
+        kind: normal
+        mean: 0.0
+        std: 1.0
+    qo_indptr:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+      description: 'With kv_indptr and kv_indices, from inputs.py: the recorded tables of a published case, the listed
+        tables of an added case (keyed by case ID), and otherwise len_indptr - 1 equal sequences of max_qo_len queries
+        and max_kv_len keys, which needs total_q = (len_indptr - 1) x max_qo_len, num_kv_indices = (len_indptr - 1)
+        x max_kv_len and max_kv_len >= max_qo_len. Page ids not recorded are drawn: distinct, or with repeats where
+        num_kv_indices exceeds num_pages; in an added case a drawn page whose ckv row holds an exact zero moves to the
+        next page whose row holds none, and one whose scaled logits with a row of its sequence would pass +-2.34e38
+        to the next page that keeps them within it. In the cases of inputs.py''s EDGE each page is the first left in
+        the drawn order that holds no exact zero, keeps the logits with every row of the case within +-2.34e38 and
+        meets its key''s target: the first row of some sequences without a cached prefix, which sees only key 0,
+        gets a logit of at most -2.2e38 in some head, that of others one of at least 2.2e38 (each case''s source
+        names them), and each key''s logit lies at least 1e-3 x sm_scale from the largest of the keys before it in
+        every head of every row that sees it.'
+    kv_indptr:
+      kind: tensor
+      shape:
+      - len_indptr
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+    kv_indices:
+      kind: tensor
+      shape:
+      - num_kv_indices
+      dtype: int32
+      role: index
+      distribution:
+        kind: generator
+    sm_scale:
+      kind: scalar
+      dtype: float32
+      default: 0.1352337747812271
+    max_qo_len:
+      kind: scalar
+      dtype: int32
+      default: 1
+    max_kv_len:
+      kind: scalar
+      dtype: int32
+      default: 1
+  outputs:
+    output:
+      shape:
+      - total_q
+      - num_qo_heads
+      - head_dim_ckv
+      dtype: bfloat16
+    lse:
+      shape:
+      - total_q
+      - num_qo_heads
+      dtype: float32
+  generator:
+    file: inputs.py
+    symbol: make_inputs
+reference:
+  file: reference.py
+  symbol: reference
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: flashinfer-ai/flashinfer-trace
+    revision: da915083d4c7c5e61aa3005e3d17ae488e0fc71c
+    path: definitions/mla_paged/mla_paged_prefill_causal_h16_ckv512_kpe64_ps1.json
+    license: Apache-2.0
+    modifications: 'The definition''s reference rewritten without its per-sequence host loop, so a graph can capture
+      it: the same float32 logits, causal mask and softmax over tiles of one sequence''s query rows, each against
+      that sequence''s keys padded to max_kv_len, written into the outputs. Without a sequence or a key (max_kv_len
+      0) it writes every row output 0 and lse -inf, as the definition leaves them.'
+compare:
+  output:
+    bound: baseline_relative
+  lse:
+    bound: sqnr
+    min_db: 115
+workloads: workloads.json
+platform_support:
+  required_arch:
+  - gfx950
