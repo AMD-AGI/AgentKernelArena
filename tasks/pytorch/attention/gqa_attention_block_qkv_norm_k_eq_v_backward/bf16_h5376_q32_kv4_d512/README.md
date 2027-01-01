@@ -64,17 +64,18 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-8 sequences of `seq_len` 128-8192 tokens, 70 cases. Nine performance cases, 128 to 32768 tokens: 1 x 128,
+`batch` 1-8 sequences of `seq_len` 128-8192 tokens, 78 cases. Nine performance cases, 128 to 32768 tokens: 1 x 128,
 8 x 128, 1 x 2048, the inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048, 8 x 1024), 8 x 4096 and
 4 x 8192. Correctness-only: 8 x 8192; token counts at every residue modulo 32, lengths at every residue modulo 16, and
 token counts at every residue modulo 4 within each power-of-two band from 128 up ([128, 256) to [32768, 65536]); long
 sequences whose last 64-, 128- and 256-row tiles hold 1 row (1 x 7937, 8 x 7169, 5 x 6913), a few rows (1 x 7943,
-6 x 7429) or one row short of a tile (1 x 8191, 7 x 8191, 8 x 8191); last 512- to 4096-row chunks of 2 or 3 rows
-(1 x 4098, 1 x 4099, 2 x 1026, 3 x 7171); `_hardtail` 8 x 8191, 7 x 8191 and 7 x 8189, the largest token counts with a
-partial last block of 16 to 256, of 4 and of 8 tokens; odd multiples of 32 to 2048 tokens in [4096, 8192) and [32768,
-65536]; lengths one short of 144, 160, 192 and 256; odd batches; full logits below, at and past 2^31 elements. The other
-correctness-only cases, but 8 x 8192 and the odd multiples above 32768 tokens, are `_seqtail` (`_seqtail32` above 32768
-tokens).
+6 x 7429) or one row short of a tile (1 x 8191, 7 x 8191, 8 x 8191); lengths 1 to 3 past a multiple of 2048 (1 x 2049,
+2 x 2050, 3 x 2051, 1 x 6147, 2 x 6145) or of 4096 (1 x 4097, 3 x 4097, 1 x 4098, 2 x 4098, 1 x 4099), and of 512 or
+1024 only (8 x 514, 2 x 1026, 8 x 7169, 3 x 7171); `_hardtail` 8 x 8191, 7 x 8191 and 7 x 8189, the largest token counts
+with a partial last block of 16 to 256, of 4 and of 8 tokens; odd multiples of 32 to 2048 tokens in [4096, 8192) and
+[32768, 65536]; lengths one short of 144, 160, 192 and 256; odd batches; full logits below, at and past 2^31 elements.
+The other correctness-only cases, but 8 x 8192 and the odd multiples above 32768 tokens, are `_seqtail` (`_seqtail32`
+above 32768 tokens).
 
 ## Inputs
 
@@ -85,7 +86,7 @@ All drawn by `inputs.py`; weight scales follow the trained checkpoint's statisti
   normalized to unit mean square, plus a component of norm 3 along a random direction `u` (the residual stream's mean);
   in 4 random channels a random 1/32 of the tokens carry spikes of 8 times the median channel scale; all times 43.7,
   the trained `input_layernorm` weights' median RMS. Every projected head's sum of squares passes float16's range (at
-  least 812910 on the scored draws).
+  least 812681 on the scored draws).
 - Weights: normal with standard deviations 0.0154 (`q_proj`), 0.0163 (`k_proj`) and 0.0115 (`o_proj`), the
   checkpoint's medians. `q_norm_weight` and `k_norm_weight` are `0.25 exp(0.1 z)` each, z limited to [-4, 4]: the
   checkpoint's are constant per layer, about 1.0 and 0.0625, and the split keeps their product while neither weight's
@@ -96,7 +97,7 @@ All drawn by `inputs.py`; weight scales follow the trained checkpoint's statisti
   Self heads: 2 query heads of another key/value head mix that head's key rows into their own (a share uniform on
   [0.3, 0.4]).
 - `grad_out`: normal with standard deviation 2^-20 (a token-mean loss's gradient without loss scaling), times 2^12 (a
-  token-sum loss's) on a fair coin per draw (76 of the 140 scored draws); then a random 1/64 of the tokens, none at a
+  token-sum loss's) on a fair coin per draw (85 of the 156 scored draws); then a random 1/64 of the tokens, none at a
   sequence's first position or its last 32, and at least one per draw, get a zero row (tokens left out of the loss). In
   `_hardtail` cases the batch's last 256 tokens, and in `_seqtail` cases every sequence's last 4 tokens, carry 16 times
   the gradient, 32 times in `_seqtail32` cases (no zero rows there); this structure is keyed on the case-id suffix.
@@ -114,8 +115,9 @@ Every output uses `sqnr`, against the reference rounded to bfloat16, with `min_d
 at other points than the baseline make independent errors of its size, so with their errors doubled every output
 needed `k` above 8 even at a violation fraction of 1e-6 (`grad_hidden_states` up to 18.8 with float32 logits and 27.3
 with the bfloat16 logits of Transformers' eager attention on the scored draws; the weight gradients 11.1 to 44.7 with
-float32 logits on those of 14 cases of 128 to 8192 tokens). Each floor is at least 3 dB below the least accurate of the
-baseline and every implementation tried (float32 or bfloat16 logits; probabilities and their gradients in bfloat16 or
-float32; `D` from the bfloat16 or float32 output or as `rowsum(P dP)`; norms and rotary embedding rounded where the
-module rounds them or once; a fused q/k projection; float32 throughout) over the 140 scored and 1312 fresh draws
-(lowest 40.858, 40.493, 41.447, 44.484, 37.298 and 35.300 dB, in the order above, all eager attention's).
+float32 logits on those of 14 cases of 128 to 8192 tokens). Each floor lies below the least accurate of the baseline
+and every implementation tried (float32 or bfloat16 logits; probabilities and their gradients in bfloat16 or float32;
+`D` from the bfloat16 or float32 output or as `rowsum(P dP)`; norms and rotary embedding rounded where the module
+rounds them or once; a fused q/k projection; float32 throughout) over the 156 scored and 1816 fresh draws, whose lowest
+values are 40.230, 39.299, 41.447, 44.484, 35.124 and 35.142 dB, in the order above, all eager attention's; the floors
+keep 3 dB from every value but eager attention's on two fresh draws of 1 x 6147 (1.1 dB for `grad_q_norm_weight`).

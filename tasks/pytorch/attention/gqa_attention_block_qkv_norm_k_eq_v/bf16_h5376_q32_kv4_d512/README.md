@@ -66,13 +66,14 @@ Measured baseline times (the evaluator's amortized cold-cache CUDA-graph time, M
 
 ## Workloads
 
-`batch` 1-8 sequences of `seq_len` 128-8192 tokens, 65 cases. Nine performance cases run from 128
+`batch` 1-8 sequences of `seq_len` 128-8192 tokens, 73 cases. Nine performance cases run from 128
 to 32768 tokens: 1 x 128, 8 x 128, 1 x 2048, the inventory point 1 x 4093, 8192 tokens three ways (1 x 8192, 4 x 2048,
 8 x 1024), 8 x 4096 and 4 x 8192. Correctness-only cases: both axes at their maximum (8 x 8192); token counts at every
 residue modulo 32, sequence lengths at every residue modulo 16, and token counts at every residue modulo 4 within each
 power-of-two band from 128 up ([128, 256) to [32768, 65536]); long sequences whose last 64-, 128- and 256-row tiles
 hold 1 row (1 x 7937, 8 x 7169), a few rows (1 x 7943, 6 x 7429) or one row short of a tile (1 x 8191, 7 x 8191);
-sequences whose last 512- to 4096-row chunks hold 2 or 3 rows (1 x 4098, 1 x 4099, 2 x 1026, 3 x 7171);
+lengths 1 to 3 past a multiple of 2048 (1 x 2049, 2 x 2050, 3 x 2051, 1 x 6147, 2 x 6145) or of 4096
+(1 x 4097, 3 x 4097, 1 x 4098, 2 x 4098, 1 x 4099), and of 512 or 1024 only (8 x 514, 2 x 1026, 8 x 7169, 3 x 7171);
 lengths one short of 144, 160, 192 and 256; lengths that are odd multiples of 64 (1 x 192, 3 x 320, 2 x 1088,
 7 x 8000, 1 x 8128), 128 (5 x 384, 1 x 4224), 256 (3 x 7936), 512 (3 x 2560, 1 x 4608), 1024 (1 x 7168) and 2048
 (3 x 6144); odd batches of short, mid-length and long sequences; token counts above 4096 that are odd multiples of 16
@@ -102,7 +103,7 @@ All drawn by `inputs.py`. Weight scales follow per-tensor statistics of the trai
 - On the scored draws (float64 logits from the inputs, every row of every sequence and head): the largest logit of a
   draw lies between 13.5 and 17.9; the self heads put 0.599 to 0.999 of a query's mass on its own key (mean over a
   draw's queries past position 0; other heads at most 0.110); where sequences pass 3016 (6016) tokens, the long-range
-  head of distance 3000 (6000) puts 0.185 to 0.338 (0.145 to 0.244) of the mass of the queries from position 3016
+  head of distance 3000 (6000) puts 0.185 to 0.343 (0.145 to 0.244) of the mass of the queries from position 3016
   (6016) on the 33 keys 2984 to 3016 (5984 to 6016) back (other heads at most 0.018 (0.008)).
 
 ## Comparison
@@ -114,7 +115,8 @@ even at a violation fraction of 1e-6 on the scored draws (up to 9.422 with float
 attention, whose logits are bfloat16). The rule: the baseline and every implementation tried that keeps the logits in
 float32 (probabilities rounded to bfloat16 before or after their normalization, or kept in float32; a float32 attention
 output into the output projection; norms and rotary embedding rounded where the module rounds them or once; one fused
-q/k projection; float32 throughout) stays within the bound on every draw with its errors doubled: over the 130 scored
-and 1216 fresh draws their largest `2 |err| - 2^-8 |y|` is 0.0558. Transformers' eager attention, which rounds the
-logits to bfloat16, is not in that set: it passes every draw (its largest `|err| - 2^-8 |y|` is 0.0338) but not with
-its errors doubled (0.0702 on one fresh draw of 3 x 7171).
+q/k projection; float32 throughout) stays within the bound with its errors doubled on all but one of the 146 scored
+and 2496 fresh draws: their largest `2 |err| - 2^-8 |y|` is 0.0576 on the others and 0.0616 on one fresh draw of
+2 x 2050, for the one that keeps the probabilities in float32 (its `|err| - 2^-8 |y|` there is 0.03026). Transformers'
+eager attention, which rounds the logits to bfloat16, is not in that set: it passes every draw (its largest
+`|err| - 2^-8 |y|` is 0.0338) but not with its errors doubled (0.0702 on one fresh draw of 3 x 7171).

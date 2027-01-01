@@ -1,5 +1,5 @@
 {
-  "description": "Gemma 3n E4B's sliding-attention layers with their own keys and values, training micro-batches: batch 1-8 sequences of 128-8192 tokens (at most 65536), every sequence attending causally to itself from position 0 within a window of 512 keys. Eleven performance cases from 128 to 32768 tokens include the Census inventory point (1 x 4093), exactly one window (1 x 512), 8192 tokens two ways and 32768 tokens two ways. Correctness-only cases: both axes at their maximum; sequences one key shorter and one to four keys longer than the window; long sequences ending in a 1-, 2-, 3-, 12-, 30- or 31-row tile or one row short of a multiple of 64, 128 and 256 rows, alone and in batches up to the largest such token counts; sequence lengths that are odd multiples of 64 (192 to 8128 tokens, alone and in batches) and of each power of two from 128 to 2048; sequence lengths and token counts covering every residue modulo 32, and token counts every residue modulo 4 in each power-of-two range from 128 tokens up; odd batches of short, mid-length and long sequences; odd multiples of 16 to 65536 tokens.",
+  "description": "Gemma 3n E4B's sliding-attention layers with their own keys and values, training micro-batches: batch 1-8 sequences of 128-8192 tokens (at most 65536), every sequence attending causally to itself from position 0 within a window of 512 keys. Eleven performance cases from 128 to 32768 tokens include the Census inventory point (1 x 4093), exactly one window (1 x 512), 8192 tokens two ways and 32768 tokens two ways. Correctness-only cases: both axes at their maximum; sequences one key shorter and one to four keys longer than the window; long sequences ending in a 1-, 2-, 3-, 12-, 30- or 31-row tile or one row short of a multiple of 64, 128 and 256 rows, alone and in batches up to the largest such token counts; sequence lengths that are odd multiples of 64 (192 to 8128 tokens, alone and in batches) and of each power of two from 128 to 2048; sequence lengths 1, 2 and 3 past a multiple of 2048 and of 4096 (2049 to 6147 tokens, alone and in batches); sequence lengths and token counts covering every residue modulo 32, and token counts every residue modulo 4 in each power-of-two range from 128 tokens up; odd batches of short, mid-length and long sequences; odd multiples of 16 to 65536 tokens.",
   "cases": [
     {
       "id": "b8_s8192",
@@ -704,6 +704,94 @@
         "correctness"
       ],
       "source": "batch 1 x sequence 8128: the longest sequence that is an odd multiple of 64 (127 x 64)"
+    },
+    {
+      "id": "b1_s2049",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2049: a sequence one token past a multiple of 2048 (2048 + 1)"
+    },
+    {
+      "id": "b2_s6145",
+      "axes": {
+        "batch": 2,
+        "seq_len": 6145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12290 tokens (2 x 6145): the longest sequences one token past a multiple of 2048 (3 x 2048 + 1)"
+    },
+    {
+      "id": "b2_s2050",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2050
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4100 tokens (2 x 2050): sequences two tokens past a multiple of 2048 (2048 + 2)"
+    },
+    {
+      "id": "b3_s4099",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12297 tokens (3 x 4099): an odd batch of sequences three tokens past a multiple of 4096 (4096 + 3)"
+    },
+    {
+      "id": "b3_s2051",
+      "axes": {
+        "batch": 3,
+        "seq_len": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6153 tokens (3 x 2051): an odd batch of sequences three tokens past a multiple of 2048 (2048 + 3)"
+    },
+    {
+      "id": "b2_s4098",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8196 tokens (2 x 4098): sequences two tokens past a multiple of 4096 (4096 + 2)"
+    },
+    {
+      "id": "b1_s4097",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: a sequence one token past a multiple of 4096 (4096 + 1)"
+    },
+    {
+      "id": "b1_s6147",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6147
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 6147: the longest sequence three tokens past a multiple of 2048 (3 x 2048 + 3)"
     }
   ]
 }
