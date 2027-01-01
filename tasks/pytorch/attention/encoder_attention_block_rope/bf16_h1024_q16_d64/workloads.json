@@ -1,0 +1,620 @@
+{
+  "description": "Training micro-batches of the ModernBERT-large encoder: batch 1-64 sequences of 128-8192 tokens, at most 32768 tokens per call (inputs.py refuses larger calls). Ten performance cases from 128 to 32768 tokens include the encoder inventory point 32 x 512, the batch maximum 64 x 512 and the full context 1 x 8192. The correctness-only cases cover every residue of the token count modulo 32 and of the length modulo 16, every residue modulo 4 of both in each power-of-two band from 128 up, sequences ending 1, 2, 3, 6 or 7 rows past a multiple of 512 to 4096 and 63 to 255 rows past a 64- to 256-row tile, lengths that are odd multiples of 64 to 2048, and logits on both sides of 2^31 elements. The largest case comes first and a small case precedes every other case above 20000 tokens.",
+  "cases": [
+    {
+      "id": "b4_s8192",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "32768 tokens (4 x 8192): 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "128 tokens (1 sequence): both axes at their minimum; 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b64_s512",
+      "axes": {
+        "batch": 64,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "32768 tokens (64 x 512): the batch maximum; 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s143_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 143
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "143 tokens (1 sequence): 15 modulo 32 tokens, length 15 modulo 16"
+    },
+    {
+      "id": "b8_s4096",
+      "axes": {
+        "batch": 8,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "32768 tokens (8 x 4096): [batch, 16, seq_len, seq_len] logits of exactly 2^31 elements; 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s146_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 146
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "146 tokens (1 sequence): 18 modulo 32 tokens, length 2 modulo 16"
+    },
+    {
+      "id": "b4_s8191_seqtail",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32764 tokens (4 x 8191): 63, 127 and 255 rows past the last full 64-, 128- and 256-row tile; 28 modulo 32 tokens, length 15 modulo 16"
+    },
+    {
+      "id": "b1_s192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "192 tokens (1 sequence): length an odd multiple of 64 (3 x 64); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b4_s8128",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32512 tokens (4 x 8128): length an odd multiple of 64 (127 x 64); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s209_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 209
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "209 tokens (1 sequence): 17 modulo 32 tokens, length 1 modulo 16"
+    },
+    {
+      "id": "b13_s2049_seqtail",
+      "axes": {
+        "batch": 13,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "26637 tokens (13 x 2049): each sequence 1 past a multiple of 512, 1024, 2048; 13 modulo 32 tokens, length 1 modulo 16"
+    },
+    {
+      "id": "b1_s252_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 252
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "252 tokens (1 sequence): 28 modulo 32 tokens, length 12 modulo 16"
+    },
+    {
+      "id": "b4_s6145_seqtail",
+      "axes": {
+        "batch": 4,
+        "seq_len": 6145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "24580 tokens (4 x 6145): each sequence 1 past a multiple of 512, 1024, 2048; 4 modulo 32 tokens, length 1 modulo 16"
+    },
+    {
+      "id": "b1_s276_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 276
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "276 tokens (1 sequence): 20 modulo 32 tokens, length 4 modulo 16"
+    },
+    {
+      "id": "b3_s8190_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 8190
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "24570 tokens (3 x 8190): 26 modulo 32 tokens, length 14 modulo 16"
+    },
+    {
+      "id": "b1_s357_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 357
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "357 tokens (1 sequence): 5 modulo 32 tokens, length 5 modulo 16"
+    },
+    {
+      "id": "b21_s1026_seqtail",
+      "axes": {
+        "batch": 21,
+        "seq_len": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "21546 tokens (21 x 1026): each sequence 2 past a multiple of 512, 1024; 10 modulo 32 tokens, length 2 modulo 16"
+    },
+    {
+      "id": "b1_s443_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 443
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "443 tokens (1 sequence): 27 modulo 32 tokens, length 11 modulo 16"
+    },
+    {
+      "id": "b3_s7169_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 7169
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "21507 tokens (3 x 7169): each sequence 1 past a multiple of 512, 1024; 3 modulo 32 tokens, length 1 modulo 16"
+    },
+    {
+      "id": "b1_s462_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 462
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "462 tokens (1 sequence): 14 modulo 32 tokens, length 14 modulo 16"
+    },
+    {
+      "id": "b1_s512",
+      "axes": {
+        "batch": 1,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "512 tokens (1 sequence): 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s751_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 751
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "751 tokens (1 sequence): 15 modulo 32 tokens, length 15 modulo 16"
+    },
+    {
+      "id": "b1_s925_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 925
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "925 tokens (1 sequence): 29 modulo 32 tokens, length 13 modulo 16"
+    },
+    {
+      "id": "b3_s320",
+      "axes": {
+        "batch": 3,
+        "seq_len": 320
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "960 tokens (3 x 320): length an odd multiple of 64 (5 x 64); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s982_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 982
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "982 tokens (1 sequence): 22 modulo 32 tokens, length 6 modulo 16"
+    },
+    {
+      "id": "b1_s1025_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1025 tokens (1 sequence): each sequence 1 past a multiple of 512, 1024; 1 modulo 32 tokens, length 1 modulo 16"
+    },
+    {
+      "id": "b3_s506_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 506
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1518 tokens (3 x 506): 14 modulo 32 tokens, length 10 modulo 16"
+    },
+    {
+      "id": "b5_s384",
+      "axes": {
+        "batch": 5,
+        "seq_len": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1920 tokens (5 x 384): length an odd multiple of 128 (3 x 128); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b3_s669_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 669
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2007 tokens (3 x 669): 23 modulo 32 tokens, length 13 modulo 16"
+    },
+    {
+      "id": "b1_s2050_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2050
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2050 tokens (1 sequence): each sequence 2 past a multiple of 512, 1024, 2048; 2 modulo 32 tokens, length 2 modulo 16"
+    },
+    {
+      "id": "b2_s1088",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1088
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2176 tokens (2 x 1088): length an odd multiple of 64 (17 x 64); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s2560",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2560
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2560 tokens (1 sequence): length an odd multiple of 512 (5 x 512); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b3_s1001_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 1001
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "3003 tokens (3 x 1001): 27 modulo 32 tokens, length 9 modulo 16"
+    },
+    {
+      "id": "b3_s1235_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 1235
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "3705 tokens (3 x 1235): 25 modulo 32 tokens, length 3 modulo 16"
+    },
+    {
+      "id": "b1_s3840",
+      "axes": {
+        "batch": 1,
+        "seq_len": 3840
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "3840 tokens (1 sequence): length an odd multiple of 256 (15 x 256); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b32_s128",
+      "axes": {
+        "batch": 32,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "4096 tokens (32 x 128): 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s4097_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4097 tokens (1 sequence): each sequence 1 past a multiple of 512, 1024, 2048, 4096; 1 modulo 32 tokens, length 1 modulo 16"
+    },
+    {
+      "id": "b1_s4103_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4103
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4103 tokens (1 sequence): each sequence 7 past a multiple of 512, 1024, 2048, 4096; 7 modulo 32 tokens, length 7 modulo 16"
+    },
+    {
+      "id": "b11_s400_seqtail",
+      "axes": {
+        "batch": 11,
+        "seq_len": 400
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4400 tokens (11 x 400): 16 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b34_s179_seqtail",
+      "axes": {
+        "batch": 34,
+        "seq_len": 179
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6086 tokens (34 x 179): 6 modulo 32 tokens, length 3 modulo 16"
+    },
+    {
+      "id": "b2_s3072",
+      "axes": {
+        "batch": 2,
+        "seq_len": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6144 tokens (2 x 3072): length an odd multiple of 1024 (3 x 1024); 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s8191_seqtail",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8191 tokens (1 sequence): 63, 127 and 255 rows past the last full 64-, 128- and 256-row tile; 31 modulo 32 tokens, length 15 modulo 16"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "8192 tokens (4 x 2048): 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "8192 tokens (1 sequence): the model's full context; 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b2_s4102_seqtail",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4102
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8204 tokens (2 x 4102): each sequence 6 past a multiple of 512, 1024, 2048, 4096; 12 modulo 32 tokens, length 6 modulo 16"
+    },
+    {
+      "id": "b19_s521_seqtail",
+      "axes": {
+        "batch": 19,
+        "seq_len": 521
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "9899 tokens (19 x 521): 11 modulo 32 tokens, length 9 modulo 16"
+    },
+    {
+      "id": "b21_s513_seqtail",
+      "axes": {
+        "batch": 21,
+        "seq_len": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "10773 tokens (21 x 513): each sequence 1 past a multiple of 512; 21 modulo 32 tokens, length 1 modulo 16"
+    },
+    {
+      "id": "b3_s4099_seqtail",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12297 tokens (3 x 4099): each sequence 3 past a multiple of 512, 1024, 2048, 4096; 9 modulo 32 tokens, length 3 modulo 16"
+    },
+    {
+      "id": "b15_s824_seqtail",
+      "axes": {
+        "batch": 15,
+        "seq_len": 824
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12360 tokens (15 x 824): 8 modulo 32 tokens, length 8 modulo 16"
+    },
+    {
+      "id": "b13_s1023_seqtail",
+      "axes": {
+        "batch": 13,
+        "seq_len": 1023
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "13299 tokens (13 x 1023): 63, 127 and 255 rows past the last full 64-, 128- and 256-row tile; 19 modulo 32 tokens, length 15 modulo 16"
+    },
+    {
+      "id": "b2_s8191_seqtail",
+      "axes": {
+        "batch": 2,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16382 tokens (2 x 8191): 63, 127 and 255 rows past the last full 64-, 128- and 256-row tile; [batch, 16, seq_len, seq_len] logits of 2146959392 elements, just below 2^31; 30 modulo 32 tokens, length 15 modulo 16"
+    },
+    {
+      "id": "b32_s512",
+      "axes": {
+        "batch": 32,
+        "seq_len": 512
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "16384 tokens (32 x 512): the Census encoder training inventory point; 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b16_s1024",
+      "axes": {
+        "batch": 16,
+        "seq_len": 1024
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "16384 tokens (16 x 1024): 0 modulo 32 tokens, length 0 modulo 16"
+    },
+    {
+      "id": "b8_s2051_seqtail",
+      "axes": {
+        "batch": 8,
+        "seq_len": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "16408 tokens (8 x 2051): each sequence 3 past a multiple of 512, 1024, 2048; 24 modulo 32 tokens, length 3 modulo 16"
+    },
+    {
+      "id": "b3_s6144",
+      "axes": {
+        "batch": 3,
+        "seq_len": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "18432 tokens (3 x 6144): length an odd multiple of 2048 (3 x 2048); 0 modulo 32 tokens, length 0 modulo 16"
+    }
+  ]
+}
