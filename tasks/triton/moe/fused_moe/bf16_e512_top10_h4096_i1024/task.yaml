@@ -1,0 +1,131 @@
+schema_version: 3
+description: >-
+  Routed experts of the Qwen3.5-397B-A17B MoE block (Transformers Qwen3_5MoeExperts) in a training forward, bfloat16.
+  For each token t and selected expert e = topk_ids[t, k] (10 of 512 per token): [gate | up] = hidden_states[t] @
+  w13[e].T (gate the first, up the second 1024 of the 2048 outputs; w13 is gate_up_proj), a = silu(gate) * up, y = (a
+  @ w2[e].T) * topk_weights[t, k] (w2 is down_proj); out[t] = sum over k of y, rounded to bfloat16. The router
+  decisions (topk_ids, a token's 10 ids distinct; topk_weights, summing to one per token) are given.
+operator:
+  name: fused_moe
+  category: moe
+interface:
+  axes:
+    num_tokens: {kind: var, min: 128, max: 49152, description: Tokens of the training micro-batch (batch x sequence length).}
+    top_k: {kind: const, value: 10, description: Experts selected per token (num_experts_per_tok).}
+    num_experts: {kind: const, value: 512, description: Routed experts of the layer (num_experts).}
+    hidden_size: {kind: const, value: 4096, description: Model hidden size.}
+    intermediate_size: {kind: const, value: 1024, description: Expert intermediate width (moe_intermediate_size).}
+  derived_axes:
+    gate_up_size: 2 * intermediate_size
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [num_tokens, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}
+      description: >-
+        Post-attention RMS-norm output (inputs.py): normal, per-channel scales exp(0.5 z), 4 outlier channels at 16
+        times the median scale, unit mean square; one token in 1024 (at least one) holds +-64 in a massive channel
+        (a sixteenth of the median scale in the other tokens). Cases named _collapsed add a shared component of norm
+        20.
+    w13:
+      kind: tensor
+      shape: [num_experts, gate_up_size, hidden_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Gate (first half) and up (second half) projections (inputs.py): normal with std 1/sqrt(4096); per expert, 4
+        units with gate rows 32x and a super-weight unit holding +-5 in the massive channel of its gate and up rows.
+    w2:
+      kind: tensor
+      shape: [num_experts, hidden_size, intermediate_size]
+      dtype: bfloat16
+      role: weight
+      distribution: {kind: generator}
+      description: >-
+        Down projection (inputs.py): normal with std 1/sqrt(1024); the 32x units' columns 1/8x, the super unit's
+        1/2048x.
+    topk_weights:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: float32
+      role: weight
+      distribution: {kind: generator}
+      description: The router's top-10 softmax probabilities renormalized to sum to one, largest first (inputs.py).
+    topk_ids:
+      kind: tensor
+      shape: [num_tokens, top_k]
+      dtype: int32
+      role: index
+      distribution: {kind: generator}
+      description: >-
+        The router's top-10 experts, distinct per token (inputs.py). Cases named _collapsed put 4 experts in nearly
+        every token's top 10; _peaked double the logits' spread; _sparse leave 16 experts (0-3, 508-511 and a run of
+        8) unchosen; _tails move slots to 8 sink experts (2-5, 506-509) so that experts 0,
+        1, 252-255, 510 and 511 get no row and every other expert e keeps 1, 1, 1, 3, 31, 127 or 255 rows (e mod 7 =
+        0 to 6) past a multiple of 256.
+  outputs:
+    out: {shape: [num_tokens, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: triton
+  entry: baseline/kernel.py
+  provenance:
+    source: ROCm/aiter
+    revision: 652f2d4b768239aefd515c929e84817681ff598d
+    path:
+      - aiter/ops/triton/_triton_kernels/moe/moe_align_block_size.py
+      - aiter/ops/triton/moe/moe_align_block_size.py
+      - op_tests/triton_tests/moe/test_moe_align_block_size.py
+      - aiter/ops/triton/_triton_kernels/moe/moe_op_silu_fused.py
+      - aiter/ops/triton/moe/moe_op_silu_fused.py
+      - aiter/ops/triton/_triton_kernels/moe/moe_op.py
+      - aiter/ops/triton/moe/moe_op.py
+      - aiter/ops/triton/_triton_kernels/moe/reduce.py
+      - aiter/ops/triton/moe/reduce.py
+      - aiter/ops/triton/utils/moe_config_utils.py
+      - aiter/ops/triton/configs/moe/gfx950-MOE-DEFAULT.json
+      - aiter/ops/triton/utils/_triton/kernel_repr.py
+      - aiter/ops/triton/utils/_triton/pid_preprocessing.py
+      - aiter/ops/triton/utils/_triton/moe_common.py
+      - aiter/ops/triton/utils/device_info.py
+      - aiter/ops/triton/_triton_kernels/activation.py
+      - aiter/ops/triton/_triton_kernels/moe/activations.py
+    license: MIT
+    modifications: >-
+      The Triton kernels _moe_align_block_size_stage{1..4}_kernel, _fused_moe_silu_kernel, _fused_moe_kernel and
+      _reduce_grouped with their helpers, copied verbatim except that _reduce_grouped loses its gfx1250-only
+      tensor-descriptor loads and _swiglu's parameter input is renamed. The launchers moe_align_block_size_triton,
+      fused_moe_silu, fused_moe and reduce_grouped keep only the unquantized, non-persistent Triton path (no
+      logging, quantization, persistent-kernel or Gluon switches); the align buffers are allocated as in
+      triton_moe_align_block_size of the AITER MoE align test. get_optimal_moe_config uses the gfx950
+      bfloat16 table embedded as a dict. run() chains align, the SiLU-fused gate/up GEMM, the routing-weighted
+      down GEMM and the top-k reduction (the reduction's split axis is the top-k slot), writing the preallocated
+      output.
+pytorch_baseline:
+  entry: pytorch_baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/integrations/moe.py
+    license: Apache-2.0
+    modifications: >-
+      grouped_mm_experts_forward (lines 424-537), the experts implementation Transformers selects by default for
+      Qwen3_5MoeExperts (src/transformers/models/qwen3_5_moe/modeling_qwen3_5_moe.py lines 831-867), with
+      _grouped_linear (386-421) and _default_apply_gate (568-579), specialized to Qwen3_5MoeExperts (gate and up
+      concatenated, not transposed, no bias, SiLU, no expert parallelism, no post-expert norm) and taking the weights
+      as arguments. torch._grouped_mm is replaced by a fixed-shape equivalent, because on ROCm it copies its offsets
+      to the host and cannot be captured in a CUDA graph: the sorted rows are gathered into blocks of a power-of-two
+      size chosen from the row count, each expert's rows padded to whole blocks, and each grouped product is a
+      torch.bmm of the blocks against their experts' gathered weights; the number of blocks is the most any routing
+      needs. The blocks run a fixed number at a time (both products and the gate for each group of blocks, the down
+      product written into one buffer of all blocks), and the routing weights multiply the rows after they are
+      restored to token order (the same products), a fixed number of tokens at a time, so the gathered weights and
+      float32 rows stay a few GB. The sum over the top-k rows is written into the preallocated output.
+compare:
+  out: {bound: tolerance, atol: 0.04, rtol: 0.03125}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
