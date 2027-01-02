@@ -1,0 +1,474 @@
+{
+ "description": "Training micro-batches of DeepSeek-V3.2 through the sparse attention block's backward: batch 1-4 sequences of 129-8192 tokens, every sequence causal from position 0, at most 32768 tokens. Queries at positions 2048 and later attend the 2048 keys the indexer lists, earlier ones every causal key. Seven performance cases run from 320 to 32768 tokens.",
+ "cases": [
+  {
+   "id": "b1_s129",
+   "axes": {
+    "batch": 1,
+    "seq_len": 129
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 129; last 128-row tile of 1; token count 1 mod 32"
+  },
+  {
+   "id": "b1_s151",
+   "axes": {
+    "batch": 1,
+    "seq_len": 151
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 151; last 128-row tile of 23; token count 23 mod 32"
+  },
+  {
+   "id": "b1_s216",
+   "axes": {
+    "batch": 1,
+    "seq_len": 216
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 216; last 128-row tile of 88; token count 24 mod 32"
+  },
+  {
+   "id": "b1_s238",
+   "axes": {
+    "batch": 1,
+    "seq_len": 238
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 238; last 128-row tile of 110; token count 14 mod 32"
+  },
+  {
+   "id": "b1_s293",
+   "axes": {
+    "batch": 1,
+    "seq_len": 293
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 293; last 128-row tile of 37; token count 5 mod 32"
+  },
+  {
+   "id": "b1_s320",
+   "axes": {
+    "batch": 1,
+    "seq_len": 320
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "short training sequence; 1 x 320; sequence an odd multiple (5 x 64); token count 0 mod 32"
+  },
+  {
+   "id": "b1_s346",
+   "axes": {
+    "batch": 1,
+    "seq_len": 346
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 346; last 128-row tile of 90; token count 26 mod 32"
+  },
+  {
+   "id": "b1_s363",
+   "axes": {
+    "batch": 1,
+    "seq_len": 363
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 363; last 128-row tile of 107; token count 11 mod 32"
+  },
+  {
+   "id": "b3_s173",
+   "axes": {
+    "batch": 3,
+    "seq_len": 173
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 173 = 519 tokens; last 128-row tile of 45; last 128-token tile of 7; token count 7 mod 32"
+  },
+  {
+   "id": "b1_s541",
+   "axes": {
+    "batch": 1,
+    "seq_len": 541
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 541; last 128-row tile of 29; token count 29 mod 32"
+  },
+  {
+   "id": "b2_s283",
+   "axes": {
+    "batch": 2,
+    "seq_len": 283
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 x 283 = 566 tokens; last 128-row tile of 27; last 128-token tile of 54; token count 22 mod 32"
+  },
+  {
+   "id": "b1_s768",
+   "axes": {
+    "batch": 1,
+    "seq_len": 768
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "short training sequence; 1 x 768; sequence an odd multiple (3 x 256); token count 0 mod 32"
+  },
+  {
+   "id": "b1_s1027",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1027
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 1027; sequence 3 past a multiple of 1024; token count 3 mod 32"
+  },
+  {
+   "id": "b2_s515",
+   "axes": {
+    "batch": 2,
+    "seq_len": 515
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 x 515 = 1030 tokens; sequence 3 past a multiple of 512; last 128-token tile of 6; token count 6 mod 32"
+  },
+  {
+   "id": "b3_s384",
+   "axes": {
+    "batch": 3,
+    "seq_len": 384
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 384 = 1152 tokens; sequence an odd multiple (3 x 128); token count 0 mod 32"
+  },
+  {
+   "id": "b3_s387",
+   "axes": {
+    "batch": 3,
+    "seq_len": 387
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 387 = 1161 tokens; last 128-row tile of 3; last 128-token tile of 9; token count 9 mod 32"
+  },
+  {
+   "id": "b1_s2049",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 2049; sequence 1 past a multiple of 2048; token count 1 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s692",
+   "axes": {
+    "batch": 3,
+    "seq_len": 692
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 692 = 2076 tokens; last 128-row tile of 52; last 128-token tile of 28; token count 28 mod 32"
+  },
+  {
+   "id": "b2_s1071",
+   "axes": {
+    "batch": 2,
+    "seq_len": 1071
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 x 1071 = 2142 tokens; last 128-row tile of 47; last 128-token tile of 94; token count 30 mod 32"
+  },
+  {
+   "id": "b3_s721",
+   "axes": {
+    "batch": 3,
+    "seq_len": 721
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 721 = 2163 tokens; last 128-row tile of 81; last 128-token tile of 115; token count 19 mod 32"
+  },
+  {
+   "id": "b3_s745",
+   "axes": {
+    "batch": 3,
+    "seq_len": 745
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 745 = 2235 tokens; last 128-row tile of 105; last 128-token tile of 59; token count 27 mod 32"
+  },
+  {
+   "id": "b1_s2560",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2560
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "short training sequence; 1 x 2560; sequence an odd multiple (5 x 512); token count 0 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b1_s4099",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 4099; sequence 3 past a multiple of 4096; token count 3 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s1371",
+   "axes": {
+    "batch": 3,
+    "seq_len": 1371
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 1371 = 4113 tokens; last 128-row tile of 91; last 128-token tile of 17; token count 17 mod 32"
+  },
+  {
+   "id": "b3_s1382",
+   "axes": {
+    "batch": 3,
+    "seq_len": 1382
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 1382 = 4146 tokens; last 128-row tile of 102; last 128-token tile of 50; token count 18 mod 32"
+  },
+  {
+   "id": "b4_s1045",
+   "axes": {
+    "batch": 4,
+    "seq_len": 1045
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4 x 1045 = 4180 tokens; last 128-row tile of 21; last 128-token tile of 84; token count 20 mod 32"
+  },
+  {
+   "id": "b2_s3072",
+   "axes": {
+    "batch": 2,
+    "seq_len": 3072
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "training micro-batch; 2 x 3072 = 6144 tokens; sequence an odd multiple (3 x 1024); token count 0 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b1_s7168",
+   "axes": {
+    "batch": 1,
+    "seq_len": 7168
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "training micro-batch; 1 x 7168; sequence an odd multiple (7 x 1024); token count 0 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b1_s7935",
+   "axes": {
+    "batch": 1,
+    "seq_len": 7935
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 x 7935; last 128-row tile of 127; token count 31 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b2_s4097",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 x 4097 = 8194 tokens; sequence 1 past a multiple of 4096; last 128-token tile of 2; token count 2 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b2_s4098",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 x 4098 = 8196 tokens; sequence 2 past a multiple of 4096; last 128-token tile of 4; token count 4 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s2739",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2739
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 2739 = 8217 tokens; last 128-row tile of 51; last 128-token tile of 25; token count 25 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b4_s2067",
+   "axes": {
+    "batch": 4,
+    "seq_len": 2067
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4 x 2067 = 8268 tokens; last 128-row tile of 19; last 128-token tile of 76; token count 12 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s2767",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2767
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 2767 = 8301 tokens; last 128-row tile of 79; last 128-token tile of 109; token count 13 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s2789",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2789
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 2789 = 8367 tokens; last 128-row tile of 101; last 128-token tile of 47; token count 15 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b4_s4114",
+   "axes": {
+    "batch": 4,
+    "seq_len": 4114
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4 x 4114 = 16456 tokens; last 128-row tile of 18; last 128-token tile of 72; token count 8 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b4_s4140",
+   "axes": {
+    "batch": 4,
+    "seq_len": 4140
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4 x 4140 = 16560 tokens; last 128-row tile of 44; last 128-token tile of 48; token count 16 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s5582",
+   "axes": {
+    "batch": 3,
+    "seq_len": 5582
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 5582 = 16746 tokens; last 128-row tile of 78; last 128-token tile of 106; token count 10 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s6144",
+   "axes": {
+    "batch": 3,
+    "seq_len": 6144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "training micro-batch; 3 x 6144 = 18432 tokens; sequence an odd multiple (3 x 2048); token count 0 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s7681",
+   "axes": {
+    "batch": 3,
+    "seq_len": 7681
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 7681 = 23043 tokens; sequence 1 past a multiple of 512; last 128-token tile of 3; token count 3 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b3_s7687",
+   "axes": {
+    "batch": 3,
+    "seq_len": 7687
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 x 7687 = 23061 tokens; sequence 7 past a multiple of 512; last 128-token tile of 21; token count 21 mod 32; queries from 2048 on attend listed keys only"
+  },
+  {
+   "id": "b4_s8192",
+   "axes": {
+    "batch": 4,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "the largest case, both axes at their maximum (32768 tokens)"
+  }
+ ]
+}
