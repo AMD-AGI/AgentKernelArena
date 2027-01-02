@@ -1,0 +1,102 @@
+schema_version: 3
+description: >-
+  Forward of Kimi K2's and Kimi K2.5's multi-head latent attention block (Transformers DeepseekV3Attention) in a
+  training step, bfloat16, per sequence of seq_len tokens with causal attention over the whole sequence (no cache, no
+  padding, dropout 0). Query: q = RMSNorm(hidden_states @ q_a_proj_weight^T; q_a_layernorm_weight) @ q_b_proj_weight^T,
+  64 heads of 192 = [q_nope 128 | q_rot 64]. Latent: [c 512 | k_rot 64] = hidden_states @ kv_a_proj_with_mqa_weight^T;
+  c = RMSNorm(c; kv_a_layernorm_weight); per head [k_nope 128 | v 128] = c @ kv_b_proj_weight^T. Both RMS norms use
+  epsilon 1e-6. q_rot and k_rot (one k_rot shared by all heads) are rotated in interleaved pairs: pair i of position
+  t, (x[2i], x[2i+1]), becomes (x[2i] cos[t, i] - x[2i+1] sin[t, i], x[2i+1] cos[t, i] + x[2i] sin[t, i]), the
+  rotated evens written first and the odds after them, in both q and k (cos and sin are the model's YaRN tables;
+  columns 32-63 repeat 0-31). Per head, o = softmax(softmax_scale * [q_nope | q_rot] . [k_nope | k_rot]^T over keys
+  s <= t) @ v; out = [o of the 64 heads] @ o_proj_weight^T, bfloat16 [batch, seq_len, 7168]. Weights keep
+  Transformers' nn.Linear layout [out, in].
+operator: {name: mla_attention_block, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 16, description: 'Sequences in the micro-batch; batch x seq_len is at most 32768 tokens, which inputs.py enforces.'}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 7168, description: Model width.}
+    num_heads: {kind: const, value: 64, description: Attention heads (num_key_value_heads is also 64).}
+    q_lora_rank: {kind: const, value: 1536, description: Query latent width.}
+    kv_lora_rank: {kind: const, value: 512, description: Key/value latent width.}
+    qk_nope_head_dim: {kind: const, value: 128, description: Per-head query/key width without rotary embedding.}
+    qk_rope_head_dim: {kind: const, value: 64, description: Rotary query/key width (k_rot is shared by all heads).}
+    v_head_dim: {kind: const, value: 128, description: Per-head value width.}
+  derived_axes:
+    q_proj_size: num_heads * (qk_nope_head_dim + qk_rope_head_dim)
+    kv_a_size: kv_lora_rank + qk_rope_head_dim
+    kv_b_size: num_heads * (qk_nope_head_dim + v_head_dim)
+    attn_size: num_heads * v_head_dim
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      distribution: {kind: generator}  # inputs.py: unit RMS, channel scales and spikes, BOS, marker and marker-query tokens
+    cos:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        DeepseekV3RotaryEmbedding's cos table for positions 0 .. seq_len - 1, shared by the batch: Kimi K2.5's (YaRN
+        factor 64) in the cases whose softmax_scale is Kimi K2.5's, Kimi K2's (YaRN factor 32) in the others.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: The sin table, as cos.
+      distribution: {kind: generator}
+    q_a_proj_weight:
+      {kind: tensor, shape: [q_lora_rank, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    q_a_layernorm_weight:
+      {kind: tensor, shape: [q_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    q_b_proj_weight:
+      {kind: tensor, shape: [q_proj_size, q_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    kv_a_proj_with_mqa_weight:
+      {kind: tensor, shape: [kv_a_size, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    kv_a_layernorm_weight:
+      {kind: tensor, shape: [kv_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    kv_b_proj_weight:
+      {kind: tensor, shape: [kv_b_size, kv_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    o_proj_weight:
+      {kind: tensor, shape: [hidden_size, attn_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    softmax_scale:
+      kind: scalar
+      dtype: float32
+      default: 0.1308608055114746
+      description: >-
+        The attention's softmax scale (the module's self.scaling, 192^-0.5 times the YaRN mscale squared), multiplying
+        every logit: Kimi K2's 192^-0.5 (0.1 ln 32 + 1)^2 (the default), Kimi K2.5's 192^-0.5 (0.1 ln 64 + 1)^2
+        (0.14467962086200714) or 192^-0.5 (0.07216878235340118), each rounded to float32; the domain is these three
+        values, and inputs.py refuses any other.
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v3/modeling_deepseek_v3.py
+    license: Apache-2.0
+    modifications: >-
+      DeepseekV3Attention.forward (lines 427-483) with expand_kv (407-424), DeepseekV3RMSNorm.forward (47-52) and
+      apply_rotary_pos_emb_interleave (310-346) on its training path (cache None, attention mask None,
+      rope_interleave true), with the attention Transformers selects by default, sdpa_attention_forward of
+      src/transformers/integrations/sdpa_attention.py (lines 94-197), reduced to the branch this call takes (one
+      query group, no mask, more than one query, so is_causal=True; no position bias). The module's parameters are
+      arguments, nn.Linear calls are F.linear, the Kimi K2 and Kimi K2.5 configuration is constants, and the softmax
+      scale the module computes with yarn_apply_mscale is the softmax_scale input. The [seq_len, 64] rotary tables
+      are viewed as the [1, seq_len, 64] position_embeddings the model passes. run() copies the result into the
+      preallocated output.
+compare:
+  out: {bound: tolerance, atol: 0.08, rtol: 0.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

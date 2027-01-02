@@ -1,0 +1,817 @@
+{
+ "description": "Training micro-batches of DeepSeek-V3 through its attention block, backward: batch 1-8 sequences of 128-8192 tokens, every sequence attending causally to itself from position 0, at most 65536 tokens. Nine performance cases run from 128 to 32768 tokens and include the Census inventory point, batch 1 at 4093 tokens. Correctness-only cases cover sequences whose last chunk of 512, 1024, 2048 or 4096 rows holds 1 to 7 rows, lengths that are odd multiples of 64 to 2048, partial last tiles at the longest lengths, every residue modulo 32 of the sequence length and of the token count, and both axes at their maximum. Seven `_hardtail` cases give the batch's last 16 tokens 64 times the gradient: 7 x 8185 and 8 x 8191, and, because under the causal mask only a sequence's last queries read its last keys, 2 x 2049 (1 token past a multiple of 512, 1024 and 2048), 5, 6 and 8 x 4097 (1 token past a multiple of every chunk width from 512 to 4096) and 3 x 2112 (an odd multiple of 64).",
+ "cases": [
+  {
+   "id": "b8_s8192",
+   "axes": {
+    "batch": 8,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 8192 (65536 tokens): both axes at their maximum"
+  },
+  {
+   "id": "b1_s145",
+   "axes": {
+    "batch": 1,
+    "seq_len": 145
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 145: a last 128-row tile of 17 rows"
+  },
+  {
+   "id": "b8_s8191_hardtail",
+   "axes": {
+    "batch": 8,
+    "seq_len": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 8191 (65528 tokens): a last 128-row tile of 127 rows; the batch's last 16 tokens carry 64 times the gradient"
+  },
+  {
+   "id": "b1_s128",
+   "axes": {
+    "batch": 1,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 128"
+  },
+  {
+   "id": "b3_s5545",
+   "axes": {
+    "batch": 3,
+    "seq_len": 5545
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 5545 (16635 tokens): a last 128-row tile of 41 rows"
+  },
+  {
+   "id": "b1_s170",
+   "axes": {
+    "batch": 1,
+    "seq_len": 170
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 170: a last 128-row tile of 42 rows"
+  },
+  {
+   "id": "b1_s2048",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 2048"
+  },
+  {
+   "id": "b7_s8191",
+   "axes": {
+    "batch": 7,
+    "seq_len": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 8191 (57337 tokens): a last 128-row tile of 127 rows"
+  },
+  {
+   "id": "b1_s204",
+   "axes": {
+    "batch": 1,
+    "seq_len": 204
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 204: a last 128-row tile of 76 rows"
+  },
+  {
+   "id": "b1_s4093",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 4093: the Census inventory point; a last 128-row tile of 125 rows"
+  },
+  {
+   "id": "b7_s8185_hardtail",
+   "axes": {
+    "batch": 7,
+    "seq_len": 8185
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 8185 (57295 tokens): a last 128-row tile of 121 rows; the batch's last 16 tokens carry 64 times the gradient"
+  },
+  {
+   "id": "b6_s6145",
+   "axes": {
+    "batch": 6,
+    "seq_len": 6145
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 6145 (36870 tokens): 1 token past a multiple of 512, 1024, 2048"
+  },
+  {
+   "id": "b1_s274",
+   "axes": {
+    "batch": 1,
+    "seq_len": 274
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 274: a last 128-row tile of 18 rows"
+  },
+  {
+   "id": "b1_s8192",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 1 x sequence 8192"
+  },
+  {
+   "id": "b5_s7939",
+   "axes": {
+    "batch": 5,
+    "seq_len": 7939
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 7939 (39695 tokens): a last 128-row tile of 3 rows"
+  },
+  {
+   "id": "b1_s301",
+   "axes": {
+    "batch": 1,
+    "seq_len": 301
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 301: a last 128-row tile of 45 rows"
+  },
+  {
+   "id": "b4_s2048",
+   "axes": {
+    "batch": 4,
+    "seq_len": 2048
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 4 x sequence 2048 (8192 tokens)"
+  },
+  {
+   "id": "b8_s4096",
+   "axes": {
+    "batch": 8,
+    "seq_len": 4096
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 8 x sequence 4096 (32768 tokens)"
+  },
+  {
+   "id": "b1_s335",
+   "axes": {
+    "batch": 1,
+    "seq_len": 335
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 335: a last 128-row tile of 79 rows"
+  },
+  {
+   "id": "b8_s1024",
+   "axes": {
+    "batch": 8,
+    "seq_len": 1024
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 8 x sequence 1024 (8192 tokens)"
+  },
+  {
+   "id": "b4_s8192",
+   "axes": {
+    "batch": 4,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 4 x sequence 8192 (32768 tokens)"
+  },
+  {
+   "id": "b1_s531",
+   "axes": {
+    "batch": 1,
+    "seq_len": 531
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 531: a last 128-row tile of 19 rows"
+  },
+  {
+   "id": "b8_s128",
+   "axes": {
+    "batch": 8,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "batch 8 x sequence 128 (1024 tokens)"
+  },
+  {
+   "id": "b3_s7680",
+   "axes": {
+    "batch": 3,
+    "seq_len": 7680
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 7680 (23040 tokens): an odd multiple of 512 (15 x 512)"
+  },
+  {
+   "id": "b1_s558",
+   "axes": {
+    "batch": 1,
+    "seq_len": 558
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 558: a last 128-row tile of 46 rows"
+  },
+  {
+   "id": "b2_s8128",
+   "axes": {
+    "batch": 2,
+    "seq_len": 8128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 8128 (16256 tokens): an odd multiple of 64 (127 x 64); a last 128-row tile of 64 rows"
+  },
+  {
+   "id": "b1_s597",
+   "axes": {
+    "batch": 1,
+    "seq_len": 597
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 597: a last 128-row tile of 85 rows"
+  },
+  {
+   "id": "b5_s4100",
+   "axes": {
+    "batch": 5,
+    "seq_len": 4100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 4100 (20500 tokens): 4 tokens past a multiple of 512, 1024, 2048, 4096"
+  },
+  {
+   "id": "b1_s360",
+   "axes": {
+    "batch": 1,
+    "seq_len": 360
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 360: a last 128-row tile of 104 rows"
+  },
+  {
+   "id": "b3_s6146",
+   "axes": {
+    "batch": 3,
+    "seq_len": 6146
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 6146 (18438 tokens): 2 tokens past a multiple of 512, 1024, 2048"
+  },
+  {
+   "id": "b1_s624",
+   "axes": {
+    "batch": 1,
+    "seq_len": 624
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 624: a last 128-row tile of 112 rows"
+  },
+  {
+   "id": "b7_s2343",
+   "axes": {
+    "batch": 7,
+    "seq_len": 2343
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 7 x sequence 2343 (16401 tokens): a last 128-row tile of 39 rows"
+  },
+  {
+   "id": "b1_s1046",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1046
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1046: a last 128-row tile of 22 rows"
+  },
+  {
+   "id": "b3_s4097",
+   "axes": {
+    "batch": 3,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 4097 (12291 tokens): 1 token past a multiple of 512, 1024, 2048, 4096"
+  },
+  {
+   "id": "b1_s192",
+   "axes": {
+    "batch": 1,
+    "seq_len": 192
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 192: an odd multiple of 64 (3 x 64); a last 128-row tile of 64 rows"
+  },
+  {
+   "id": "b3_s384",
+   "axes": {
+    "batch": 3,
+    "seq_len": 384
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 384 (1152 tokens): an odd multiple of 128 (3 x 128)"
+  },
+  {
+   "id": "b5_s768",
+   "axes": {
+    "batch": 5,
+    "seq_len": 768
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 768 (3840 tokens): an odd multiple of 256 (3 x 256)"
+  },
+  {
+   "id": "b1_s1536",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1536
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1536: an odd multiple of 512 (3 x 512)"
+  },
+  {
+   "id": "b3_s3072",
+   "axes": {
+    "batch": 3,
+    "seq_len": 3072
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 3072 (9216 tokens): an odd multiple of 1024 (3 x 1024)"
+  },
+  {
+   "id": "b1_s8064",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8064
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8064: an odd multiple of 128 (63 x 128)"
+  },
+  {
+   "id": "b1_s7936",
+   "axes": {
+    "batch": 1,
+    "seq_len": 7936
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 7936: an odd multiple of 256 (31 x 256)"
+  },
+  {
+   "id": "b1_s7168",
+   "axes": {
+    "batch": 1,
+    "seq_len": 7168
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 7168: an odd multiple of 1024 (7 x 1024)"
+  },
+  {
+   "id": "b1_s6144",
+   "axes": {
+    "batch": 1,
+    "seq_len": 6144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6144: an odd multiple of 2048 (3 x 2048)"
+  },
+  {
+   "id": "b1_s1025",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1025
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1025: 1 token past a multiple of 512, 1024"
+  },
+  {
+   "id": "b2_s6144",
+   "axes": {
+    "batch": 2,
+    "seq_len": 6144
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 6144 (12288 tokens): an odd multiple of 2048 (3 x 2048)"
+  },
+  {
+   "id": "b2_s1026",
+   "axes": {
+    "batch": 2,
+    "seq_len": 1026
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 1026 (2052 tokens): 2 tokens past a multiple of 512, 1024"
+  },
+  {
+   "id": "b1_s1027",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1027
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1027: 3 tokens past a multiple of 512, 1024"
+  },
+  {
+   "id": "b1_s2049",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2049: 1 token past a multiple of 512, 1024, 2048"
+  },
+  {
+   "id": "b2_s2050",
+   "axes": {
+    "batch": 2,
+    "seq_len": 2050
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 2050 (4100 tokens): 2 tokens past a multiple of 512, 1024, 2048"
+  },
+  {
+   "id": "b3_s2051",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2051
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 2051 (6153 tokens): 3 tokens past a multiple of 512, 1024, 2048"
+  },
+  {
+   "id": "b1_s6147",
+   "axes": {
+    "batch": 1,
+    "seq_len": 6147
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 6147: 3 tokens past a multiple of 512, 1024, 2048"
+  },
+  {
+   "id": "b1_s4097",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4097: 1 token past a multiple of 512, 1024, 2048, 4096"
+  },
+  {
+   "id": "b1_s4098",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4098: 2 tokens past a multiple of 512, 1024, 2048, 4096"
+  },
+  {
+   "id": "b2_s4099",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 4099 (8198 tokens): 3 tokens past a multiple of 512, 1024, 2048, 4096"
+  },
+  {
+   "id": "b1_s4101",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4101
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4101: 5 tokens past a multiple of 512, 1024, 2048, 4096"
+  },
+  {
+   "id": "b2_s2054",
+   "axes": {
+    "batch": 2,
+    "seq_len": 2054
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 2054 (4108 tokens): 6 tokens past a multiple of 512, 1024, 2048"
+  },
+  {
+   "id": "b1_s4103",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4103
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4103: 7 tokens past a multiple of 512, 1024, 2048, 4096"
+  },
+  {
+   "id": "b1_s8191",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 8191: a last 128-row tile of 127 rows"
+  },
+  {
+   "id": "b1_s248",
+   "axes": {
+    "batch": 1,
+    "seq_len": 248
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 248: a last 128-row tile of 120 rows"
+  },
+  {
+   "id": "b1_s235",
+   "axes": {
+    "batch": 1,
+    "seq_len": 235
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 235: a last 128-row tile of 107 rows"
+  },
+  {
+   "id": "b3_s2731",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2731
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 2731 (8193 tokens): a last 128-row tile of 43 rows"
+  },
+  {
+   "id": "b1_s1108",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1108
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1108: a last 128-row tile of 84 rows"
+  },
+  {
+   "id": "b1_s1209",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1209
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1209: a last 128-row tile of 57 rows"
+  },
+  {
+   "id": "b1_s1275",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1275
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 1275: a last 128-row tile of 123 rows"
+  },
+  {
+   "id": "b1_s2071",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2071
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2071: a last 128-row tile of 23 rows"
+  },
+  {
+   "id": "b1_s2106",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2106
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2106: a last 128-row tile of 58 rows"
+  },
+  {
+   "id": "b1_s2140",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2140
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 2140: a last 128-row tile of 92 rows"
+  },
+  {
+   "id": "b1_s4190",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4190
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 1 x sequence 4190: a last 128-row tile of 94 rows"
+  },
+  {
+   "id": "b2_s2049_hardtail",
+   "axes": {
+    "batch": 2,
+    "seq_len": 2049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 2 x sequence 2049 (4098 tokens): 1 token past a multiple of 512, 1024, 2048; the batch's last 16 tokens carry 64 times the gradient"
+  },
+  {
+   "id": "b5_s4097_hardtail",
+   "axes": {
+    "batch": 5,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 5 x sequence 4097 (20485 tokens): 1 token past a multiple of 512, 1024, 2048, 4096; the batch's last 16 tokens carry 64 times the gradient"
+  },
+  {
+   "id": "b6_s4097_hardtail",
+   "axes": {
+    "batch": 6,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 6 x sequence 4097 (24582 tokens): 1 token past a multiple of 512, 1024, 2048, 4096; the batch's last 16 tokens carry 64 times the gradient"
+  },
+  {
+   "id": "b8_s4097_hardtail",
+   "axes": {
+    "batch": 8,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 8 x sequence 4097 (32776 tokens): 1 token past a multiple of 512, 1024, 2048, 4096; the batch's last 16 tokens carry 64 times the gradient"
+  },
+  {
+   "id": "b3_s2112_hardtail",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2112
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch 3 x sequence 2112 (6336 tokens): an odd multiple of 64 (33 x 64); a last 128-row tile of 64 rows; the batch's last 16 tokens carry 64 times the gradient"
+  }
+ ]
+}
