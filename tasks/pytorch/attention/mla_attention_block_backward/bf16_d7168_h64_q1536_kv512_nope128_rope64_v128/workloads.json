@@ -1,0 +1,938 @@
+{
+  "description": "Training micro-batches of Kimi K2 and Kimi K2.5: batch 1-16 sequences of 128-8192 tokens, at most 32768 tokens in all, causal attention within each sequence. Eight performance cases from 128 to 32768 tokens. Correctness-only cases cover every residue of the length modulo 16 and of the token count modulo 32, every residue modulo 4 and a last 128-row tile of 1-3, 17-32, 33-63, 65-96 and 97-127 rows in each power-of-two bucket of the token count and of the length, lengths 1 to 7 past multiples of 512 to 4096, lengths that are odd multiples of 64 to 2048, last 64-, 128- and 256-row tiles of 1 to 255 rows at lengths 7937 to 8191, odd batches, both sides of 2^31 logits per sequence, every softmax_scale value in each power-of-two bucket of the token count, and two _hardtail cases whose sequences' last 256 tokens carry 32 times the gradient (their last 8, 128 times). The largest case runs first, and small and large cases alternate.",
+  "cases": [
+    {
+      "id": "b4_s8192",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 8192 (32768 tokens): four sequences of 8192 tokens, the largest timed case (the token axis maximum); last 128-row tile of 128 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 128: the shortest training sequence; last 128-row tile of 128 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b16_s2048",
+      "axes": {
+        "batch": 16,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 16 x sequence 2048 (32768 tokens): the batch maximum at 2048 tokens (32768 tokens); last 128-row tile of 128 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s129",
+      "axes": {
+        "batch": 1,
+        "seq_len": 129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 129: last 128-row tile of 1 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b7_s4681_hardtail",
+      "axes": {
+        "batch": 7,
+        "seq_len": 4681
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "32767 tokens (7 x 4681, 255 past a multiple of 256): every sequence's last 256 tokens carry 32 times the gradient and its last 8 tokens 128 times (_hardtail), so that a dropped last partial block of the batch shows in every weight gradient; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s153",
+      "axes": {
+        "batch": 1,
+        "seq_len": 153
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 153: last 128-row tile of 25 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b4_s8191",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8191 (32764 tokens): last 128-row tile of 127 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s170",
+      "axes": {
+        "batch": 1,
+        "seq_len": 170
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 170: last 128-row tile of 42 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b16_s2047_hardtail",
+      "axes": {
+        "batch": 16,
+        "seq_len": 2047
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 16 x sequence 2047 (32752 tokens; sequences 255 past a multiple of 256): every sequence's last 256 tokens carry 32 times the gradient and its last 8 tokens 128 times (_hardtail), so that a dropped last partial block of every sequence shows in every weight gradient; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 192
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 192: last 128-row tile of 64 rows per sequence; an odd multiple (3) of 64; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b4_s8095",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8095
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 4 x sequence 8095 (32380 tokens): last 128-row tile of 31 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s203",
+      "axes": {
+        "batch": 1,
+        "seq_len": 203
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 203: last 128-row tile of 75 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b3_s6837",
+      "axes": {
+        "batch": 3,
+        "seq_len": 6837
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 6837 (20511 tokens): 31 tokens past a multiple of 2048, above half the token maximum; last 128-row tile of 53 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s246",
+      "axes": {
+        "batch": 1,
+        "seq_len": 246
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 246: last 128-row tile of 118 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b3_s6144",
+      "axes": {
+        "batch": 3,
+        "seq_len": 6144
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 6144 (18432 tokens): last 128-row tile of 128 rows per sequence; an odd multiple (3) of 2048; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s259",
+      "axes": {
+        "batch": 1,
+        "seq_len": 259
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 259: last 128-row tile of 3 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b14_s1211",
+      "axes": {
+        "batch": 14,
+        "seq_len": 1211
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 14 x sequence 1211 (16954 tokens): last 128-row tile of 59 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s286",
+      "axes": {
+        "batch": 1,
+        "seq_len": 286
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 286: last 128-row tile of 30 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b5_s3293",
+      "axes": {
+        "batch": 5,
+        "seq_len": 3293
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 3293 (16465 tokens): last 128-row tile of 93 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s293",
+      "axes": {
+        "batch": 1,
+        "seq_len": 293
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 293: last 128-row tile of 37 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b5_s3277",
+      "axes": {
+        "batch": 5,
+        "seq_len": 3277
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 3277 (16385 tokens): last 128-row tile of 77 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s320",
+      "axes": {
+        "batch": 1,
+        "seq_len": 320
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 320: last 128-row tile of 64 rows per sequence; an odd multiple (5) of 64; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b2_s7939",
+      "axes": {
+        "batch": 2,
+        "seq_len": 7939
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 7939 (15878 tokens): last 128-row tile of 3 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s379",
+      "axes": {
+        "batch": 1,
+        "seq_len": 379
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 379: last 128-row tile of 123 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b13_s1025",
+      "axes": {
+        "batch": 13,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 13 x sequence 1025 (13325 tokens): an odd batch of sequences 1 past a multiple of 1024; last 128-row tile of 1 rows per sequence; 1 past a multiple of 1024; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b2_s232",
+      "axes": {
+        "batch": 2,
+        "seq_len": 232
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 232 (464 tokens): last 128-row tile of 104 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b3_s4099",
+      "axes": {
+        "batch": 3,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 4099 (12297 tokens): last 128-row tile of 3 rows per sequence; 3 past a multiple of 4096; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s513",
+      "axes": {
+        "batch": 1,
+        "seq_len": 513
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 513: last 128-row tile of 1 rows per sequence; 1 past a multiple of 512; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b3_s2763",
+      "axes": {
+        "batch": 3,
+        "seq_len": 2763
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2763 (8289 tokens): last 128-row tile of 75 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s530",
+      "axes": {
+        "batch": 1,
+        "seq_len": 530
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 530: last 128-row tile of 18 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b2_s4129",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4129
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4129 (8258 tokens): last 128-row tile of 33 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s551",
+      "axes": {
+        "batch": 1,
+        "seq_len": 551
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 551: last 128-row tile of 39 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b5_s1645",
+      "axes": {
+        "batch": 5,
+        "seq_len": 1645
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 1645 (8225 tokens): last 128-row tile of 109 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s616",
+      "axes": {
+        "batch": 1,
+        "seq_len": 616
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 616: last 128-row tile of 104 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b5_s1643",
+      "axes": {
+        "batch": 5,
+        "seq_len": 1643
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 1643 (8215 tokens): last 128-row tile of 107 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b2_s364",
+      "axes": {
+        "batch": 2,
+        "seq_len": 364
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 364 (728 tokens): last 128-row tile of 108 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b2_s4102",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4102
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4102 (8204 tokens): last 128-row tile of 6 rows per sequence; 6 past a multiple of 4096; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s768",
+      "axes": {
+        "batch": 1,
+        "seq_len": 768
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 768: last 128-row tile of 128 rows per sequence; an odd multiple (3) of 256; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b2_s4098",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 4098 (8196 tokens): last 128-row tile of 2 rows per sequence; 2 past a multiple of 4096; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b3_s320",
+      "axes": {
+        "batch": 3,
+        "seq_len": 320
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 320 (960 tokens): last 128-row tile of 64 rows per sequence; an odd multiple (5) of 64; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b3_s2731",
+      "axes": {
+        "batch": 3,
+        "seq_len": 2731
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 3 x sequence 2731 (8193 tokens): last 128-row tile of 43 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b8_s128",
+      "axes": {
+        "batch": 8,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 8 x sequence 128 (1024 tokens): last 128-row tile of 128 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s1025",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1025
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1025: last 128-row tile of 1 rows per sequence; 1 past a multiple of 1024; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s1030",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1030
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1030: last 128-row tile of 6 rows per sequence; 6 past a multiple of 1024; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s1043",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1043
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1043: last 128-row tile of 19 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s1103",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1103
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1103: last 128-row tile of 79 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b2_s602",
+      "axes": {
+        "batch": 2,
+        "seq_len": 602
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 602 (1204 tokens): last 128-row tile of 90 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s1536",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1536
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 1536: last 128-row tile of 128 rows per sequence; an odd multiple (3) of 512; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b5_s384",
+      "axes": {
+        "batch": 5,
+        "seq_len": 384
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 5 x sequence 384 (1920 tokens): last 128-row tile of 128 rows per sequence; an odd multiple (3) of 128; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b15_s135",
+      "axes": {
+        "batch": 15,
+        "seq_len": 135
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 15 x sequence 135 (2025 tokens): an odd batch of short sequences; last 128-row tile of 7 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s2048",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 2048: last 128-row tile of 128 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s2049",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2049: last 128-row tile of 1 rows per sequence; 1 past a multiple of 2048; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b2_s1026",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1026
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 1026 (2052 tokens): last 128-row tile of 2 rows per sequence; 2 past a multiple of 1024; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s2079",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2079
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2079: last 128-row tile of 31 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s2082",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2082
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2082: last 128-row tile of 34 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b7_s323",
+      "axes": {
+        "batch": 7,
+        "seq_len": 323
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 7 x sequence 323 (2261 tokens): last 128-row tile of 67 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s2560",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2560
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 2560: last 128-row tile of 128 rows per sequence; an odd multiple (5) of 512; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s3072",
+      "axes": {
+        "batch": 1,
+        "seq_len": 3072
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 3072: last 128-row tile of 128 rows per sequence; an odd multiple (3) of 1024; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s4093",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 4093: the Census inventory point; last 128-row tile of 125 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s4096",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4096: last 128-row tile of 128 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s4097",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4097: last 128-row tile of 1 rows per sequence; 1 past a multiple of 4096; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b2_s2050",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2050
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 2 x sequence 2050 (4100 tokens): last 128-row tile of 2 rows per sequence; 2 past a multiple of 2048; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s4100",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4100
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4100: last 128-row tile of 4 rows per sequence; 4 past a multiple of 4096; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s4174",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4174
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 4174: last 128-row tile of 78 rows per sequence; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s5792",
+      "axes": {
+        "batch": 1,
+        "seq_len": 5792
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 5792: the [64, seq_len, seq_len] logits of one sequence stay below 2^31 elements; last 128-row tile of 32 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s5793",
+      "axes": {
+        "batch": 1,
+        "seq_len": 5793
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 5793: the [64, seq_len, seq_len] logits of one sequence pass 2^31 elements; last 128-row tile of 33 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s6145",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 6145: last 128-row tile of 1 rows per sequence; 1 past a multiple of 2048; softmax_scale 192^-0.5 with Kimi K2's tables",
+      "scalars": {
+        "softmax_scale": 0.07216878235340118
+      }
+    },
+    {
+      "id": "b1_s7937",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7937
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 7937: last 128-row tile of 1 rows per sequence; Kimi K2's softmax_scale"
+    },
+    {
+      "id": "b1_s8191",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "batch 1 x sequence 8191: last 128-row tile of 127 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 1 x sequence 8192: last 128-row tile of 128 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "batch 4 x sequence 2048 (8192 tokens): last 128-row tile of 128 rows per sequence; Kimi K2.5's softmax_scale and tables",
+      "scalars": {
+        "softmax_scale": 0.14467962086200714
+      }
+    }
+  ]
+}

@@ -1,0 +1,94 @@
+schema_version: 3
+description: >-
+  Indexer of DeepSeek-V3.2's sparse attention (Transformers DeepseekV32Indexer) in a training forward, bfloat16, per
+  sequence of seq_len tokens with the causal mask over the whole sequence (no cache, no padding). q = q_resid @
+  wq_b_weight^T, 64 heads of 128; k = LayerNorm(hidden_states @ wk_weight^T; k_norm_weight, k_norm_bias, epsilon
+  1e-6), one 128-channel key per token shared by every head. The first 64 channels of q and k are rotated
+  half-split (not interleaved): x[:32] * cos - x[32:64] * sin and x[32:64] * cos + x[:32] * sin with the model's
+  YaRN tables at positions 0 .. seq_len - 1; channels 64-127 are not rotated. For a query at position s and a key at
+  position t <= s, index_score = sum over heads h of w[s, h] * relu(128^-0.5 * q[s, h] . k[t]), with w = (hidden_states
+  @ weights_proj_weight^T) * 64^-0.5. topk_indices[b, s] (int32) holds the min(2048, seq_len) key positions with the
+  largest index scores among t <= s. A query at s < 2048 has at most that many causal keys and keeps all of them; the
+  module's top-k fills any remaining slots with masked future positions, which the attention never reads (with seq_len >
+  2048 it may take any of them: they tie at minus infinity), and the task fixes that filler to the next positions, so
+  every row with s < 2048 is 0 .. min(2048, seq_len) - 1. Rows are compared as sets (element_order any_in_full_rows):
+  their order is free. Weights keep Transformers' nn.Linear layout [out, in].
+operator: {name: dsa_indexer, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 4, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 7168, description: Model width.}
+    q_lora_rank: {kind: const, value: 1536, description: Width of the query latent q_resid (q_a_layernorm's output).}
+    index_n_heads: {kind: const, value: 64, description: Indexer heads.}
+    index_head_dim: {kind: const, value: 128, description: Channels per indexer head and of the shared key.}
+    qk_rope_head_dim: {kind: const, value: 64, description: Leading channels of q and k that are rotated.}
+    index_topk: {kind: const, value: 2048, description: Keys each query selects (index_topk).}
+  derived_axes:
+    q_size: index_n_heads * index_head_dim
+    topk: min(index_topk, seq_len)
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: The attention block's input (the decoder layer's input RMS norm output).
+      distribution: {kind: generator}
+    q_resid:
+      kind: tensor
+      shape: [batch, seq_len, q_lora_rank]
+      dtype: bfloat16
+      description: q_a_layernorm(q_a_proj(hidden_states)), the query latent the attention block shares with the indexer.
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: The model's YaRN rotary cosine table at positions 0 .. seq_len - 1 (columns 32-63 repeat 0-31), shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: The matching sine table.
+      distribution: {kind: generator}
+    wq_b_weight:
+      {kind: tensor, shape: [q_size, q_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    wk_weight:
+      {kind: tensor, shape: [index_head_dim, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    k_norm_weight:
+      {kind: tensor, shape: [index_head_dim], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    k_norm_bias:
+      {kind: tensor, shape: [index_head_dim], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    weights_proj_weight:
+      {kind: tensor, shape: [index_n_heads, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+  outputs:
+    topk_indices: {shape: [batch, seq_len, topk], dtype: int32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/deepseek_v32/modeling_deepseek_v32.py
+    license: Apache-2.0
+    modifications: >-
+      DeepseekV32Indexer.forward (lines 178-242) with rotate_half (114-118) and apply_rotary_pos_emb (121-144) on its
+      training path (no cache), with DeepSeek-V3.2's configuration (64 heads of 128, 64 rotated channels, index_topk
+      2048) as constants and the module's parameters as arguments (nn.Linear is F.linear, nn.LayerNorm(128, eps=1e-6) is
+      F.layer_norm). The [seq_len, 64] rotary tables are viewed as the [1, seq_len, 64] position_embeddings the model
+      passes, and the attention mask is the boolean causal mask create_causal_mask passes in training with the default
+      sdpa attention. run() calls the module one sequence at a time, which bounds its [batch, seq_len, 64, seq_len]
+      float32 score tensor to one sequence (the computation per sequence is unchanged), sets the rows of queries below
+      position 2048 to 0 .. min(2048, seq_len) - 1 (the task's filler; the module's top-k completes them with masked
+      keys, any of them when seq_len > 2048), and copies the indices into the preallocated output.
+compare:
+  topk_indices: {bound: exact}
+element_order: any_in_full_rows
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
