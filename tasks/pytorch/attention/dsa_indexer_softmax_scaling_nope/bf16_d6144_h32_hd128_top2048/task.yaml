@@ -1,0 +1,100 @@
+schema_version: 3
+description: >-
+  Indexer of Mistral Large 4's sparse attention on its NoPE layers (Transformers MistralLarge4TextIndexer without
+  use_rope: no rotary embedding) in a training forward, bfloat16, per sequence of seq_len tokens with the causal mask
+  over the whole sequence (no cache, no padding). q = LayerNorm(hidden_states; q_input_norm_weight, q_input_norm_bias,
+  epsilon 1e-6) @ wq_b_weight^T, 32 heads of 128 (no query LoRA); softmax scaling: head h of the query at position s is
+  multiplied by softmax_scaling_scale[h] * log(s + 1) + softmax_scaling_bias[h]; k = LayerNorm(hidden_states @
+  wk_weight^T; k_norm_weight, k_norm_bias, epsilon 1e-6), one 128-channel key per token shared by every head. Nothing is
+  rotated. For a query at position s and a key at position t <= s, index_score = sum over heads h of w[s, h] *
+  relu(128^-0.5 * q[s, h] . k[t]), with w = (hidden_states @ weights_proj_weight^T) * 32^-0.5. topk_indices[b, s]
+  (int32) holds the min(2048, seq_len) key positions with the largest index scores among t <= s. A query at s < 2048 has
+  at most that many causal keys and keeps all of them; the module's top-k fills any remaining slots with masked future
+  positions, which the attention never reads (with seq_len > 2048 it may take any of them: they tie at minus infinity),
+  and the task fixes that filler to the next positions, so every row with s < 2048 is 0 .. min(2048, seq_len) - 1. Rows
+  are compared as sets (element_order any_in_full_rows): their order is free. Weights keep Transformers' nn.Linear
+  layout [out, in].
+operator: {name: dsa_indexer_softmax_scaling_nope, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 4, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 6144, description: Model width.}
+    index_n_heads: {kind: const, value: 32, description: Indexer heads.}
+    index_head_dim: {kind: const, value: 128, description: Channels per indexer head and of the shared key.}
+    index_topk: {kind: const, value: 2048, description: Keys each query selects (index_topk).}
+  derived_axes:
+    q_size: index_n_heads * index_head_dim
+    topk: min(index_topk, seq_len)
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: The attention block's input (the decoder layer's input RMS norm output).
+      distribution: {kind: generator}
+    q_input_norm_weight:
+      {kind: tensor, shape: [hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    q_input_norm_bias:
+      {kind: tensor, shape: [hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    wq_b_weight:
+      {kind: tensor, shape: [q_size, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    softmax_scaling_scale:
+      kind: tensor
+      shape: [index_n_heads]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        The indexer's MistralLarge4TextSoftmaxScaling.scale, the per-head slope of the query factor in log(position + 1).
+        In cases whose ID contains _posfactor, the 16 heads that rank each row's boundary keys alternate scale 0.4375
+        (bias -2.71875: a factor rising from 0.617 at position 2048 to 1.224 at 8191) and -0.4375 (bias 4.59375: falling
+        from 1.258 to 0.651). In cases whose ID contains _negfactor, half the heads of each role have scale, bias and
+        wq_b_weight rows negated, so that their factors are negative.
+      distribution: {kind: generator}
+    softmax_scaling_bias:
+      kind: tensor
+      shape: [index_n_heads]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        The indexer's MistralLarge4TextSoftmaxScaling.bias, the per-head query factor at position 0 (see
+        softmax_scaling_scale for the _posfactor and _negfactor cases).
+      distribution: {kind: generator}
+    wk_weight:
+      {kind: tensor, shape: [index_head_dim, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    k_norm_weight:
+      {kind: tensor, shape: [index_head_dim], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    k_norm_bias:
+      {kind: tensor, shape: [index_head_dim], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    weights_proj_weight:
+      {kind: tensor, shape: [index_n_heads, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+  outputs:
+    topk_indices: {shape: [batch, seq_len, topk], dtype: int32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/mistral_large4/modeling_mistral_large4.py
+    license: Apache-2.0
+    modifications: >-
+      MistralLarge4TextIndexer.forward (lines 211-275) with MistralLarge4TextSoftmaxScaling.forward (134-141) for a NoPE
+      layer (use_rope 0, so lines 250-255 do not run) on its training path (no cache), with Mistral Large 4's
+      configuration (32 heads of 128, index_topk 2048) as constants and the module's parameters as arguments (nn.Linear
+      is F.linear, nn.LayerNorm(eps=1e-6) is F.layer_norm, the softmax-scaling module's parameters are passed to its
+      forward, and the position_embeddings the layer receives but does not read are dropped). position_ids are
+      arange(seq_len)[None] as the model makes them, and the attention mask is the boolean causal mask
+      create_causal_mask passes in training with the default sdpa attention. run() calls the module one sequence at a
+      time, which bounds its [batch, seq_len, 32, seq_len] float32 score tensor to one sequence (the computation per
+      sequence is unchanged), sets the rows of queries below position 2048 to 0 .. min(2048, seq_len) - 1 (the task's
+      filler; the module's top-k completes them with masked keys, any of them when seq_len > 2048), and copies the
+      indices into the preallocated output.
+compare:
+  topk_indices: {bound: exact}
+element_order: any_in_full_rows
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

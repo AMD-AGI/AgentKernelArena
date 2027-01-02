@@ -1,0 +1,761 @@
+{
+  "description": "Mistral Large 4's indexer on its NoPE layers in a training forward on micro-batches of 1 to 4 sequences of 128 to 8192 tokens. Eight timed cases up to 4 x 8192; correctness cases put sequence lengths and token counts at tile and chunk tails, odd multiples of powers of two and both sides of 2^31 batch score elements, the sequence length at tails of 1-3, 17-32, 33-63, 65-96 and 97-127 past a 128-token tile in each power-of-two range, the sequence length and the token count of the scored cases (seq_len > 2048) at every residue modulo 16, and the token count at every residue modulo 32 and at every residue modulo 4 in each power-of-two range from 128 to 32767; cases ending in _deep scale the head weights by 2^100, _posfactor cases give the ladder heads softmax-scaling factors that rise and fall with the position, _negfactor cases give half the heads of each role negative factors, and the _tight case draws its inputs with the score margin's 6e-3 lowered to 2e-3.",
+  "cases": [
+    {
+      "id": "b4_s8192",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "largest timed case: a per-device training micro-batch of four 8192-token sequences (both axis maxima)"
+    },
+    {
+      "id": "b1_s128",
+      "axes": {
+        "batch": 1,
+        "seq_len": 128
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "seq_len axis minimum; every row is the filler"
+    },
+    {
+      "id": "b1_s8192",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "one sequence at the seq_len maximum"
+    },
+    {
+      "id": "b1_s155",
+      "axes": {
+        "batch": 1,
+        "seq_len": 155
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 155 (3 mod 4) in 128-255; 27 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b2_s8192",
+      "axes": {
+        "batch": 2,
+        "seq_len": 8192
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "two sequences at the seq_len maximum"
+    },
+    {
+      "id": "b2_s2051_deep",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2051
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "3 past 2048, batched; head weights 2^100 times larger"
+    },
+    {
+      "id": "b3_s8191_negfactor",
+      "axes": {
+        "batch": 3,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one below the maximum, batched: last 64/128/256-row tiles of 63/127/255 rows; half the heads of each role with negative softmax-scaling factors"
+    },
+    {
+      "id": "b1_s320",
+      "axes": {
+        "batch": 1,
+        "seq_len": 320
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "short timed sequence; every row is the filler"
+    },
+    {
+      "id": "b1_s8191",
+      "axes": {
+        "batch": 1,
+        "seq_len": 8191
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "one below the maximum, alone: last 64/128/256-row tiles of 63/127/255 rows"
+    },
+    {
+      "id": "b3_s257",
+      "axes": {
+        "batch": 3,
+        "seq_len": 257
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 771 (3 mod 4) in 512-1023; 1 past a 128-token tile, batched; every row is the filler"
+    },
+    {
+      "id": "b3_s7114_posfactor",
+      "axes": {
+        "batch": 3,
+        "seq_len": 7114
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 21342 (2 mod 4) in 16384-32767; 74 past a 128-token tile, batched; ladder heads' softmax-scaling factors rise and fall with the position"
+    },
+    {
+      "id": "b4_s2048",
+      "axes": {
+        "batch": 4,
+        "seq_len": 2048
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "seq_len equal to index_topk, four sequences; every row is the filler"
+    },
+    {
+      "id": "b1_s7169_negfactor",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7169
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past a multiple of 1024 (7 x 1024), alone; half the heads of each role with negative softmax-scaling factors"
+    },
+    {
+      "id": "b1_s2240",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2240
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "odd multiple of 64 (35 x 64; 3 x 64 past 2048)"
+    },
+    {
+      "id": "b1_s130",
+      "axes": {
+        "batch": 1,
+        "seq_len": 130
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 130 (2 mod 4) in 128-255; 2 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b1_s6144",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6144
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "three 2048-token blocks: odd multiple of 2048 (3 x 2048)"
+    },
+    {
+      "id": "b2_s5792",
+      "axes": {
+        "batch": 2,
+        "seq_len": 5792
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "two sequences whose [batch, seq_len, 32, seq_len] scores stay just below 2^31 elements"
+    },
+    {
+      "id": "b2_s5793_negfactor",
+      "axes": {
+        "batch": 2,
+        "seq_len": 5793
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "two sequences whose [batch, seq_len, 32, seq_len] scores pass 2^31 elements; half the heads of each role with negative softmax-scaling factors"
+    },
+    {
+      "id": "b1_s7687_posfactor",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7687
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "7 past a multiple of 512 near the maximum, alone; ladder heads' softmax-scaling factors rise and fall with the position"
+    },
+    {
+      "id": "b2_s7681_deep",
+      "axes": {
+        "batch": 2,
+        "seq_len": 7681
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past a multiple of 512 near the maximum, batched: last 64/128/256-row tiles of 1 row; head weights 2^100 times larger"
+    },
+    {
+      "id": "b3_s7685",
+      "axes": {
+        "batch": 3,
+        "seq_len": 7685
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "5 past a multiple of 512 near the maximum, batched"
+    },
+    {
+      "id": "b1_s7681",
+      "axes": {
+        "batch": 1,
+        "seq_len": 7681
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past a multiple of 512 (15 x 512) near the maximum, alone: last 64/128/256-row tiles of 1 row"
+    },
+    {
+      "id": "b1_s173",
+      "axes": {
+        "batch": 1,
+        "seq_len": 173
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 173 (1 mod 4) in 128-255; 45 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b2_s4096",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4096
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "two 4096-token sequences"
+    },
+    {
+      "id": "b1_s4093",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4093
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "the inventory's sequence length"
+    },
+    {
+      "id": "b3_s2049_posfactor",
+      "axes": {
+        "batch": 3,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past 2048, batched: one scored row per sequence; ladder heads' softmax-scaling factors rise and fall with the position"
+    },
+    {
+      "id": "b1_s2049",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2049
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past 2048 (and 512, 1024), alone: one scored row"
+    },
+    {
+      "id": "b2_s4103_negfactor",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4103
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "7 past 4096, batched; half the heads of each role with negative softmax-scaling factors"
+    },
+    {
+      "id": "b1_s4097",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past 4096, alone"
+    },
+    {
+      "id": "b4_s4097",
+      "axes": {
+        "batch": 4,
+        "seq_len": 4097
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past 4096, four sequences (tokens 4 past a multiple of 4096)"
+    },
+    {
+      "id": "b1_s4098",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4098
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2 past 4096 (and every multiple of 512 to 4096), alone"
+    },
+    {
+      "id": "b2_s4100",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4100
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "4 past 4096 (and every multiple of 512 to 4096), batched: token count 8 modulo 16"
+    },
+    {
+      "id": "b1_s4099",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4099
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "3 past 4096 (and every multiple of 512 to 4096), alone"
+    },
+    {
+      "id": "b2_s4101",
+      "axes": {
+        "batch": 2,
+        "seq_len": 4101
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "5 past 4096 (and every multiple of 512 to 4096), batched"
+    },
+    {
+      "id": "b1_s4102",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4102
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6 past 4096 (and every multiple of 512 to 4096), alone"
+    },
+    {
+      "id": "b1_s4104",
+      "axes": {
+        "batch": 1,
+        "seq_len": 4104
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8 past 4096 (and every multiple of 512 to 4096), alone"
+    },
+    {
+      "id": "b1_s220",
+      "axes": {
+        "batch": 1,
+        "seq_len": 220
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 220 (0 mod 4) in 128-255; 92 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b1_s6145_deep",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6145
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "1 past a multiple of 2048 (3 x 2048), alone; head weights 2^100 times larger"
+    },
+    {
+      "id": "b1_s6152",
+      "axes": {
+        "batch": 1,
+        "seq_len": 6152
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "8 past a multiple of 2048 (3 x 2048), alone"
+    },
+    {
+      "id": "b2_s6150_posfactor",
+      "axes": {
+        "batch": 2,
+        "seq_len": 6150
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "6 past a multiple of 2048, batched; ladder heads' softmax-scaling factors rise and fall with the position"
+    },
+    {
+      "id": "b2_s7173",
+      "axes": {
+        "batch": 2,
+        "seq_len": 7173
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "5 past a multiple of 1024, batched"
+    },
+    {
+      "id": "b1_s233",
+      "axes": {
+        "batch": 1,
+        "seq_len": 233
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 233 (1 mod 4) in 128-255; 105 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b1_s3584",
+      "axes": {
+        "batch": 1,
+        "seq_len": 3584
+      },
+      "checks": [
+        "correctness",
+        "performance"
+      ],
+      "source": "short scored timed case: odd multiple of 512 (7 x 512; 3 x 512 past 2048)"
+    },
+    {
+      "id": "b2_s2432_negfactor",
+      "axes": {
+        "batch": 2,
+        "seq_len": 2432
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "odd multiple of 128 (19 x 128; 3 x 128 past 2048), batched; half the heads of each role with negative softmax-scaling factors"
+    },
+    {
+      "id": "b1_s2816_deep",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2816
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "odd multiple of 256 (11 x 256; 3 x 256 past 2048); head weights 2^100 times larger"
+    },
+    {
+      "id": "b1_s5120_posfactor",
+      "axes": {
+        "batch": 1,
+        "seq_len": 5120
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "odd multiple of 1024 (5 x 1024; 3 x 1024 past 2048); ladder heads' softmax-scaling factors rise and fall with the position"
+    },
+    {
+      "id": "b1_s2079",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2079
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "31 past 2048"
+    },
+    {
+      "id": "b1_s2057",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2057
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "9 past 2048: sequence length and token count 9 modulo 16"
+    },
+    {
+      "id": "b1_s2059",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2059
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "11 past 2048: sequence length and token count 11 modulo 16"
+    },
+    {
+      "id": "b1_s2060",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2060
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "12 past 2048"
+    },
+    {
+      "id": "b1_s2062",
+      "axes": {
+        "batch": 1,
+        "seq_len": 2062
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "14 past 2048"
+    },
+    {
+      "id": "b3_s3879",
+      "axes": {
+        "batch": 3,
+        "seq_len": 3879
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 11637 (1 mod 4) in 8192-16383; 39 past a 128-token tile, batched"
+    },
+    {
+      "id": "b3_s3281_deep",
+      "axes": {
+        "batch": 3,
+        "seq_len": 3281
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 9843 (3 mod 4) in 8192-16383; 81 past a 128-token tile, batched; head weights 2^100 times larger"
+    },
+    {
+      "id": "b4_s8190_tight",
+      "axes": {
+        "batch": 4,
+        "seq_len": 8190
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "2 short of the maximum, four sequences; inputs drawn with the score margin's 6e-3 lowered to 2e-3"
+    },
+    {
+      "id": "b1_s407",
+      "axes": {
+        "batch": 1,
+        "seq_len": 407
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 407 (3 mod 4) in 256-511; 23 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b1_s314",
+      "axes": {
+        "batch": 1,
+        "seq_len": 314
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 314 (2 mod 4) in 256-511; 58 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b3_s345",
+      "axes": {
+        "batch": 3,
+        "seq_len": 345
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 1035 (3 mod 4) in 1024-2047; 89 past a 128-token tile, batched; every row is the filler"
+    },
+    {
+      "id": "b1_s357",
+      "axes": {
+        "batch": 1,
+        "seq_len": 357
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 357 (1 mod 4) in 256-511; 101 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b3_s897",
+      "axes": {
+        "batch": 3,
+        "seq_len": 897
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 2691 (3 mod 4) in 2048-4095; 1 past a 128-token tile, batched; every row is the filler"
+    },
+    {
+      "id": "b1_s534",
+      "axes": {
+        "batch": 1,
+        "seq_len": 534
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 534 (2 mod 4) in 512-1023; 22 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b2_s937",
+      "axes": {
+        "batch": 2,
+        "seq_len": 937
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 1874 (2 mod 4) in 1024-2047; 41 past a 128-token tile, batched; every row is the filler"
+    },
+    {
+      "id": "b1_s728",
+      "axes": {
+        "batch": 1,
+        "seq_len": 728
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 728 (0 mod 4) in 512-1023; 88 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b1_s761",
+      "axes": {
+        "batch": 1,
+        "seq_len": 761
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 761 (1 mod 4) in 512-1023; 121 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b2_s1923",
+      "axes": {
+        "batch": 2,
+        "seq_len": 1923
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 3846 (2 mod 4) in 2048-4095; 3 past a 128-token tile, batched; every row is the filler"
+    },
+    {
+      "id": "b4_s1564",
+      "axes": {
+        "batch": 4,
+        "seq_len": 1564
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 6256 (0 mod 4) in 4096-8191; 28 past a 128-token tile, batched; every row is the filler"
+    },
+    {
+      "id": "b1_s1320",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1320
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 1320 (0 mod 4) in 1024-2047; 40 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b1_s1233",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1233
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 1233 (1 mod 4) in 1024-2047; 81 past a 128-token tile; every row is the filler"
+    },
+    {
+      "id": "b1_s1524",
+      "axes": {
+        "batch": 1,
+        "seq_len": 1524
+      },
+      "checks": [
+        "correctness"
+      ],
+      "source": "token count 1524 (0 mod 4) in 1024-2047; 116 past a 128-token tile; every row is the filler"
+    }
+  ]
+}

@@ -1,0 +1,684 @@
+{
+ "description": "Mistral Large 4's indexer on its RoPE layers in a training forward on micro-batches of 1 to 4 sequences of 128 to 8192 tokens. Eight timed cases up to 4 x 8192; correctness cases put sequence lengths 1 to 7 past multiples of 512 to 4096 beyond 2048 and at odd multiples of 64 to 2048, the token count at every residue modulo 32 and at every residue modulo 4 in each power-of-two range from 128 to 32767, and the last 128-row tile of the token count and of the sequence length at 1-3, 17-32, 33-63, 65-96 and 97-127 rows in each such range; cases ending in _posfactor set the softmax-scaling parameters so that the query position ranks each row's boundary keys and two heads' factors cross 0, cases ending in _deep scale the head weights by 2^100, and the _tight case draws its inputs with the score margin's general 1.2e-2 lowered to 3e-3 (the factor's rounding still in full).",
+ "cases": [
+  {
+   "id": "b4_s8192",
+   "axes": {
+    "batch": 4,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "largest timed case: a per-device training micro-batch of four 8192-token sequences; first, so that the evaluator's allocator starts empty"
+  },
+  {
+   "id": "b1_s128",
+   "axes": {
+    "batch": 1,
+    "seq_len": 128
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "batch and seq_len axis minima; every row is the filler"
+  },
+  {
+   "id": "b1_s8192",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "one sequence at the seq_len maximum"
+  },
+  {
+   "id": "b1_s320",
+   "axes": {
+    "batch": 1,
+    "seq_len": 320
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "smallest timed case (the timed token counts span 102 times); every row is the filler"
+  },
+  {
+   "id": "b2_s8192",
+   "axes": {
+    "batch": 2,
+    "seq_len": 8192
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "two sequences at the seq_len maximum"
+  },
+  {
+   "id": "b1_s6144",
+   "axes": {
+    "batch": 1,
+    "seq_len": 6144
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "an odd multiple (3) of 2048"
+  },
+  {
+   "id": "b2_s4096",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4096
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "two sequences of 4096 tokens"
+  },
+  {
+   "id": "b1_s4093",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4093
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "the Census inventory point (batch 1, 4093 tokens)"
+  },
+  {
+   "id": "b1_s3584",
+   "axes": {
+    "batch": 1,
+    "seq_len": 3584
+   },
+   "checks": [
+    "correctness",
+    "performance"
+   ],
+   "source": "an odd multiple (7) of 512"
+  },
+  {
+   "id": "b3_s2049_deep",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2049
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 past 2048 (and past multiples of 512 and 1024), batched: one scored row per sequence; head weights scaled by 2^100"
+  },
+  {
+   "id": "b1_s2050",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2050
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 past 2048"
+  },
+  {
+   "id": "b1_s2051",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2051
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 past 2048"
+  },
+  {
+   "id": "b3_s2052",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2052
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4 past 2048, batched"
+  },
+  {
+   "id": "b4_s2053",
+   "axes": {
+    "batch": 4,
+    "seq_len": 2053
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "5 past 2048, at the batch maximum"
+  },
+  {
+   "id": "b4_s2054_deep",
+   "axes": {
+    "batch": 4,
+    "seq_len": 2054
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "6 past 2048, at the batch maximum; head weights scaled by 2^100"
+  },
+  {
+   "id": "b3_s2055",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2055
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "7 past 2048, batched"
+  },
+  {
+   "id": "b2_s4097",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4097
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 past 4096, batched"
+  },
+  {
+   "id": "b2_s4098",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4098
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 past 4096, batched"
+  },
+  {
+   "id": "b3_s4099",
+   "axes": {
+    "batch": 3,
+    "seq_len": 4099
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "3 past 4096, batched"
+  },
+  {
+   "id": "b4_s4100",
+   "axes": {
+    "batch": 4,
+    "seq_len": 4100
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "4 past 4096, at the batch maximum"
+  },
+  {
+   "id": "b1_s4101_posfactor",
+   "axes": {
+    "batch": 1,
+    "seq_len": 4101
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "5 past 4096; position-ranked boundary keys (both crossing heads' zeros)"
+  },
+  {
+   "id": "b2_s4102_posfactor",
+   "axes": {
+    "batch": 2,
+    "seq_len": 4102
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "6 past 4096, batched; position-ranked boundary keys (both crossing heads' zeros)"
+  },
+  {
+   "id": "b4_s4103",
+   "axes": {
+    "batch": 4,
+    "seq_len": 4103
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "7 past 4096, at the batch maximum"
+  },
+  {
+   "id": "b1_s2240",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2240
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "an odd multiple (35) of 64"
+  },
+  {
+   "id": "b1_s2432",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2432
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "an odd multiple (19) of 128"
+  },
+  {
+   "id": "b1_s2816_deep",
+   "axes": {
+    "batch": 1,
+    "seq_len": 2816
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "an odd multiple (11) of 256; head weights scaled by 2^100"
+  },
+  {
+   "id": "b1_s5120_deep",
+   "axes": {
+    "batch": 1,
+    "seq_len": 5120
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "an odd multiple (5) of 1024; head weights scaled by 2^100"
+  },
+  {
+   "id": "b2_s8191_deep",
+   "axes": {
+    "batch": 2,
+    "seq_len": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 below the seq_len maximum, batched; head weights scaled by 2^100"
+  },
+  {
+   "id": "b1_s8191_posfactor",
+   "axes": {
+    "batch": 1,
+    "seq_len": 8191
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "1 below the seq_len maximum; position-ranked boundary keys (both crossing heads' zeros)"
+  },
+  {
+   "id": "b1_s362",
+   "axes": {
+    "batch": 1,
+    "seq_len": 362
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s1254",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1254
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s691",
+   "axes": {
+    "batch": 1,
+    "seq_len": 691
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b3_s7193",
+   "axes": {
+    "batch": 3,
+    "seq_len": 7193
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched"
+  },
+  {
+   "id": "b3_s3913_posfactor",
+   "axes": {
+    "batch": 3,
+    "seq_len": 3913
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; position-ranked boundary keys (both crossing heads' zeros)"
+  },
+  {
+   "id": "b3_s2366_posfactor",
+   "axes": {
+    "batch": 3,
+    "seq_len": 2366
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; position-ranked boundary keys (the first crossing head's zero)"
+  },
+  {
+   "id": "b1_s207",
+   "axes": {
+    "batch": 1,
+    "seq_len": 207
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b3_s8107",
+   "axes": {
+    "batch": 3,
+    "seq_len": 8107
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched"
+  },
+  {
+   "id": "b3_s6738_deep",
+   "axes": {
+    "batch": 3,
+    "seq_len": 6738
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; head weights scaled by 2^100"
+  },
+  {
+   "id": "b2_s295",
+   "axes": {
+    "batch": 2,
+    "seq_len": 295
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; every row is the filler"
+  },
+  {
+   "id": "b1_s1352",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1352
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s1831",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1831
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s237",
+   "axes": {
+    "batch": 1,
+    "seq_len": 237
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s473",
+   "axes": {
+    "batch": 1,
+    "seq_len": 473
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s178",
+   "axes": {
+    "batch": 1,
+    "seq_len": 178
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b3_s603",
+   "axes": {
+    "batch": 3,
+    "seq_len": 603
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; every row is the filler"
+  },
+  {
+   "id": "b1_s407",
+   "axes": {
+    "batch": 1,
+    "seq_len": 407
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s1000",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1000
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s641",
+   "axes": {
+    "batch": 1,
+    "seq_len": 641
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b3_s1824",
+   "axes": {
+    "batch": 3,
+    "seq_len": 1824
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; every row is the filler"
+  },
+  {
+   "id": "b1_s1921",
+   "axes": {
+    "batch": 1,
+    "seq_len": 1921
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b3_s794",
+   "axes": {
+    "batch": 3,
+    "seq_len": 794
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; every row is the filler"
+  },
+  {
+   "id": "b1_s3345_posfactor",
+   "axes": {
+    "batch": 1,
+    "seq_len": 3345
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; position-ranked boundary keys (the first crossing head's zero and the start of the second's)"
+  },
+  {
+   "id": "b2_s155",
+   "axes": {
+    "batch": 2,
+    "seq_len": 155
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; every row is the filler"
+  },
+  {
+   "id": "b1_s259",
+   "axes": {
+    "batch": 1,
+    "seq_len": 259
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b1_s131",
+   "axes": {
+    "batch": 1,
+    "seq_len": 131
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b3_s4022",
+   "axes": {
+    "batch": 3,
+    "seq_len": 4022
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched"
+  },
+  {
+   "id": "b4_s8137_posfactor",
+   "axes": {
+    "batch": 4,
+    "seq_len": 8137
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, at the batch maximum; position-ranked boundary keys (both crossing heads' zeros)"
+  },
+  {
+   "id": "b2_s1174",
+   "axes": {
+    "batch": 2,
+    "seq_len": 1174
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, batched; every row is the filler"
+  },
+  {
+   "id": "b4_s230",
+   "axes": {
+    "batch": 4,
+    "seq_len": 230
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues, at the batch maximum; every row is the filler"
+  },
+  {
+   "id": "b1_s147",
+   "axes": {
+    "batch": 1,
+    "seq_len": 147
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "token-count residues; every row is the filler"
+  },
+  {
+   "id": "b4_s8190_tight",
+   "axes": {
+    "batch": 4,
+    "seq_len": 8190
+   },
+   "checks": [
+    "correctness"
+   ],
+   "source": "2 short of the maximum, four sequences; inputs drawn with the score margin's general 1.2e-2 lowered to 3e-3"
+  }
+ ]
+}

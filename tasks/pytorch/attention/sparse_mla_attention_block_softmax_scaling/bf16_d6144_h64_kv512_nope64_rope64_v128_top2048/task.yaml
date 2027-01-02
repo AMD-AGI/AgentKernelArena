@@ -1,0 +1,129 @@
+schema_version: 3
+description: >-
+  Forward of Mistral Large 4's multi-head latent attention block on its RoPE layers (Transformers
+  MistralLarge4TextAttention of a layer with RoPE that computes its own latent KV) in a training step over the
+  sparse-attention top-k selections, which are an input, bfloat16, per sequence of seq_len tokens (no cache, no
+  padding, dropout 0). Query: q = hidden_states @ q_proj_weight^T (no query LoRA), 64 heads of 128 = [q_nope 64 |
+  q_rot 64]. Latent: [c 512 | k_rot 64] = hidden_states @ kv_a_proj_with_mqa_weight^T; c = RMSNorm(c;
+  kv_a_layernorm_weight, epsilon 1e-5); per head [k_nope 64 | v 128] = c @ kv_b_proj_weight^T. q_rot and k_rot (one
+  k_rot shared by all heads) are rotated in interleaved pairs: pair i of position t, (x[2i], x[2i+1]), becomes (x[2i]
+  cos[t, i] - x[2i+1] sin[t, i], x[2i+1] cos[t, i] + x[2i] sin[t, i]), the rotated evens written first and the odds
+  after them (cos and sin are the model's YaRN tables; columns 32-63 repeat 0-31). Softmax scaling: the query
+  [q_nope | rotated q_rot] of head h at position s is multiplied by softmax_scaling_scale[h] * log(s + 1) +
+  softmax_scaling_bias[h]. topk_indices[b, s] (int32) lists min(2048, seq_len) distinct key positions of sequence b
+  in any order: for a query at position s >= 2048, 2048 positions t <= s; for s < 2048, every position 0 ..
+  min(2048, seq_len) - 1 (the indexer pads the causal keys with masked future positions; the task lists these). Per
+  head, o[s] = softmax(128^-0.5 * query . [k_nope | k_rot]^T over the keys t listed in topk_indices[b, s] with t <=
+  s) @ v (the YaRN parameters have no mscale_all_dim, so the scale stays 128^-0.5); out = [o of the 64 heads] @
+  o_proj_weight^T, bfloat16 [batch, seq_len, 6144]. Weights keep Transformers' nn.Linear layout [out, in].
+operator: {name: sparse_mla_attention_block_softmax_scaling, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 8, description: Sequences in the micro-batch (at most 65536 tokens).}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 6144, description: Model width.}
+    num_heads: {kind: const, value: 64, description: Attention heads (num_key_value_heads is also 64).}
+    kv_lora_rank: {kind: const, value: 512, description: Key/value latent width.}
+    qk_nope_head_dim: {kind: const, value: 64, description: Per-head query/key width without rotary embedding.}
+    qk_rope_head_dim: {kind: const, value: 64, description: Rotary query/key width (k_rot is shared by all heads).}
+    v_head_dim: {kind: const, value: 128, description: Per-head value width.}
+    index_topk: {kind: const, value: 2048, description: Keys the indexer selects per query (index_topk).}
+  derived_axes:
+    q_proj_size: num_heads * (qk_nope_head_dim + qk_rope_head_dim)
+    kv_a_size: kv_lora_rank + qk_rope_head_dim
+    kv_b_size: num_heads * (qk_nope_head_dim + v_head_dim)
+    attn_size: num_heads * v_head_dim
+    topk: min(index_topk, seq_len)
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: The block's input (the decoder layer's input RMS norm output).
+      distribution: {kind: generator}  # inputs.py: channel scales, outliers, shared and local parts, sink and markers
+    cos:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: The model's YaRN rotary cosine table at positions 0 .. seq_len - 1 (columns 32-63 repeat 0-31), shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: The matching sine table.
+      distribution: {kind: generator}
+    topk_indices:
+      kind: tensor
+      shape: [batch, seq_len, topk]
+      dtype: int32
+      role: index
+      description: >-
+        The top-k selections (MistralLarge4TextIndexer's output on a "full" layer, the previous full layer's on a
+        "shared" one): row s of sequence b lists min(2048, seq_len) distinct positions in any order; 2048 positions
+        t <= s when s >= 2048, the s + 1 causal keys when s < 2048, which the indexer pads with masked future
+        positions in no specified order and the task lists as every position 0 .. min(2048, seq_len) - 1 (those after
+        s are masked by causality).
+      distribution: {kind: generator}
+    q_proj_weight:
+      {kind: tensor, shape: [q_proj_size, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    softmax_scaling_scale:
+      kind: tensor
+      shape: [num_heads]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        MistralLarge4TextSoftmaxScaling.scale, the per-head slope of the query factor in log(position + 1); drawn
+        uniform on [-0.04, 0.2], the domain tested.
+      distribution: {kind: generator}
+    softmax_scaling_bias:
+      kind: tensor
+      shape: [num_heads]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        MistralLarge4TextSoftmaxScaling.bias, the per-head query factor at position 0; drawn uniform on [0.6, 1.4], the
+        domain tested (the factor runs from 0.24 to 3.2).
+      distribution: {kind: generator}
+    kv_a_proj_with_mqa_weight:
+      {kind: tensor, shape: [kv_a_size, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    kv_a_layernorm_weight:
+      {kind: tensor, shape: [kv_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    kv_b_proj_weight:
+      {kind: tensor, shape: [kv_b_size, kv_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    o_proj_weight:
+      {kind: tensor, shape: [hidden_size, attn_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/mistral_large4/modeling_mistral_large4.py
+    license: Apache-2.0
+    modifications: >-
+      MistralLarge4TextAttention.forward (lines 398-495) for a RoPE layer that computes its own latent KV, with
+      expand_kv (379-396), MistralLarge4RMSNorm.forward (64-69), MistralLarge4TextSoftmaxScaling.forward (134-141)
+      and apply_rotary_pos_emb_interleave (144-184), on its training path (cache None) with the attention Transformers
+      selects by default, sdpa_attention_forward of src/transformers/integrations/sdpa_attention.py (lines 94-197),
+      reduced to the branch this call takes (one query group, a boolean mask, so is_causal=False; no position bias).
+      The top-k selection (lines 448-460: the indexer on a "full" layer, the previous full layer's selection on a
+      "shared" one) is the split point: its output is the topk_indices input, from which the index mask is built as
+      lines 462-475 build it. The causal mask MistralLarge4TextModel passes is built in run() as sdpa_mask of
+      src/transformers/masking_utils.py (lines 395-549, causal_mask_function 74-78) builds it for create_causal_mask
+      with allow_is_causal_skip=False and no padding, and position_ids are arange(seq_len)[None] as the model makes
+      them. The module's parameters are arguments, nn.Linear calls are F.linear, the softmax-scaling module's
+      parameters are passed to its forward, and the Mistral Large 4 configuration is constants (the softmax scale
+      yarn_apply_mscale returns, 128^-0.5). The [seq_len, 64] rotary tables are viewed as the [1, seq_len, 64]
+      position_embeddings the model passes. run() copies the result into the preallocated output.
+compare:
+  out: {bound: tolerance, atol: 0.06, rtol: 0.0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
