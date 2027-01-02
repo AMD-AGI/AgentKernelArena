@@ -1,0 +1,126 @@
+schema_version: 3
+description: >-
+  Indexer of Mistral Large 4's sparse attention on its RoPE layers (Transformers MistralLarge4TextIndexer with use_rope)
+  in a training forward, bfloat16, per sequence of seq_len tokens with the causal mask over the whole sequence (no
+  cache, no padding). q = LayerNorm(hidden_states; q_input_norm_weight, q_input_norm_bias, epsilon 1e-6) @
+  wq_b_weight^T, 32 heads of 128 (no query LoRA); softmax scaling: all 128 channels of head h of the query at position
+  s, before the rotation, are multiplied by softmax_scaling_scale[h] * log(s + 1) + softmax_scaling_bias[h]; k =
+  LayerNorm(hidden_states @ wk_weight^T; k_norm_weight, k_norm_bias, epsilon 1e-6), one 128-channel key per token shared
+  by every head. The first 64 channels of q and k are rotated in interleaved pairs: pair i of position t, (x[2i],
+  x[2i+1]), becomes (x[2i] cos[t, i] - x[2i+1] sin[t, i], x[2i+1] cos[t, i] + x[2i] sin[t, i]), the rotated evens
+  written first and the odds after them, with the model's YaRN tables at positions 0 .. seq_len - 1; channels 64-127 are
+  not rotated. For a query at position s and a key at position t <= s, index_score = sum over heads h of w[s, h] *
+  relu(128^-0.5 * q[s, h] . k[t]), with w = (hidden_states @ weights_proj_weight^T) * 32^-0.5. topk_indices[b, s]
+  (int32) holds the min(2048, seq_len) key positions with the largest index scores among t <= s. A query at s < 2048 has
+  at most that many causal keys and keeps all of them; the module's top-k fills any remaining slots with masked future
+  positions, which the attention never reads (with seq_len > 2048 it may take any of them: they tie at minus infinity),
+  and the task fixes that filler to the next positions, so every row with s < 2048 is 0 .. min(2048, seq_len) - 1. Rows
+  are compared as sets (element_order any_in_full_rows): their order is free. Weights keep Transformers' nn.Linear
+  layout [out, in].
+operator: {name: dsa_indexer_softmax_scaling, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 4, description: Sequences in the training micro-batch.}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 6144, description: Model width.}
+    index_n_heads: {kind: const, value: 32, description: Indexer heads.}
+    index_head_dim: {kind: const, value: 128, description: Channels per indexer head and of the shared key.}
+    qk_rope_head_dim: {kind: const, value: 64, description: Leading channels of q and k that are rotated.}
+    index_topk: {kind: const, value: 2048, description: Keys each query selects (index_topk).}
+  derived_axes:
+    q_size: index_n_heads * index_head_dim
+    topk: min(index_topk, seq_len)
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: The attention block's input (the decoder layer's input RMS norm output).
+      distribution: {kind: generator}
+    cos:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: The model's YaRN rotary cosine table at positions 0 .. seq_len - 1 (columns 32-63 repeat 0-31), shared by the batch.
+      distribution: {kind: generator}
+    sin:
+      kind: tensor
+      shape: [seq_len, qk_rope_head_dim]
+      dtype: bfloat16
+      role: weight
+      description: The matching sine table.
+      distribution: {kind: generator}
+    q_input_norm_weight:
+      {kind: tensor, shape: [hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    q_input_norm_bias:
+      {kind: tensor, shape: [hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    wq_b_weight:
+      {kind: tensor, shape: [q_size, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    softmax_scaling_scale:
+      kind: tensor
+      shape: [index_n_heads]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        The indexer's MistralLarge4TextSoftmaxScaling.scale, the per-head slope of the query factor in log(s + 1).
+        Uniform in [-0.03, 0.12], negated with the bias in four heads, whose factor is then negative at every position.
+        In cases whose ID ends in _posfactor, the 16 heads that rank each row's boundary keys take scale 0.5 or -0.5
+        (factors that change by about 2x from position 2048 to 8191 in opposite directions), and two heads take 1 and
+        -1, with factors log(s + 1) - 7.75 and 8.125 - log(s + 1) that the module's bfloat16 rounding of log(s + 1)
+        makes exactly 0 where it rounds to 7.75 or 8.125.
+      distribution: {kind: generator}
+    softmax_scaling_bias:
+      kind: tensor
+      shape: [index_n_heads]
+      dtype: bfloat16
+      role: weight
+      description: >-
+        The indexer's MistralLarge4TextSoftmaxScaling.bias, the per-head query factor at position 0. Uniform in
+        [0.8, 1.2], negated in four heads (see softmax_scaling_scale); in _posfactor cases -3.1875, 5.125 or -5.125
+        for the heads that rank each row's boundary keys and -7.75 and 8.125 for the two whose factor crosses 0 (see
+        softmax_scaling_scale).
+      distribution: {kind: generator}
+    wk_weight:
+      {kind: tensor, shape: [index_head_dim, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    k_norm_weight:
+      {kind: tensor, shape: [index_head_dim], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    k_norm_bias:
+      {kind: tensor, shape: [index_head_dim], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    weights_proj_weight:
+      kind: tensor
+      shape: [index_n_heads, hidden_size]
+      dtype: bfloat16
+      role: weight
+      description: The head-weight projection; in cases whose ID ends in _deep it is multiplied by 2^100.
+      distribution: {kind: generator}
+  outputs:
+    topk_indices: {shape: [batch, seq_len, topk], dtype: int32}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/mistral_large4/modeling_mistral_large4.py
+    license: Apache-2.0
+    modifications: >-
+      MistralLarge4TextIndexer.forward (lines 211-275) with MistralLarge4TextSoftmaxScaling.forward (134-141) and
+      apply_rotary_pos_emb_interleave (144-184) for a RoPE layer (use_rope) on its training path (no cache), with
+      Mistral Large 4's configuration (32 heads of 128, 64 rotated channels, index_topk 2048) as constants and the
+      module's parameters as arguments (nn.Linear is F.linear, nn.LayerNorm(eps=1e-6) is F.layer_norm, the
+      softmax-scaling module's parameters are passed to its forward). The [seq_len, 64] rotary tables are viewed as the
+      [1, seq_len, 64] position_embeddings the model passes, position_ids are arange(seq_len)[None] as the model makes
+      them, and the attention mask is the boolean causal mask create_causal_mask passes in training with the default
+      sdpa attention. run() calls the module one sequence at a time, which bounds its [batch, seq_len, 32, seq_len]
+      float32 score tensor to one sequence (the computation per sequence is unchanged), sets the rows of queries below
+      position 2048 to 0 .. min(2048, seq_len) - 1 (the task's filler; the module's top-k completes them with masked
+      keys, any of them when seq_len > 2048), and copies the indices into the preallocated output.
+compare:
+  topk_indices: {bound: exact}
+element_order: any_in_full_rows
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]

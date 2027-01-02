@@ -23,8 +23,6 @@ PENDING_TASKS = frozenset({
     "pytorch/attention/csa_attention_block_backward/bf16_d7168_h128_hd512_q1536_o16x1024_w128_c4_k1024",
     "pytorch/attention/csa_compressor_indexer/bf16_d4096_hd512_c4_q1024_ih64x128_rope64_k512",
     "pytorch/attention/dsa_indexer/bf16_d7168_q1536_h64_hd128_rope64_top2048",
-    "pytorch/attention/dsa_indexer_softmax_scaling/bf16_d6144_h32_hd128_rope64_top2048",
-    "pytorch/attention/dsa_indexer_softmax_scaling_nope/bf16_d6144_h32_hd128_top2048",
     "pytorch/attention/encoder_attention_block_rope/bf16_h1024_q16_d64",
     "pytorch/attention/encoder_attention_block_rope/bf16_h1024_q16_d64_w64",
     "pytorch/attention/encoder_attention_block_rope_backward/bf16_h1024_q16_d64",
