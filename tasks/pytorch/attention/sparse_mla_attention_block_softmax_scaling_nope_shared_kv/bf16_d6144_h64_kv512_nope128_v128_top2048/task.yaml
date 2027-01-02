@@ -1,0 +1,114 @@
+schema_version: 3
+description: >-
+  Forward of Mistral Large 4's multi-head latent attention block on its NoPE layers that reuse layer 35's latent KV
+  (Transformers MistralLarge4TextAttention of a layer without RoPE whose kv_source_layers entry is 35: no kv_a
+  projection or norm of its own) in a training step over the sparse-attention top-k selections, which are an input,
+  bfloat16, per sequence of seq_len tokens (no cache, no padding, dropout 0). Nothing is rotated: the module's
+  qk_rope_head_dim is 0 on these layers and its query and key heads are 128 channels without a rotary part. Query: q =
+  hidden_states @ q_proj_weight^T (no query LoRA), 64 heads of 128. Latent: kv_latent [batch, seq_len, 512], the source
+  layer's normalized latent (RMSNorm of its kv_a projection, bfloat16), is an input; per head [k 128 | v 128] =
+  kv_latent @ kv_b_proj_weight^T with this layer's own kv_b_proj_weight. Softmax scaling: the query of head h at
+  position s is multiplied by softmax_scaling_scale[h] * log(s + 1) + softmax_scaling_bias[h]. topk_indices[b, s]
+  (int32) lists min(2048, seq_len) distinct key positions of sequence b in any order: for a query at position s >= 2048,
+  2048 positions t <= s; for s < 2048, every position 0 .. min(2048, seq_len) - 1 (the indexer pads the causal keys
+  with masked future positions; the task lists these). Per head, o[s] = softmax(128^-0.5 * query . k^T over the keys t
+  listed in topk_indices[b, s] with t <= s) @ v (qk_head_dim stays 128, and the YaRN parameters have no
+  mscale_all_dim, so the scale is 128^-0.5); out = [o of the 64 heads] @ o_proj_weight^T, bfloat16 [batch, seq_len,
+  6144]. Weights keep Transformers' nn.Linear layout [out, in].
+operator: {name: sparse_mla_attention_block_softmax_scaling_nope_shared_kv, category: attention}
+interface:
+  axes:
+    batch: {kind: var, min: 1, max: 8, description: Sequences in the micro-batch (at most 65536 tokens).}
+    seq_len: {kind: var, min: 128, max: 8192, description: Tokens per sequence.}
+    hidden_size: {kind: const, value: 6144, description: Model width.}
+    num_heads: {kind: const, value: 64, description: Attention heads (num_key_value_heads is also 64).}
+    kv_lora_rank: {kind: const, value: 512, description: Key/value latent width.}
+    qk_nope_head_dim: {kind: const, value: 128, description: Per-head query/key width; 64 + 64 without a rotary part on these layers.}
+    v_head_dim: {kind: const, value: 128, description: Per-head value width.}
+    index_topk: {kind: const, value: 2048, description: Keys the indexer selects per query (index_topk).}
+  derived_axes:
+    q_proj_size: num_heads * qk_nope_head_dim
+    kv_b_size: num_heads * (qk_nope_head_dim + v_head_dim)
+    attn_size: num_heads * v_head_dim
+    topk: min(index_topk, seq_len)
+  inputs:
+    hidden_states:
+      kind: tensor
+      shape: [batch, seq_len, hidden_size]
+      dtype: bfloat16
+      description: The block's input (the decoder layer's input RMS norm output).
+      distribution: {kind: generator}  # inputs.py: shared mean, channel scales, outliers, local part, special tokens
+    kv_latent:
+      kind: tensor
+      shape: [batch, seq_len, kv_lora_rank]
+      dtype: bfloat16
+      description: >-
+        The source layer's (35's) normalized latent, kv_a_layernorm(kv_a_proj_with_mqa(its input)) as
+        MistralLarge4RMSNorm returns it, which MistralLarge4TextAttention reads from shared_kv_states["nope"].
+      distribution: {kind: generator}  # inputs.py: the source layer's RMSNorm of a projection of hidden_states
+    topk_indices:
+      kind: tensor
+      shape: [batch, seq_len, topk]
+      dtype: int32
+      role: index
+      description: >-
+        The top-k selections (MistralLarge4TextIndexer's output; every NoPE layer runs its indexer): row s of sequence b
+        lists min(2048, seq_len) distinct positions in any order; 2048 positions t <= s when s >= 2048, the s + 1 causal
+        keys when s < 2048, which the indexer pads with masked future positions in no specified order and the task lists
+        as every position 0 .. min(2048, seq_len) - 1 (those after s are masked by causality).
+      distribution: {kind: generator}
+    q_proj_weight:
+      {kind: tensor, shape: [q_proj_size, hidden_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    softmax_scaling_scale:
+      kind: tensor
+      shape: [num_heads]
+      dtype: bfloat16
+      role: weight
+      description: MistralLarge4TextSoftmaxScaling.scale, the per-head slope of the query factor in log(position + 1).
+      distribution: {kind: generator}
+    softmax_scaling_bias:
+      kind: tensor
+      shape: [num_heads]
+      dtype: bfloat16
+      role: weight
+      description: MistralLarge4TextSoftmaxScaling.bias, the per-head query factor at position 0.
+      distribution: {kind: generator}
+    kv_b_proj_weight:
+      {kind: tensor, shape: [kv_b_size, kv_lora_rank], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+    o_proj_weight:
+      {kind: tensor, shape: [hidden_size, attn_size], dtype: bfloat16, role: weight, distribution: {kind: generator}}
+  outputs:
+    out: {shape: [batch, seq_len, hidden_size], dtype: bfloat16}
+  generator: {file: inputs.py, symbol: make_inputs}
+reference: {file: reference.py, symbol: reference}
+baseline:
+  language: pytorch
+  entry: baseline/kernel.py
+  provenance:
+    source: huggingface/transformers
+    revision: e41087b973a6542ad64f341b68ed8991b0318e22
+    path: src/transformers/models/mistral_large4/modeling_mistral_large4.py
+    license: Apache-2.0
+    modifications: >-
+      MistralLarge4TextAttention.forward (lines 398-495) for a NoPE layer that reuses an earlier layer's latent
+      (is_kv_shared_layer: kv_sharing_modes "reuse_but_indexer", so there is no kv_a_proj_with_mqa or kv_a_layernorm and
+      the latent comes from shared_kv_states["nope"], line 418; use_rope 0, so qk_rope_head_dim is 0, qk_nope_head_dim
+      128, the shared k_rot has no channels and the rotation, lines 427-433, does not run), with expand_kv (379-396) and
+      MistralLarge4TextSoftmaxScaling.forward (134-141), on its training path (cache None) with the attention
+      Transformers selects by default, sdpa_attention_forward of src/transformers/integrations/sdpa_attention.py (lines
+      94-197), reduced to the branch this call takes (one query group, a boolean mask, so is_causal=False; no position
+      bias). The top-k selection (lines 448-460: the indexer on every NoPE layer) is the split point: its output is the
+      topk_indices input, from which the index mask is built as lines 462-475 build it. The causal mask
+      MistralLarge4TextModel passes is built in run() as sdpa_mask of src/transformers/masking_utils.py (lines 395-549,
+      causal_mask_function 74-78) builds it for create_causal_mask with allow_is_causal_skip=False and no padding, and
+      position_ids are arange(seq_len)[None] as the model makes them. The module's parameters are arguments, nn.Linear
+      calls are F.linear, the softmax-scaling module's parameters are passed to its forward, the Mistral Large 4
+      configuration is constants (the softmax scale yarn_apply_mscale returns, 128^-0.5), and the position_embeddings
+      the layer receives but does not read are dropped. The shared latent (k_pass [batch, 1, seq_len, 512], with an
+      empty k_rot) is the kv_latent input viewed as the module receives it. run() copies the result into the
+      preallocated output.
+compare:
+  out: {bound: tolerance, atol: 0.05, rtol: 0}
+workloads: workloads.json
+platform_support:
+  required_arch: [gfx950]
